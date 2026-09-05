@@ -1,0 +1,43 @@
+services:
+  redis:
+    container_name: redis
+    ports:
+    environment:
+
+  postgres:
+    container_name: postgres
+    ports:
+    environment:
+      - POSTGRES_USER=tiramisu
+      - POSTGRES_DB=hosting
+
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: redisinsight
+    restart: always
+    ports:
+    volumes:
+      - redisinsight_data:/data
+    depends_on:
+      - redis
+
+  dbgate:
+    image: dbgate/dbgate:latest
+    container_name: dbgate
+    restart: always
+    ports:
+    environment:
+      - CONNECTIONS=hosting_pg
+      - CONNECTION_hosting_pg_engine=postgres@dbgate-plugin-postgres
+      - CONNECTION_hosting_pg_server=postgres
+      - CONNECTION_hosting_pg_port=5432
+      - CONNECTION_hosting_pg_user=tiramisu
+      - CONNECTION_hosting_pg_database=hosting
+      - CONNECTION_hosting_pg_displayName=Hosting PostgreSQL
+    volumes:
+      - dbgate_data:/root/.dbgate
+    depends_on:
+      - postgres
+
+volumes:
+  redisinsight_data:
