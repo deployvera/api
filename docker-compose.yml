@@ -11,6 +11,10 @@ services:
       - POSTGRES_USER=tiramisu
       - POSTGRES_DB=hosting
     volumes:
+      # Boş bir veri dizininde db/*.sql alfabetik sırayla çalışır.
+      - ./db:/docker-entrypoint-initdb.d
+      # Veri artık konteyner katmanında değil: recreate veriyi silmez.
+      - pgdata:/var/lib/postgresql/data
 
   redisinsight:
     image: redis/redisinsight:latest
@@ -41,4 +45,5 @@ services:
       - postgres
 
 volumes:
+  pgdata:
   redisinsight_data:
