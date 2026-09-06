@@ -23,7 +23,17 @@ CREATE TABLE IF NOT EXISTS users (
     social_security_number TEXT,
     email_verified BOOLEAN NOT NULL DEFAULT false,
     phone_verified BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Zaman damgaları saat dilimli olmalı. Saat dilimsiz TIMESTAMP okunduğunda
+-- uygulama sunucusu onu kendi yerel saati sanar; Postgres UTC, sunucu UTC+3
+-- olduğunda kayıt tarihleri üç saat kayar. Mevcut değerler UTC duvar saati
+-- olarak yazıldığı için dönüştürmede açıkça UTC diyoruz.
+ALTER TABLE users
+    ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC',
+    ALTER COLUMN updated_at TYPE TIMESTAMPTZ USING updated_at AT TIME ZONE 'UTC';
 
 -- Durum değerlerini şemada kilitliyoruz; uygulama tarafında yazım hatası
 -- yapılırsa sessizce geçmesin.

@@ -26,6 +26,15 @@ import {
   setRefreshCookie,
   clearRefreshCookie,
 } from "./lib/cookies.js";
+import {
+  listPlans,
+  listServices,
+  findService,
+  createService,
+  cancelService,
+  listDeployments,
+  OrderError,
+} from "./lib/services.js";
 
 dotenv.config();
 
@@ -134,4 +143,267 @@ router.get("/health", (req, res) => {
 });
 
 
+
+    const [{ auth_identity_exists: exists }] = await sql`
+      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
+    `;
+
+    if (exists) {
+      return res.status(400).json({
+        status: "User already exists",
+        code: "IDENTITY_TAKEN",
+      });
+    }
+
+
+    // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
+    // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
+
+
+    // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
+    // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
+    // yani OTP adımı tamamen atlanabilirdi. Oturum doğrulamadan sonra başlar.
+    res.status(201).json({
+      status: "User registered successfully. OTP sent for verification.",
+      timestamp: new Date().toISOString(),
+      user: publicUser(newUser),
+      ...otpInfo,
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error registering user", error: error.message });
+  }
+});
+
+  const { email, otp } = req.body;
+  const purpose = "REGISTER";
+
+  try {
+    const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
+
+      return res.status(400).json({
+      });
+    }
+
+    const storedHash = await redisClient.get(otpKey(user.id, purpose));
+    if (!storedHash) {
+      return res.status(400).json({ status: "Invalid or expired OTP", code: "OTP_EXPIRED" });
+    }
+
+    // Denemeyi önce sayıyoruz: doğrulama başarısız olsa da sayaç artmalı.
+    const attempts = await redisClient.incr(otpAttemptsKey(user.id, purpose));
+    if (attempts === 1) {
+      await redisClient.expire(otpAttemptsKey(user.id, purpose), OTP_TTL_SECONDS);
+    }
+
+    if (attempts > OTP_MAX_ATTEMPTS) {
+      // Hak bitti: kodu düşürüyoruz, kullanıcı yeni kod istemek zorunda.
+      await redisClient.del(otpKey(user.id, purpose));
+      return res.status(429).json({
+        status: "Too many attempts. Request a new code.",
+        code: "TOO_MANY_ATTEMPTS",
+        attemptsLeft: 0,
+      });
+    }
+
+    const { target } = otpDestinationFromRow(user);
+    const givenHash = hashOtp({ otp, userId: user.id, purpose, target });
+
+    const given = Buffer.from(givenHash);
+    const want = Buffer.from(storedHash);
+    const matches = given.length === want.length && crypto.timingSafeEqual(given, want);
+
+    if (!matches) {
+      return res.status(400).json({
+        status: "Invalid or expired OTP",
+        code: "OTP_INVALID",
+        attemptsLeft: OTP_MAX_ATTEMPTS - attempts,
+      });
+    }
+
+    const [{ auth_mark_verified: verified }] = await sql`
+      SELECT auth_mark_verified(${user.id})
+    `;
+
+    if (!verified) {
+      return res.status(400).json({
+        status: "Account is already verified",
+        code: "ALREADY_VERIFIED",
+      });
+    }
+
+    await redisClient.del(otpKey(user.id, purpose));
+    await redisClient.del(otpAttemptsKey(user.id, purpose));
+
+    // Hesap bu noktada ACTIVE; kullanıcıyı bir de giriş ekranına göndermeye
+    // gerek yok. Kayıtta "beni hatırla" sorulmadığı için oturum çerezi
+    // kalıcı değil: tarayıcı kapanınca düşer.
+    const activeUser = { ...user, status: "ACTIVE" };
+    const { token, expiresInSeconds } = issueToken(activeUser);
+    const session = await startSession(user.id, {
+      remembered: false,
+      ...deviceInfoFrom(req),
+    });
+    setRefreshCookie(res, session.token, { remembered: false, ttlSeconds: session.ttlSeconds });
+
+    res.json({
+      status: "OTP verified successfully",
+      timestamp: new Date().toISOString(),
+      token,
+      expiresInSeconds,
+      remembered: false,
+      user: publicUser(activeUser),
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error verifying OTP", error: error.message });
+  }
+});
+
+/**
+ * Kodu yeniden gönderir. Doğrulama ekranındaki "kod gelmedi" durumu için
+ * gerekli — bu olmadan kullanıcının kodu kaybetmesi çıkmaz sokak oluyor.
+ */
+
+  const { email } = req.body;
+  const purpose = "REGISTER";
+
+  try {
+    }
+    }
+
+    // NX: anahtar yoksa yazılır. Yazılamadıysa bekleme süresi dolmamış.
+    const allowed = await redisClient.set(otpResendKey(user.id, purpose), "1", {
+      EX: OTP_RESEND_COOLDOWN_SECONDS,
+      NX: true,
+    });
+
+
+    );
+
+  } catch (error) {
+    res.status(500).json({ status: "Error resending OTP", error: error.message });
+  }
+});
+
+/**
+ * Erişim jetonunu tazeler.
+ *
+ * Refresh token isteğin GÖVDESİNDEN değil çerezden okunur — panel ona hiç
+ * dokunmaz. Gövde yalnızca tarayıcı dışı istemciler (mobil, CLI) için yedek
+ * yol olarak destekleniyor.
+ *
+ * Her tazeleme jetonu döndürür (rotasyon): eski jeton anında iptal olur.
+ * İptal edilmiş bir jeton yeniden sunulursa çalınmış kabul edilir ve o
+ * girişten türeyen tüm jetonlar düşer — ayrıntı için lib/refresh-tokens.js.
+ */
+
+  if (!refreshToken) {
+    return res.status(401).json({ status: "Missing refresh token", code: "NO_REFRESH" });
+  }
+
+  try {
+    const result = await rotateSession(refreshToken, deviceInfoFrom(req));
+
+    switch (result.outcome) {
+      case REFRESH_OUTCOME.INVALID:
+        clearRefreshCookie(res);
+        return res
+          .status(401)
+          .json({ status: "Invalid or expired refresh token", code: "INVALID_REFRESH" });
+
+      case REFRESH_OUTCOME.REUSED:
+        clearRefreshCookie(res);
+        return res.status(401).json({
+          status: "Refresh token reuse detected. All sessions revoked.",
+          code: "REFRESH_REUSED",
+        });
+
+      case REFRESH_OUTCOME.INACTIVE:
+        clearRefreshCookie(res);
+        return res
+          .status(403)
+          .json({ status: "User is not active", code: result.user.status });
+
+      case REFRESH_OUTCOME.RACE: {
+        // Başka bir sekme aynı anda tazeledi; çerez zaten güncel, dokunmuyoruz.
+        const { token, expiresInSeconds } = issueToken(result.user);
+        return res.json({
+          status: "Refreshed",
+          token,
+          expiresInSeconds,
+          user: publicUser(result.user),
+        });
+      }
+
+      default: {
+        setRefreshCookie(res, result.token, {
+          remembered: result.remembered,
+          ttlSeconds: result.ttlSeconds,
+        });
+        const { token, expiresInSeconds } = issueToken(result.user);
+        return res.json({
+          status: "Refreshed",
+          token,
+          expiresInSeconds,
+          remembered: result.remembered,
+          user: publicUser(result.user),
+        });
+      }
+    }
+  } catch (error) {
+    res.status(500).json({ status: "Error refreshing token", error: error.message });
+  }
+});
+
+/**
+ * Çıkış. Yalnızca bu cihazın refresh token'ı düşer; kullanıcının diğer
+ * cihazlardaki oturumları etkilenmez.
+ *
+ */
+router.post("/logout", async (req, res) => {
+  try {
+  } catch (error) {
+    // Çıkış hiçbir koşulda hata dönmemeli: istemci zaten oturumu atıyor.
+    console.warn(`[auth] çıkışta hata: ${error.message}`);
+  }
+
+  clearRefreshCookie(res);
+  res.json({ status: "Logged out" });
+});
+
+/** Kullanıcının açık cihaz oturumları. RLS ile kendi satırlarına sınırlı. */
+router.get("/sessions", requireAuth, async (req, res) => {
+  try {
+    const sessions = await listSessions(req.user.id);
+    res.json({ status: "ok", sessions });
+  } catch (error) {
+    res.status(500).json({ status: "Error listing sessions", error: error.message });
+  }
+});
+
+/** Bir cihazı uzaktan düşürür. */
+router.delete("/sessions/:id", requireAuth, async (req, res) => {
+  try {
+    const revoked = await revokeSessionById(req.user.id, req.params.id);
+    if (!revoked) {
+      return res.status(404).json({ status: "Session not found", code: "SESSION_NOT_FOUND" });
+    }
+    res.json({ status: "ok" });
+  } catch (error) {
+    res.status(500).json({ status: "Error revoking session", error: error.message });
+  }
+});
+
+/**
+ */
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
 });

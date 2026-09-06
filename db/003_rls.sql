@@ -59,6 +59,11 @@ CREATE POLICY users_self_update ON users
 
 -- --------------------------------------------- kimlik doğrulama yüzeyi ----
 
+-- Dönüş tipi timestamp'ten timestamptz'ye geçtiği için önce düşürülmeli:
+-- CREATE OR REPLACE bir fonksiyonun dönüş tipini değiştiremez.
+DROP FUNCTION IF EXISTS auth_find_by_email(text);
+DROP FUNCTION IF EXISTS auth_register(text, text, text, text, text, text, text, text, text, text, text, date, text, text, text);
+
 /** Girişte / OTP akışında e-postadan kullanıcıyı bulur. */
 CREATE OR REPLACE FUNCTION auth_find_by_email(p_email text)
 RETURNS TABLE (
@@ -70,6 +75,7 @@ RETURNS TABLE (
     phone text,
     role text,
     status text,
+    created_at timestamptz
 )
 LANGUAGE sql
 SECURITY DEFINER
@@ -132,6 +138,7 @@ RETURNS TABLE (
     surname text,
     role text,
     status text,
+    created_at timestamptz
 )
 LANGUAGE plpgsql
 SECURITY DEFINER

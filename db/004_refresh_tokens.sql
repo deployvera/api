@@ -147,6 +147,7 @@ RETURNS TABLE (
     surname      text,
     role         text,
     status       text,
+    created_at   timestamptz
 )
 LANGUAGE sql
 SECURITY DEFINER
@@ -181,6 +182,7 @@ RETURNS TABLE (
     surname    text,
     role       text,
     status     text,
+    created_at timestamptz
 )
 LANGUAGE sql
 SECURITY DEFINER
