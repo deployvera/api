@@ -144,6 +144,7 @@ router.get("/health", (req, res) => {
 });
 
 
+    city = null,
     country = null,
     zip = null,
     birthdate = null,
