@@ -2,7 +2,11 @@
 -- Not: `phone` ve `social_security_number` burada TEXT; şifreli değer
 -- VARCHAR(50)'ye sığmaz (bkz. 002_encryption.sql).
 
+-- Ensure UUID generation function is available
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
 CREATE TABLE IF NOT EXISTS users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email VARCHAR(255) UNIQUE NOT NULL,
     password VARCHAR(255) NOT NULL,
     name VARCHAR(100),

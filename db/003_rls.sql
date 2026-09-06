@@ -36,10 +36,12 @@ GRANT SELECT, UPDATE ON users TO hosting_app;
  * İstek sahibinin kullanıcı kimliği. Ayarlanmamışsa NULL döner; NULL ile
  * karşılaştırma hiçbir satırı eşlemez, yani "kimlik yoksa veri yok".
  */
+CREATE OR REPLACE FUNCTION app_current_user_id() RETURNS uuid
 LANGUAGE sql
 STABLE
 SET search_path = public, pg_temp
 AS $$
+    SELECT NULLIF(current_setting('app.user_id', true), '')::uuid;
 $$;
 
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
@@ -60,6 +62,7 @@ CREATE POLICY users_self_update ON users
 /** Girişte / OTP akışında e-postadan kullanıcıyı bulur. */
 CREATE OR REPLACE FUNCTION auth_find_by_email(p_email text)
 RETURNS TABLE (
+    id uuid,
     email text,
     password text,
     name text,
@@ -123,6 +126,7 @@ CREATE OR REPLACE FUNCTION auth_register(
     p_national_id_hash text DEFAULT NULL
 )
 RETURNS TABLE (
+    id uuid,
     email text,
     name text,
     surname text,
@@ -154,6 +158,7 @@ END;
 $$;
 
 /** OTP doğrulandığında hesabı açar. */
+CREATE OR REPLACE FUNCTION auth_mark_verified(p_user_id uuid)
 RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -178,7 +183,9 @@ $$;
 REVOKE ALL ON FUNCTION auth_find_by_email(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION auth_identity_exists(text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION auth_register(text, text, text, text, text, text, text, text, text, text, text, date, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION auth_mark_verified(uuid) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION auth_find_by_email(text) TO hosting_app;
 GRANT EXECUTE ON FUNCTION auth_identity_exists(text, text, text) TO hosting_app;
 GRANT EXECUTE ON FUNCTION auth_register(text, text, text, text, text, text, text, text, text, text, text, date, text, text, text) TO hosting_app;
+GRANT EXECUTE ON FUNCTION auth_mark_verified(uuid) TO hosting_app;
