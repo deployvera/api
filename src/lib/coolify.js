@@ -116,8 +116,31 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
 export const deleteApplication = (uuid) =>
 
+export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });
+
+/**
+ * Konteyner günlükleri.
+ *
+ * Coolify günlükleri JSON'a çevirirken ANSI kaçış dizilerini yarım
+ * temizliyor: ESC baytını atıyor ama parametreleri bırakıyor, geriye
+ * `;5;1;48;5;16m` gibi öksüz parçalar kalıyor. Bu yüzden ESC'ye dayanan
+ * standart bir ANSI regex'i BURADA İŞE YARAMAZ — yakalayacak ESC yok.
+ *
+ * Kalanı biçimine göre siliyoruz: en az iki noktalı virgülle ayrılmış sayı
+ * grubu ve sonunda `m`. Sıradan günlük metninde böyle bir dizi pratikte
+ * geçmiyor; tek bir sayı ya da kısa ifadeler kasten kapsam dışı bırakıldı
+ * ki gerçek çıktıdan bir şey yenmesin.
+ */
+const ANSI_ORPHAN = /\[?\d*(?:;\d+){2,}m/g;
+
+export async function getApplicationLogs(uuid, lines = 200) {
+  const result = await request(`/applications/${uuid}/logs`, { query: { lines } });
+  const raw = typeof result === "string" ? result : result?.logs;
+  if (typeof raw !== "string") return result;
 
 
+  return { ...(typeof result === "object" && result ? result : {}), logs: clean };
+}
 
 
 // -------------------------------------------------------- ortam değişkeni ---
