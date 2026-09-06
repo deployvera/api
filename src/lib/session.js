@@ -14,6 +14,8 @@ dotenv.config();
  *
  */
 
+const ACCESS_TOKEN_TTL_SECONDS = Number(process.env.ACCESS_TOKEN_TTL_SECONDS || 60 * 15); // 15 minutes by default
+const REFRESH_TOKEN_TTL_SECONDS = Number(process.env.REFRESH_TOKEN_TTL_SECONDS || 60 * 60 * 24 * 7); // 1 week by default
 
 function loadSecret() {
   const secret = process.env.SESSION_SECRET;
@@ -38,10 +40,12 @@ function sign(payloadB64) {
     sub: user.id,
     email: user.email,
     role: user.role,
+    exp: Math.floor(Date.now() / 1000) + ACCESS_TOKEN_TTL_SECONDS,
   };
   const payloadB64 = b64url(JSON.stringify(payload));
   return {
     token: `${payloadB64}.${sign(payloadB64)}`,
+    expiresInSeconds: ACCESS_TOKEN_TTL_SECONDS,
   };
 }
 
@@ -59,10 +63,18 @@ export function verifyToken(token) {
 
   try {
     const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    // UUID veya string id'leri destekle
+    if (!payload.sub || payload.exp * 1000 < Date.now()) return null;
     return payload;
   } catch {
     return null;
   }
+}
+
+
+  }
+
+  return next();
 }
 
   const header = req.headers.authorization || "";

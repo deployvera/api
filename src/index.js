@@ -100,12 +100,152 @@ router.get("/health", (req, res) => {
 });
 
 
-  try {
 
-    }
 
   } catch (error) {
   }
 });
 
+  try {
+
+    const [{ auth_identity_exists: exists }] = await sql`
+      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
+    `;
+
+    if (exists) {
+      return res.status(400).json({
+        status: "User already exists",
+        code: "IDENTITY_TAKEN",
+      });
+    }
+
+
+    // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
+    // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
+
+
+
+
+    res.status(201).json({
+      status: "User registered successfully. OTP sent for verification.",
+      timestamp: new Date().toISOString(),
+      ...otpInfo,
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error registering user", error: error.message });
+  }
+});
+
+  const { email, otp } = req.body;
+  const purpose = "REGISTER";
+
+  try {
+    const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
+
+      return res.status(400).json({
+      });
+    }
+
+    const storedHash = await redisClient.get(otpKey(user.id, purpose));
+    if (!storedHash) {
+      return res.status(400).json({ status: "Invalid or expired OTP", code: "OTP_EXPIRED" });
+    }
+
+    // Denemeyi önce sayıyoruz: doğrulama başarısız olsa da sayaç artmalı.
+    const attempts = await redisClient.incr(otpAttemptsKey(user.id, purpose));
+    if (attempts === 1) {
+      await redisClient.expire(otpAttemptsKey(user.id, purpose), OTP_TTL_SECONDS);
+    }
+
+    if (attempts > OTP_MAX_ATTEMPTS) {
+      // Hak bitti: kodu düşürüyoruz, kullanıcı yeni kod istemek zorunda.
+      await redisClient.del(otpKey(user.id, purpose));
+      return res.status(429).json({
+        status: "Too many attempts. Request a new code.",
+        code: "TOO_MANY_ATTEMPTS",
+        attemptsLeft: 0,
+      });
+    }
+
+    const { target } = otpDestinationFromRow(user);
+    const givenHash = hashOtp({ otp, userId: user.id, purpose, target });
+
+    const given = Buffer.from(givenHash);
+    const want = Buffer.from(storedHash);
+    const matches = given.length === want.length && crypto.timingSafeEqual(given, want);
+
+    if (!matches) {
+      return res.status(400).json({
+        status: "Invalid or expired OTP",
+        code: "OTP_INVALID",
+        attemptsLeft: OTP_MAX_ATTEMPTS - attempts,
+      });
+    }
+
+    const [{ auth_mark_verified: verified }] = await sql`
+      SELECT auth_mark_verified(${user.id})
+    `;
+
+    if (!verified) {
+      return res.status(400).json({
+        status: "Account is already verified",
+        code: "ALREADY_VERIFIED",
+      });
+    }
+
+    await redisClient.del(otpKey(user.id, purpose));
+    await redisClient.del(otpAttemptsKey(user.id, purpose));
+
+
+    res.json({
+      status: "OTP verified successfully",
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error verifying OTP", error: error.message });
+  }
+});
+
+/**
+ * Kodu yeniden gönderir. Doğrulama ekranındaki "kod gelmedi" durumu için
+ * gerekli — bu olmadan kullanıcının kodu kaybetmesi çıkmaz sokak oluyor.
+ */
+  const { email } = req.body;
+  const purpose = "REGISTER";
+
+  try {
+    }
+    }
+
+    // NX: anahtar yoksa yazılır. Yazılamadıysa bekleme süresi dolmamış.
+    const allowed = await redisClient.set(otpResendKey(user.id, purpose), "1", {
+      EX: OTP_RESEND_COOLDOWN_SECONDS,
+      NX: true,
+    });
+
+
+    );
+
+  } catch (error) {
+    res.status(500).json({ status: "Error resending OTP", error: error.message });
+  }
+});
+
+
+
+
+
+
+  }
+
+  }
+
+  }
+
+  try {
+
+    }
+
+
+  console.log(`Server is running on port ${port}`);
 });
