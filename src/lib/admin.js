@@ -1,0 +1,76 @@
+import sql from "../config/db.js";
+import { requireAuth } from "./session.js";
+import { clientIp } from "./rate-limit.js";
+import { decrypt } from "../config/crypto.js";
+
+/**
+ * Yönetici yetkisi.
+ *
+ * İki karar var, ikisi de bilinçli:
+ *
+ * 1. Rol JETONDAN OKUNMUYOR, her istekte veritabanına soruluyor. Jetondaki
+ *    rol giriş anının fotoğrafı; yetkisi alınan bir yönetici jetonu dolana
+ *    kadar (15 dk) yönetici kalırdı. Sıradan bir alan için kabul edilebilir,
+ *    yönetici yetkisi için değil. Bedeli istek başına tek bir sorgu.
+ *
+ * 2. Yetkisiz istek 403 değil 404 alıyor. 403, "burada bir yönetim ucu var
+ *    ama sana kapalı" bilgisini doğrular; 404 hiçbir şey söylemez. Panelde
+ *    de aynısı: /tiramisu yönetici olmayana yokmuş gibi görünüyor.
+ *
+ * Yine de şunu net söylemek gerekir: yolun gizli olması güvenlik değil.
+ * Asıl sınır buradaki rol denetimi.
+ */
+
+/** Rota yokmuş gibi davranan yanıt. Express'in kendi 404'üyle aynı biçimde. */
+const notFound = (res) => res.status(404).json({ status: "Not found" });
+
+export function requireAdmin(req, res, next) {
+  requireAuth(req, res, async () => {
+    try {
+      const [row] = await sql`SELECT auth_user_role(${req.user.id}) AS role`;
+
+      if (row?.role !== "admin") {
+        // Başarısız yönetim denemesi kayda değer.
+        console.warn(`[admin] yetkisiz erişim denemesi: ${req.user.email} → ${req.originalUrl}`);
+        return notFound(res);
+      }
+
+      req.admin = { id: req.user.id, email: req.user.email };
+      return next();
+    } catch (error) {
+      console.error("[admin] rol doğrulanamadı:", error.message);
+      return res.status(500).json({ status: "Error" });
+    }
+  });
+}
+
+/**
+ * Yönetici işlemini kayda geçirir.
+ *
+ * Kayıt silinemez (tabloya DELETE yetkisi yok). Kişisel veri görüntüleme
+ * de kaydediliyor: KVKK açısından "kim kimin kimlik bilgisine baktı"
+ * sorusunun cevabı olmalı.
+ */
+}
+
+export const counts = async () => {
+};
+
+
+  const [user] = await sql`SELECT * FROM admin_get_user(${userId})`;
+  if (!user) return undefined;
+
+  return {
+    ...user,
+    phone: decrypt(user.phone, "users.phone"),
+    address: decrypt(user.address, "users.address"),
+  };
+}
+
+export async function setUserStatus(userId, status) {
+  const [{ admin_set_user_status: ok }] = await sql`
+    SELECT admin_set_user_status(${userId}, ${status})
+  `;
+  return ok;
+}
+

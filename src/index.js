@@ -26,6 +26,7 @@ import {
   setRefreshCookie,
   clearRefreshCookie,
 } from "./lib/cookies.js";
+import * as admin from "./lib/admin.js";
 import {
   listPlans,
   listServices,
@@ -444,20 +445,7 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
 
 /**
  */
-  try {
-  } catch (error) {
-  }
-});
 
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
 
   try {
   } catch (error) {
@@ -468,4 +456,20 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
 
   try {
   } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
 });
