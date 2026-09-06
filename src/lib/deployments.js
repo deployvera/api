@@ -1,20 +1,20 @@
-  } catch (error) {
+
+  try {
   }
-
 }
 
 
 }
 
-/**
- */
+}
+
+}
+
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   }
 
     });
-  }
-
-  }
-
 
 
 
@@ -139,6 +139,17 @@ export async function listEnv(userId, deploymentId) {
 export async function removeEnvVar(userId, deploymentId, envUuid) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+  try {
+  } catch (error) {
+    // Olmayan değişkeni silmek altyapı arızası değil. Ham CoolifyError
+    // bırakılırsa panel "altyapıya ulaşılamıyor" diye korkutucu bir mesaj
+    // gösteriyordu.
+    if (error.status === 404) {
+      throw new DeployError("ENV_NOT_FOUND", "Ortam değişkeni bulunamadı");
+    }
+    throw error;
+  }
 }
 
 /**
