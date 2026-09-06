@@ -35,6 +35,7 @@ import {
   listDeployments,
   OrderError,
 } from "./lib/services.js";
+import {
 
 dotenv.config();
 
@@ -143,6 +144,15 @@ router.get("/health", (req, res) => {
 });
 
 
+    gender = null,
+    socialSecurityNumber = null,
+  } = req.body;
+
+  try {
+    // Şifreli sütunlarda eşitlik sorgusu çalışmaz; çakışmayı kör indeks
+    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
+    const phoneHash = phoneIndex(phone);
+    const nationalIdHash = nationalIdIndex(socialSecurityNumber);
 
     const [{ auth_identity_exists: exists }] = await sql`
       SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
@@ -406,4 +416,8 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
 });
 
   try {
+  } catch (error) {
+  }
+});
+
 });
