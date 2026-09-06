@@ -1,0 +1,50 @@
+/**
+ * Refresh token çerezi.
+ *
+ * Neden çerez, neden gövde değil: jeton `HttpOnly` çerezde durursa sayfadaki
+ * JavaScript ona hiç erişemez, yani bir XSS açığı oturumu kalıcı olarak
+ * çalamaz. Yanıt gövdesinde dönseydi paneli yazan taraf onu bir yere
+ * (localStorage/çerez) koymak zorunda kalır ve bu koruma kaybolurdu.
+ *
+ * Erişim jetonu ise gövdede dönmeye devam ediyor: kısa ömürlü ve panelde
+ * yalnızca bellekte tutuluyor.
+ *
+ * "Beni hatırla" doğrudan buraya bağlı:
+ *   * işaretli   → Max-Age'li kalıcı çerez, tarayıcı kapansa da kalır
+ *   * işaretsiz  → oturum çerezi (Max-Age yok), tarayıcı kapanınca silinir
+ */
+
+
+/**
+ * Çerez yalnızca API yollarına gider; sayfa isteklerinde ağda dolaşmasın.
+ * Çıkışın da aynı yolu temizleyebilmesi için `/api` (uç noktaya özel değil).
+ */
+
+const isProduction = () => process.env.NODE_ENV === "production";
+
+  httpOnly: true,
+  path: COOKIE_PATH,
+  // Geliştirmede http://localhost üzerinden çalışıyoruz; Secure çerez
+  // gönderilmezdi. Üretimde her zaman açık.
+  sameSite: process.env.COOKIE_SAMESITE || "lax",
+});
+
+
+  for (const part of header.split(";")) {
+    const index = part.indexOf("=");
+    if (index === -1) continue;
+    if (part.slice(0, index).trim() !== name) continue;
+    try {
+    } catch {
+    }
+  }
+}
+
+export function setRefreshCookie(res, token, { remembered, ttlSeconds }) {
+    // Max-Age yoksa oturum çerezi olur: tarayıcı kapanınca gider.
+    ...(remembered ? { maxAge: ttlSeconds * 1000 } : {}),
+  });
+}
+
+export function clearRefreshCookie(res) {
+}
