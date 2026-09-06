@@ -142,6 +142,11 @@ export async function getApplicationLogs(uuid, lines = 200) {
   return { ...(typeof result === "object" && result ? result : {}), logs: clean };
 }
 
+/**
+ *
+ * Coolify bu uç noktada gövde değil sorgu dizesi bekliyor.
+ */
+
 
 // -------------------------------------------------------- ortam değişkeni ---
 
