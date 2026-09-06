@@ -10,6 +10,7 @@ services:
     environment:
       - POSTGRES_USER=tiramisu
       - POSTGRES_DB=hosting
+    volumes:
 
   redisinsight:
     image: redis/redisinsight:latest
