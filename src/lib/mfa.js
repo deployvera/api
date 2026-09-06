@@ -1,0 +1,175 @@
+import crypto from "crypto";
+import sql from "../config/db.js";
+import redisClient from "../config/redis.js";
+import { encrypt, decrypt } from "../config/crypto.js";
+import {
+  generateSecret,
+  verifyCode,
+  otpauthUri,
+  generateRecoveryCodes,
+  hashRecoveryCode,
+} from "./totp.js";
+
+/**
+ * İki adımlı doğrulama.
+ *
+ * TOTP gizli anahtarı veritabanında ŞİFRELİ duruyor: düz saklansaydı
+ * veritabanını okuyan biri istediği zaman geçerli kod üretebilirdi —
+ * ikinci faktörün tüm anlamı kaybolurdu.
+ */
+
+const SECRET_CONTEXT = "user_mfa.totp_secret";
+
+/** Giriş ile kod arasındaki ara adımın ömrü. */
+const CHALLENGE_TTL_SECONDS = 300;
+
+/** Yönetim alanı kilidinin ömrü — bu süre sonunda kod yeniden istenir. */
+const UNLOCK_TTL_SECONDS = Number(process.env.ADMIN_UNLOCK_TTL_SECONDS || 30 * 60);
+
+/** Aynı kod iki kez kullanılamasın diye harcanan kodların izi. */
+const usedKey = (userId, code) => `mfa:used:${userId}:${code}`;
+
+const unlockKey = (userId) => `admin:unlock:${userId}`;
+const attemptsKey = (userId) => `mfa:attempts:${userId}`;
+
+const MAX_ATTEMPTS = 5;
+
+export async function getState(userId) {
+  const [row] = await sql`SELECT * FROM mfa_get(${userId})`;
+  return {
+    exists: Boolean(row),
+    enabled: Boolean(row?.enabled_at),
+    recoveryLeft: Array.isArray(row?.recovery_codes) ? row.recovery_codes.length : 0,
+  };
+}
+
+/** Kurulum başlatır: anahtar üretir, kaydeder, QR adresini döner. */
+export async function startEnrollment(userId, accountEmail) {
+  const secret = generateSecret();
+  await sql`SELECT mfa_stage(${userId}, ${encrypt(secret, SECRET_CONTEXT)})`;
+
+  return {
+    secret,
+    uri: otpauthUri({ secret, account: accountEmail }),
+  };
+}
+
+export class MfaError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+async function loadSecret(userId) {
+  const [row] = await sql`SELECT * FROM mfa_get(${userId})`;
+  if (!row) throw new MfaError("MFA_NOT_SET", "İki adımlı doğrulama kurulmamış");
+  return { secret: decrypt(row.totp_secret, SECRET_CONTEXT), row };
+}
+
+/** Kurulumu tamamlar; kurtarma kodlarını YALNIZCA burada, bir kez döndürür. */
+export async function completeEnrollment(userId, code) {
+  const { secret, row } = await loadSecret(userId);
+  if (row.enabled_at) throw new MfaError("MFA_ALREADY_ENABLED", "Zaten etkin");
+  if (!verifyCode(secret, code)) throw new MfaError("MFA_INVALID", "Kod doğrulanamadı");
+
+  const codes = generateRecoveryCodes();
+  // sql.json şart: düz JSON metni geçilirse postgres.js onu BİR KEZ DAHA
+  // kodluyor ve sütunda dizi yerine dizi-metni duruyor; `?` operatörü de
+  // hiçbir zaman eşleşmiyor.
+  await sql`SELECT mfa_enable(${userId}, ${sql.json(codes.map(hashRecoveryCode))})`;
+
+  return { recoveryCodes: codes };
+}
+
+export async function disable(userId) {
+  // Yönetici hesabında veritabanı tetikleyicisi engelliyor; buradaki hata
+  // ondan geliyor ve kullanıcıya anlamlı bir mesaja çevriliyor.
+  try {
+    await sql`SELECT mfa_disable(${userId})`;
+  } catch (error) {
+    if (String(error.message).includes("kapatılamaz")) {
+      throw new MfaError("MFA_REQUIRED_FOR_ADMIN", "Yönetici hesabında kapatılamaz");
+    }
+    throw error;
+  }
+}
+
+/**
+ * Kodu doğrular. TOTP ya da kurtarma kodu kabul ediyor.
+ *
+ * İki koruma var:
+ *   * Deneme sayacı — kaba kuvvetle altı haneli kod tahmin edilebilir.
+ *   * Harcanmış kod izi — TOTP kodu 30 saniye geçerli; ağı dinleyip aynı
+ *     kodu tekrar sunma (replay) denemesi engelleniyor.
+ */
+export async function verify(userId, code) {
+  const attempts = await redisClient.incr(attemptsKey(userId));
+  if (attempts === 1) await redisClient.expire(attemptsKey(userId), 900);
+  if (attempts > MAX_ATTEMPTS) {
+    throw new MfaError("MFA_TOO_MANY", "Çok fazla deneme yapıldı. 15 dakika sonra tekrar deneyin.");
+  }
+
+  const { secret } = await loadSecret(userId);
+  const clean = String(code || "").replace(/\s/g, "");
+
+  if (/^\d{6}$/.test(clean)) {
+    if (await redisClient.get(usedKey(userId, clean))) {
+      throw new MfaError("MFA_REPLAY", "Bu kod zaten kullanıldı, yenisini bekleyin");
+    }
+    if (verifyCode(secret, clean)) {
+      // Kodun ömrü kadar tut: aynı pencerede ikinci kez geçmesin.
+      await redisClient.set(usedKey(userId, clean), "1", { EX: 90 });
+      await redisClient.del(attemptsKey(userId));
+      await sql`SELECT mfa_touch(${userId})`;
+      return { method: "TOTP" };
+    }
+  }
+
+  // Kurtarma kodu — telefon kaybolduğunda tek yol, tek kullanımlık.
+  const [{ mfa_consume_recovery: used }] = await sql`
+    SELECT mfa_consume_recovery(${userId}, ${hashRecoveryCode(clean)})
+  `;
+  if (used) {
+    await redisClient.del(attemptsKey(userId));
+    return { method: "RECOVERY" };
+  }
+
+  throw new MfaError("MFA_INVALID", "Kod doğrulanamadı");
+}
+
+// ------------------------------------------- giriş sırasındaki ara adım ---
+
+/**
+ * Parola doğru ama ikinci faktör bekleniyor.
+ *
+ * Oturum HENÜZ AÇILMIYOR: erişim jetonu ikinci faktörden önce verilseydi
+ * 2FA'nın hiçbir anlamı kalmazdı. Onun yerine kısa ömürlü, tek amaçlı bir
+ * ara jeton veriliyor.
+ */
+}
+
+export async function consumeChallenge(token) {
+}
+
+// ------------------------------------------------------- yönetim kilidi ---
+
+/**
+ * Yönetim alanı, geçerli bir oturumun ÜSTÜNE ayrıca kod istiyor.
+ *
+ * Sebebi: giriş sırasındaki doğrulama, jetonu çalınan bir yöneticiyi
+ * korumaz. Kilit kısa ömürlü ve yalnızca yönetim uçlarında geçerli.
+ */
+}
+
+export async function checkUnlock(userId, token) {
+  if (!token) return false;
+  const stored = await redisClient.get(unlockKey(userId));
+  if (!stored) return false;
+
+  const a = Buffer.from(stored);
+  const b = Buffer.from(String(token));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export const revokeUnlock = (userId) => redisClient.del(unlockKey(userId));

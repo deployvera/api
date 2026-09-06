@@ -27,6 +27,7 @@ import {
   clearRefreshCookie,
 } from "./lib/cookies.js";
 import * as admin from "./lib/admin.js";
+import * as mfa from "./lib/mfa.js";
 import {
   listPlans,
   listServices,
@@ -167,28 +168,11 @@ router.get("/health", (req, res) => {
 
     }
 
-
-
-
   } catch (error) {
   }
 });
 
 
-    password,
-    name = null,
-    surname = null,
-    phone = null,
-    address = null,
-    city = null,
-    country = null,
-    zip = null,
-    birthdate = null,
-    gender = null,
-    socialSecurityNumber = null,
-  } = req.body;
-
-  try {
     // Şifreli sütunlarda eşitlik sorgusu çalışmaz; çakışmayı kör indeks
     // üzerinden arıyoruz (bkz. db/002_encryption.sql).
     const phoneHash = phoneIndex(phone);
@@ -443,10 +427,178 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
   }
 });
 
+// --------------------------------------------- iki adımlı doğrulama ---
+
+
+/** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+  try {
+    await mfa.verify(userId, req.body.code);
+
+    // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
+    // kullanıcıyı kimlik doğrulama yüzeyinden okuyoruz.
+    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
+
+    // Parola adımı ile kod adımı arasında hesap askıya alınmış olabilir.
+    if (account.status !== "ACTIVE") {
+      return res.status(400).json({ status: "User is not active", code: account.status });
+    }
+
+
+  } catch (error) {
+    if (error instanceof mfa.MfaError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[mfa] giriş doğrulaması başarısız:", error);
+    res.status(500).json({ status: "Error verifying second factor" });
+  }
+});
+
+/** Hesap ayarlarındaki 2FA durumu. */
+router.get("/mfa", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", ...(await mfa.getState(req.user.id)) });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+/** Kurulum: anahtar ve QR adresi üretir. Henüz etkin değil. */
+  try {
+    const { secret, uri } = await mfa.startEnrollment(req.user.id, req.user.email);
+    res.json({ status: "ok", secret, uri });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+/** Doğru kod girilince etkinleşir; kurtarma kodları YALNIZCA burada döner. */
+router.post("/mfa/enable", requireAuth, reqBody(["code"]), async (req, res) => {
+  try {
+    const { recoveryCodes } = await mfa.completeEnrollment(req.user.id, req.body.code);
+    res.json({ status: "Two-factor enabled", recoveryCodes });
+  } catch (error) {
+    if (error instanceof mfa.MfaError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+/** Kapatmadan önce kod isteniyor; yöneticide veritabanı zaten engelliyor. */
+router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => {
+  try {
+    await mfa.verify(req.user.id, req.body.code);
+    await mfa.disable(req.user.id);
+    res.json({ status: "Two-factor disabled" });
+  } catch (error) {
+    if (error instanceof mfa.MfaError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+// ------------------------------------------------------- şifre sıfırlama ---
+
+
+/**
+ * Sıfırlama bağlantısı ister.
+ *
+ * Yanıt HER ZAMAN aynı: adres kayıtlı olsa da olmasa da "gönderildi".
+ * Aksi halde bu uç nokta, hangi e-postaların sistemde olduğunu öğrenmek
+ * için taranabilirdi.
+ */
+  try {
+  } catch (error) {
+    // Gönderim hatası da dışarı sızmamalı; kayıtlı olmayan adresle aynı
+    // görünmeli. Ama günlüğe düşsün.
+    console.error(`[auth] sıfırlama isteği başarısız: ${error.message}`);
+  }
+
+  res.json({ status: "If the address is registered, a reset link has been sent." });
+});
+
+/** Bağlantıdaki jetonla yeni parolayı yazar. */
+  try {
+    await completeReset(req.body.token, req.body.password);
+    res.json({ status: "Password updated" });
+  } catch (error) {
+    if (error instanceof ResetError) {
+    }
+    console.error("[auth] şifre sıfırlanamadı:", error);
+    res.status(500).json({ status: "Error resetting password" });
+  }
+});
+
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+    }
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+});
+
+  try {
+  } catch (error) {
+  }
+
+  try {
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+// ------------------------------------------------------ katalog ve hizmetler ---
+
+/**
+ * Ürün kataloğu. Herkese açık — fiyatlar zaten pazarlama sayfasında.
+ * Panelin satın alma ekranı tutarları BURADAN okumalı ki gösterilen fiyatla
+ * kesilen fatura aynı olsun.
+ */
+router.get("/plans", async (req, res) => {
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error listing plans", error: error.message });
+  }
+});
+
+/** Kullanıcının hizmetleri. Satırları RLS sınırlıyor. */
+router.get("/services", requireAuth, async (req, res) => {
+  try {
+  } catch (error) {
+  }
+});
+
+  } catch (error) {
+  }
+});
+
 /**
  */
-
-
   try {
   } catch (error) {
       return res.status(400).json({ status: error.message, code: error.code });
@@ -455,20 +607,64 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
 });
 
   try {
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+/**
+ */
+});
+
+/**
+ */
+  try {
+  } catch (error) {
+  }
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    });
+
+
+
+  } catch (error) {
+  }
+});
+
+/**
+ */
+});
+
+  try {
+    });
+
+
+  } catch (error) {
+  }
+});
+
   }
 });
 
   try {
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
   try {
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
   }
 });
 

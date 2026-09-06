@@ -41,6 +41,18 @@ export function requireAdmin(req, res, next) {
       console.error("[admin] rol doğrulanamadı:", error.message);
       return res.status(500).json({ status: "Error" });
     }
+}
+
+/**
+ *
+ * Girişteki doğrulama, jetonu çalınan bir yöneticiyi korumaz — jeton
+ * yalnızca burada geçerli ayrı bir kilit istiyor.
+ *
+ */
+export function requireAdminUnlocked(req, res, next) {
+  requireAdmin(req, res, async () => {
+    const token = req.headers["x-admin-unlock"];
+
   });
 }
 
