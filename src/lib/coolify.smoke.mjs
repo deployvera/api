@@ -15,7 +15,17 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
 const here = dirname(fileURLToPath(import.meta.url));
+/**
+ * Yorumlar ve import satırları elenmeli: hem `from "./coolify.js"` hem de
+ * bir açıklamada geçen "bkz. coolify.js" kalıba uyuyor ve yanlış alarm
+ * üretiyor.
+ */
+  .replace(/\/\*[\s\S]*?\*\//g, "")
   .split("\n")
+  .filter((line) => {
+    const trimmed = line.trimStart();
+    return !trimmed.startsWith("import") && !trimmed.startsWith("//");
+  })
   .join("\n");
 const client = await import("./coolify.js");
 

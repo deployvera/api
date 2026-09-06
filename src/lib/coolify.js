@@ -148,6 +148,9 @@ export async function getApplicationLogs(uuid, lines = 200) {
  */
 
 
+/** Tek bir derleme kaydı — kayıt metni bunda geliyor. */
+export const getDeployment = (uuid) => request(`/deployments/${uuid}`);
+
 // -------------------------------------------------------- ortam değişkeni ---
 
 

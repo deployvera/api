@@ -88,9 +88,19 @@ const otpAttemptsKey = (userId, purpose) => `otp:${purpose.toLowerCase()}:${user
 const otpResendKey = (userId, purpose) => `otp:${purpose.toLowerCase()}:${userId}:resend`;
 
 /**
+ * Kodun gideceği yeri belirler.
+ *
+ * SMS sağlayıcısı BAĞLI DEĞİL. Telefonu olan kullanıcıyı SMS kanalına
+ * yönlendirmek, ona "numaranıza kod gönderdik" deyip hiçbir şey
+ * göndermemek demekti — kullanıcı gelmeyecek bir mesajı bekliyordu.
+ * Sağlayıcı bağlanana kadar kod her zaman e-posta ile gidiyor.
  */
+
 const otpDestination = ({ email, phone }) => {
   const digits = normalizePhone(phone);
+  return SMS_ENABLED && digits
+    ? { channel: "SMS", target: digits }
+    : { channel: "EMAIL", target: email };
 };
 
 /** Veritabanı satırından (telefon şifreli) aynı hedefi üretir. */
@@ -120,12 +130,29 @@ const maskTarget = (target, channel) => {
   });
   await redisClient.del(otpAttemptsKey(user.id, purpose));
 
+  let delivered = false;
+  let deliveryError = null;
+
+  try {
+    delivered = result.delivered;
+  } catch (error) {
+    // Kod Redis'te duruyor; kullanıcı yeniden gönderim isteyebilir. Ama
+    // sessizce geçemeyiz: kullanıcı gelmeyecek bir kodu beklerdi.
+    deliveryError = error;
+  }
+
+    console.log(`[OTP] ${channel} kodu ${user.email}: ${otp}`);
   }
 
   return {
     otpSentTo: maskTarget(target, channel),
     otpChannel: channel,
     otpExpiresInSeconds: OTP_TTL_SECONDS,
+    otpDelivered: delivered,
+    // Kod yanıtta yalnızca GERÇEK GÖNDERİM YOKKEN dönüyor. Posta
+    // yapılandırıldıysa bunu döndürmek gereksiz bir sızıntı olurdu.
+    otp: !mailConfigured() && IS_DEV ? otp : undefined,
+    deliveryError,
   };
 };
 
@@ -139,11 +166,19 @@ router.get("/health", (req, res) => {
 
     }
 
+
+
+
   } catch (error) {
   }
 });
 
 
+    password,
+    name = null,
+    surname = null,
+    phone = null,
+    address = null,
     city = null,
     country = null,
     zip = null,
@@ -424,4 +459,13 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
   }
 });
 
+  try {
+  } catch (error) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+  }
+});
+
+  try {
+  } catch (error) {
 });
