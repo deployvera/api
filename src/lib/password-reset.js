@@ -2,6 +2,7 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import sql from "../config/db.js";
 import { sendResetMail, sendPasswordChangedMail } from "./mailer.js";
+import { MIN_LENGTH, minLengthForRole, minLengthForUser } from "./password-policy.js";
 
 /**
  * Şifre sıfırlama.
@@ -51,8 +52,19 @@ export async function requestReset(email, { ip, lang, theme } = {}) {
 }
 
 export class ResetError extends Error {
+  constructor(code, message, extra) {
     super(message);
     this.code = code;
+    Object.assign(this, extra ?? {});
+  }
+}
+
+/** Politikaya uymuyorsa, gereken uzunluğu da taşıyan bir hata fırlatır. */
+function assertLength(password, min) {
+  if (typeof password !== "string" || password.length < min) {
+    throw new ResetError("PASSWORD_TOO_SHORT", `Şifre en az ${min} karakter olmalı`, {
+      minLength: min,
+    });
   }
 }
 
@@ -64,7 +76,14 @@ export class ResetError extends Error {
  * bırakmak saldırganın erişimini olduğu gibi sürdürmesi olurdu.
  */
 export async function completeReset(token, newPassword) {
+  const tokenHash = hashToken(String(token || ""));
 
+  // Uzunluk sınırı role bağlı, rolü öğrenmek için jetona bakmak gerekiyor.
+  // auth_reset_peek harcamıyor: kısa şifre yüzünden bağlantı yanmasın.
+  const [owner] = await sql`SELECT * FROM auth_reset_peek(${tokenHash})`;
+  assertLength(newPassword, owner ? minLengthForRole(owner.role) : MIN_LENGTH);
+
+  const [claimed] = await sql`SELECT * FROM auth_reset_claim(${tokenHash})`;
   if (!claimed) {
     throw new ResetError("RESET_INVALID", "Bağlantı geçersiz ya da süresi dolmuş");
   }
@@ -155,6 +174,7 @@ export async function consumeChangeChallenge(token) {
 }
 
 /** Zorunlu değişiklikte mevcut şifre sorulmuyor; kullanıcı zaten doğruladı. */
+  assertLength(newPassword, await minLengthForUser(userId));
 
   const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
     throw new ResetError("PASSWORD_SAME", "Yeni şifre eskisiyle aynı olamaz");
@@ -163,6 +183,7 @@ export async function consumeChangeChallenge(token) {
 }
 
 export async function changePassword(userId, currentPassword, newPassword) {
+  assertLength(newPassword, await minLengthForUser(userId));
 
   const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
     throw new ResetError("CURRENT_PASSWORD_WRONG", "Mevcut şifre hatalı");
@@ -194,6 +215,10 @@ export async function changePassword(userId, currentPassword, newPassword) {
  * girişte değiştirmesi zorunlu.
  */
 export async function assignTempPassword(userId) {
+  // Geçici şifre de politikayı geçmeli: yönetici hesabına 12 karakterlik
+  // bir dize atayıp ardından "en az 16" demek kendi kuralımızla çelişirdi.
+  const min = await minLengthForUser(userId);
+  const temp = crypto.randomBytes(Math.ceil((min + 8) * 3 / 4)).toString("base64url");
 
   // Eski oturumlar da düşsün: sıfırlamanın amacı erişimi kesmek.
 

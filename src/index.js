@@ -27,6 +27,7 @@ import {
   clearRefreshCookie,
 } from "./lib/cookies.js";
 import {
+import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as admin from "./lib/admin.js";
 import * as mfa from "./lib/mfa.js";
 import {
@@ -236,8 +237,13 @@ router.get("/health", (req, res) => {
 
 
 
+  }
+
   try {
 
+
+      });
+    }
 
 
     `;
@@ -504,6 +510,7 @@ async function completeLogin(req, res, account, remember) {
 
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+  try {
     await mfa.verify(userId, req.body.code);
 
     // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
@@ -609,6 +616,7 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
     res.json({ status: "Password updated" });
   } catch (error) {
     if (error instanceof ResetError) {
+      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
     console.error("[auth] şifre sıfırlanamadı:", error);
     res.status(500).json({ status: "Error resetting password" });
@@ -624,6 +632,7 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
     return completeLogin(req, res, account, req.body.remember);
   } catch (error) {
     if (error instanceof ResetError) {
+      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
     console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
     res.status(500).json({ status: "Error" });
@@ -639,6 +648,7 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
     res.json({ status: "Password changed" });
   } catch (error) {
     if (error instanceof ResetError) {
+      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
     res.status(500).json({ status: "Error", error: error.message });
   }
@@ -648,6 +658,8 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
   }
 
+
+  try {
     });
   } catch (error) {
   }
@@ -672,10 +684,7 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
 /**
  */
-  }
-});
 
-  try {
   } catch (error) {
   }
 });
@@ -684,6 +693,11 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
     });
   } catch (error) {
   }
+});
+
+
+
+
 });
 
   try {
@@ -797,9 +811,6 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 }
 
 });
-
-  try {
-  } catch (error) {
   }
 });
 
@@ -830,85 +841,11 @@ router.get("/services/:id", requireAuth, async (req, res) => {
   }
 });
 
+
   try {
   } catch (error) {
   }
 });
 
   try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
- *
- * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
- * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
- */
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-    res.json({ status: "Deployment removed" });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Kullanıcının tüm dağıtımları.
- *
- */
-router.get("/deployments", requireAuth, async (req, res) => {
-  try {
-    const deployments =
-      req.query.sync === "1"
-  } catch (error) {
-  }
-});
-
-/**
- * Oturum sahibinin kendi kaydı. Sorgu `WHERE id = ...` içermiyor: satırı
- * RLS politikası sınırlıyor (db/003_rls.sql). Jeton başkasının kimliğini
- * taşımadığı sürece buradan başka kimsenin verisi çıkamaz.
- */
-router.get("/me", requireAuth, async (req, res) => {
-  try {
-
-    if (!user) {
-      return res.status(404).json({ status: "User not found" });
-    }
-
-    res.json({
-      status: "Profile retrieved successfully",
-    });
-  } catch (error) {
-    res.status(500).json({ status: "Error retrieving profile", error: error.message });
-  }
-});
-
-// Tüm arayüzlerde dinliyoruz ki panele başka bir cihazdan (Tailscale, yerel
-// ağ) bakılabilsin. Dışarı açılma kararı ağ katmanının işi, uygulamanın değil.
-  console.log(`Server is running on port ${port}`);
-  // Açılışta bir kez sınanıyor; başarısızlık sunucuyu düşürmüyor ama
-  // üretimde kaydın çalışmayacağı yüksek sesle söyleniyor.
-  void verifyConnection();
 });
