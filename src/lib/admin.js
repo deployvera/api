@@ -101,3 +101,29 @@ export const listInvoices = ({ limit = 100, offset = 0, status = null } = {}) =>
   sql`SELECT * FROM admin_list_invoices(${limit}, ${offset}, ${status})`;
 
 export const revenueMonths = (months = 12) =>
+
+// --- paket / hizmet / fatura yönetimi ---
+
+export const listPlansAll = () => sql`SELECT * FROM admin_list_plans()`;
+
+export async function updatePlan(planId, input) {
+    SELECT * FROM admin_update_plan(
+      ${input.cpuLimit ?? null}, ${input.memoryMb ?? null}, ${input.diskGb ?? null},
+      ${input.appQuota ?? null}
+    )
+  `;
+  return plan;
+}
+
+export async function setServiceStatus(serviceId, status) {
+  const [service] = await sql`SELECT * FROM admin_set_service_status(${serviceId}, ${status})`;
+  return service;
+}
+
+export async function cancelInvoice(invoiceId) {
+  const [invoice] = await sql`SELECT * FROM admin_cancel_invoice(${invoiceId})`;
+  return invoice;
+}
+
+  return invoice;
+}

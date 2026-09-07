@@ -712,6 +712,7 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
   }
 });
 
+
 // ------------------------------------------------------ katalog ve hizmetler ---
 
 /**
@@ -815,14 +816,13 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 /**
  *
  */
-  try {
-    });
-  } catch (error) {
-    if (error instanceof InvoiceError) {
-    }
-  }
 });
 
+  try {
+    }
+  } catch (error) {
+  }
+});
 
   }
   }
@@ -845,26 +845,17 @@ router.get("/services/:id", requireAuth, async (req, res) => {
   }
 });
 
-/**
- *
- */
     try {
     } catch (error) {
     }
-  });
 
-  }
-
-  try {
+/**
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
-  try {
-  } catch (error) {
-  }
-});
-
+/** Tek derlemenin kaydı — asıl kayıt metni burada. */
   try {
     res.json({
       status: "ok",
