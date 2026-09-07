@@ -676,223 +676,16 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 router.post(
   async (req, res) => {
     try {
-        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
-      }
-
-    } catch (error) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
-    }
-  },
-);
-
-  try {
-    });
-  } catch (error) {
-  }
-
-
-
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-  try {
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-  try {
-    });
-  }
-});
-
-/**
- */
-
-  } catch (error) {
-  }
-});
-
-  try {
-    });
-  } catch (error) {
-  }
-});
-
-
-
-
-
-});
-
-  try {
-});
-
-  try {
-});
-
-  try {
-});
-
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-/**
- */
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-router.get("/services/:id", requireAuth, async (req, res) => {
-  try {
-    if (!service) {
-      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
-    }
-  } catch (error) {
-    res.status(500).json({ status: "Error loading service", error: error.message });
-  }
-});
-
-/**
- * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
- * gelir, tutar plandan okunur.
- */
-  const { planId, billingCycle, label } = req.body;
-
-  try {
-    /*
-     * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura
-     * kesilmiyor, hizmet doğrudan açılıyor. Rol JETONDAN değil
-     * veritabanından okunuyor — yetkisi alınmış bir hesap ücretsiz hizmet
-     * almaya devam etmesin.
-     */
-    const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${req.user.id})`;
-    const complimentary = role === "admin";
-
-    const service = await createService(req.user.id, {
-      planId,
-      billingCycle,
-      label,
-      complimentary,
-    });
-
-    // Ücretsiz olsa bile fatura kesiliyor: her hizmetin bir kaydı olmalı ve
-    // hizmeti açan tek şey ödenmiş fatura olmalı.
-    const plan = await findPlan(service.plan_id);
-    const planName = plan?.name?.tr ?? service.plan_id;
-    const invoice = await invoiceForService(service, {
-      planName: complimentary ? `${planName} — yönetici hesabı (ücretsiz)` : planName,
-      // Ücretsiz hizmet beklemesin; ödeme sağlayıcısına da gitmiyor.
-      autoPay: complimentary ? true : undefined,
-    });
-
-    /*
-     * Bildirim gönderimi siparişi bloklamıyor; hata günlüğe düşer.
-     *
-     * Faturayı olduğu gibi geçiyoruz. Bir dönem hizmetle birleştirilip
-     * gönderiliyordu (`{...service, ...invoice}`); iki nesnede de id,
-     * status ve currency olduğu için hangisinin kazandığı yayılma
-     * sırasına bakıyordu — şablonun ihtiyacı olan alanların hepsi zaten
-     * faturada.
-     */
-    void notifyInvoice(req.user.email, invoice, {
-      paid: invoice.paid,
-      lang: req.body.lang,
-      theme: req.body.theme,
-    });
-
-    // Ödendiyse hizmet etkinleşti; güncel hâlini döndürüyoruz.
-
-    res.status(201).json({
-      status: "Service created",
-      service: current,
-      invoice: { id: invoice.id, number: invoice.number, total: invoice.total, paid: invoice.paid },
-      complimentary,
-    });
-  } catch (error) {
-    if (error instanceof OrderError) {
-      return res.status(400).json({ status: error.message, code: error.code });
-    }
-    console.error("[order] sipariş oluşturulamadı:", error);
-    res.status(500).json({ status: "Error creating service", error: error.message });
-  }
-});
-
-// ------------------------------------------------------------- faturalar ---
-
-
-
-/**
- *
- */
-  try {
-    });
-  } catch (error) {
-    if (error instanceof InvoiceError) {
-    }
-  }
-});
-
-
-  }
-  }
-}
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-      force: req.body?.force === true,
-    });
-    res.json({ status: "Deployment triggered", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-/**
- * Başlat / durdur / yeniden başlat.
- *
- * Express 5 yol tanımında satır içi düzenli ifadeyi (`:action(a|b)`)
- * desteklemiyor; üç ayrı yol hem çalışıyor hem daha okunur.
- */
-for (const action of ["start", "stop", "restart"]) {
-    try {
-      res.json({ status: `Deployment ${action}`, deployment });
-    } catch (error) {
-      deployErrorResponse(res, error);
-    }
-  });
-}
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
 
   try {
   } catch (error) {
@@ -1045,6 +838,7 @@ router.get("/deployments", requireAuth, async (req, res) => {
  */
 router.get("/me", requireAuth, async (req, res) => {
   try {
+    const user = await getProfile(req.user.id);
 
     if (!user) {
       return res.status(404).json({ status: "User not found" });
@@ -1052,9 +846,24 @@ router.get("/me", requireAuth, async (req, res) => {
 
     res.json({
       status: "Profile retrieved successfully",
+      user,
     });
   } catch (error) {
     res.status(500).json({ status: "Error retrieving profile", error: error.message });
+  }
+});
+
+/** E-posta hariç hesap ve fatura profilini günceller. */
+  try {
+    const user = await updateProfile(req.user.id, req.body ?? {});
+    res.json({ status: "Profile updated", user });
+  } catch (error) {
+    if (error instanceof ProfileError) {
+      return res.status(error.code === "PROFILE_NOT_FOUND" ? 404 : 400)
+        .json({ status: error.message, code: error.code });
+    }
+    console.error("[profile] güncellenemedi:", error);
+    res.status(500).json({ status: "Error updating profile" });
   }
 });
 

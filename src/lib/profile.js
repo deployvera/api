@@ -1,0 +1,124 @@
+import { withUser } from "./db-context.js";
+import {
+  decrypt,
+  encrypt,
+  nationalIdIndex,
+  normalizeNationalId,
+  normalizePhone,
+  phoneIndex,
+} from "../config/crypto.js";
+
+export class ProfileError extends Error {
+  constructor(code, message = code) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+const optional = (value, max) => {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  if (text.length > max) throw new ProfileError("PROFILE_INVALID");
+  return text;
+};
+
+  id: user.id,
+  email: user.email,
+  name: user.name,
+  surname: user.surname,
+  city: user.city,
+  country: user.country,
+  zip: user.zip,
+  role: user.role,
+  status: user.status,
+  email_verified: user.email_verified,
+  phone_verified: user.phone_verified,
+  created_at: user.created_at,
+});
+
+  return withUser(userId, async (tx) => {
+    const [user] = await tx`
+      SELECT id, email, name, surname, phone, address, city, country, zip,
+             role, status, birthdate, gender, social_security_number,
+      FROM users
+    `;
+  });
+}
+
+export async function updateProfile(userId, input) {
+  try {
+    return await withUser(userId, async (tx) => {
+      const [current] = await tx`SELECT * FROM users`;
+      if (!current) throw new ProfileError("PROFILE_NOT_FOUND");
+
+      const name = own(input, "name") ? optional(input.name, 100) : current.name;
+      const surname = own(input, "surname") ? optional(input.surname, 100) : current.surname;
+      const city = own(input, "city") ? optional(input.city, 100) : current.city;
+      const country = own(input, "country") ? optional(input.country, 100) : current.country;
+      const zip = own(input, "zip") ? optional(input.zip, 20) : current.zip;
+      const addressPlain = own(input, "address") ? optional(input.address, 500) : null;
+      const phonePlain = own(input, "phone") ? optional(input.phone, 30) : null;
+      const nationalIdPlain = own(input, "socialSecurityNumber")
+        ? optional(input.socialSecurityNumber, 30)
+        : null;
+
+      const phoneDigits = own(input, "phone") ? normalizePhone(phonePlain) : null;
+      if (phoneDigits && (phoneDigits.length < 10 || phoneDigits.length > 15)) {
+        throw new ProfileError("PROFILE_PHONE_INVALID");
+      }
+        : null;
+      }
+
+      let birthdate = current.birthdate;
+      if (own(input, "birthdate")) {
+        birthdate = optional(input.birthdate, 10);
+        if (birthdate) {
+          const parsed = new Date(`${birthdate}T00:00:00Z`);
+          if (
+            !/^\d{4}-\d{2}-\d{2}$/.test(birthdate) ||
+            Number.isNaN(parsed.getTime()) ||
+            parsed.toISOString().slice(0, 10) !== birthdate ||
+            parsed > new Date()
+          ) {
+            throw new ProfileError("PROFILE_BIRTHDATE_INVALID");
+          }
+        }
+      }
+
+      let gender = current.gender;
+      if (own(input, "gender")) {
+        gender = optional(input.gender, 20)?.toUpperCase() ?? null;
+        if (gender && !["MALE", "FEMALE", "OTHER"].includes(gender)) {
+          throw new ProfileError("PROFILE_INVALID");
+        }
+      }
+
+      const oldPhoneDigits = normalizePhone(decrypt(current.phone, "users.phone"));
+      const phoneChanged = own(input, "phone") && phoneDigits !== oldPhoneDigits;
+
+      const [updated] = await tx`
+        UPDATE users SET
+          name = ${name}, surname = ${surname},
+          phone = ${own(input, "phone") ? encrypt(phonePlain, "users.phone") : current.phone},
+          phone_hash = ${own(input, "phone") ? phoneIndex(phonePlain) : current.phone_hash},
+          phone_verified = ${phoneChanged ? false : current.phone_verified},
+          address = ${own(input, "address") ? encrypt(addressPlain, "users.address") : current.address},
+          city = ${city}, country = ${country}, zip = ${zip}, birthdate = ${birthdate}, gender = ${gender},
+          social_security_number = ${own(input, "socialSecurityNumber")
+            ? encrypt(nationalIdPlain, "users.social_security_number")
+            : current.social_security_number},
+          national_id_hash = ${own(input, "socialSecurityNumber")
+            ? nationalIdIndex(nationalIdPlain)
+            : current.national_id_hash},
+          updated_at = NOW()
+        RETURNING id, email, name, surname, phone, address, city, country, zip,
+                  role, status, birthdate, gender, social_security_number,
+      `;
+    });
+  } catch (error) {
+    if (error instanceof ProfileError) throw error;
+    throw error;
+  }
+}
