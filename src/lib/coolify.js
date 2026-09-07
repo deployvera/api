@@ -24,6 +24,7 @@ const SERVER_UUID = process.env.COOLIFY_SERVER_UUID || "";
 
 /** Coolify projelerinde kullanılacak ortam adı. */
 const ENVIRONMENT = process.env.COOLIFY_ENVIRONMENT || "production";
+const GITHUB_APP_UUID = process.env.COOLIFY_GITHUB_APP_UUID || "";
 
 export const isConfigured = () => Boolean(BASE_URL && TOKEN && SERVER_UUID);
 
@@ -109,6 +110,29 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
       name,
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
+      instant_deploy: false,
+    },
+}
+
+/** Coolify'da tanımlı GitHub App üzerinden özel ya da genel depo oluşturur. */
+  projectUuid,
+  name,
+  repoUrl,
+  branch = "main",
+  port = 3000,
+  domain,
+  cpus,
+  memoryMb,
+}) {
+  const repository = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+    method: "POST",
+    body: {
+      project_uuid: projectUuid,
+      environment_name: ENVIRONMENT,
+      git_repository: repository,
+      git_branch: branch,
+      build_pack: buildPack,
+      name,
       instant_deploy: false,
     },
 }

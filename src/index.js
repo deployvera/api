@@ -48,6 +48,7 @@ import {
   InvoiceError,
 } from "./lib/invoices.js";
 import {
+import * as github from "./lib/github.js";
 import {
 
 dotenv.config();
@@ -676,6 +677,255 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 router.post(
   async (req, res) => {
     try {
+        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
+      }
+
+    } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+    }
+  },
+);
+
+  try {
+    });
+  } catch (error) {
+  }
+
+
+
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+    });
+  }
+});
+
+/**
+ */
+
+  } catch (error) {
+  }
+});
+
+  try {
+    });
+  } catch (error) {
+  }
+});
+
+
+
+
+
+});
+
+  try {
+});
+
+  try {
+});
+
+  try {
+});
+
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+
+/**
+ */
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+router.get("/services/:id", requireAuth, async (req, res) => {
+  try {
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
+  } catch (error) {
+    res.status(500).json({ status: "Error loading service", error: error.message });
+  }
+});
+
+/**
+ * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
+ * gelir, tutar plandan okunur.
+ */
+  const { planId, billingCycle, label } = req.body;
+
+  try {
+    /*
+     * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura
+     * kesilmiyor, hizmet doğrudan açılıyor. Rol JETONDAN değil
+     * veritabanından okunuyor — yetkisi alınmış bir hesap ücretsiz hizmet
+     * almaya devam etmesin.
+     */
+    const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${req.user.id})`;
+    const complimentary = role === "admin";
+
+    const service = await createService(req.user.id, {
+      planId,
+      billingCycle,
+      label,
+      complimentary,
+    });
+
+    // Ücretsiz olsa bile fatura kesiliyor: her hizmetin bir kaydı olmalı ve
+    // hizmeti açan tek şey ödenmiş fatura olmalı.
+    const plan = await findPlan(service.plan_id);
+    const planName = plan?.name?.tr ?? service.plan_id;
+    const invoice = await invoiceForService(service, {
+      planName: complimentary ? `${planName} — yönetici hesabı (ücretsiz)` : planName,
+      // Ücretsiz hizmet beklemesin; ödeme sağlayıcısına da gitmiyor.
+      autoPay: complimentary ? true : undefined,
+    });
+
+    /*
+     * Bildirim gönderimi siparişi bloklamıyor; hata günlüğe düşer.
+     *
+     * Faturayı olduğu gibi geçiyoruz. Bir dönem hizmetle birleştirilip
+     * gönderiliyordu (`{...service, ...invoice}`); iki nesnede de id,
+     * status ve currency olduğu için hangisinin kazandığı yayılma
+     * sırasına bakıyordu — şablonun ihtiyacı olan alanların hepsi zaten
+     * faturada.
+     */
+    void notifyInvoice(req.user.email, invoice, {
+      paid: invoice.paid,
+      lang: req.body.lang,
+      theme: req.body.theme,
+    });
+
+    // Ödendiyse hizmet etkinleşti; güncel hâlini döndürüyoruz.
+
+    res.status(201).json({
+      status: "Service created",
+      service: current,
+      invoice: { id: invoice.id, number: invoice.number, total: invoice.total, paid: invoice.paid },
+      complimentary,
+    });
+  } catch (error) {
+    if (error instanceof OrderError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[order] sipariş oluşturulamadı:", error);
+    res.status(500).json({ status: "Error creating service", error: error.message });
+  }
+});
+
+// ------------------------------------------------------------- faturalar ---
+
+
+
+/**
+ *
+ */
+  try {
+    });
+  } catch (error) {
+    if (error instanceof InvoiceError) {
+    }
+  }
+});
+
+
+  }
+  }
+}
+
+});
+});
+
+
+router.get("/github/status", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", github: await github.status(req.user.id) });
+  } catch (error) {
+    githubErrorResponse(res, error);
+  }
+});
+
+  try {
+    res.json({ status: "ok", url: await github.startOAuth(req.user.id) });
+  } catch (error) {
+    githubErrorResponse(res, error);
+  }
+});
+
+router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
+  try {
+    res.redirect(303, githubPanelRedirect("connected"));
+  } catch (error) {
+    const code = error instanceof github.GitHubError ? error.code : "GITHUB_FAILED";
+    console.error(`[github] callback başarısız: ${code}`);
+    res.redirect(303, githubPanelRedirect("error", code));
+  }
+});
+
+  try {
+  } catch (error) {
+    githubErrorResponse(res, error);
+  }
+});
+
+  try {
+    await github.disconnect(req.user.id);
+    res.json({ status: "GitHub disconnected" });
+  } catch (error) {
+    githubErrorResponse(res, error);
+  }
+});
+
+/** Dağıtım motoru bağlı mı — panel "yakında" yerine gerçek durumu göstersin. */
+router.get("/deployments/status", requireAuth, (req, res) => {
+  res.json({
+    status: "ok",
+    available: coolifyConfigured(),
+    githubAvailable: github.isConfigured() && coolifyGitHubConfigured(),
+  });
+});
+
+/**
+ * Yeni dağıtım: müşterinin git deposundan konteyner.
+ *
+ * Kaynak limitleri hizmetin planından geliyor; istemci bunları belirleyemez.
+ */
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    if (!deployment) {
+      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
+    }
+    res.json({ status: "ok", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }

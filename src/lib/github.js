@@ -1,0 +1,121 @@
+import crypto from "crypto";
+import dotenv from "dotenv";
+import redisClient from "../config/redis.js";
+import { encrypt, decrypt } from "../config/crypto.js";
+import { withUser } from "./db-context.js";
+
+dotenv.config();
+
+const CLIENT_ID = process.env.GITHUB_CLIENT_ID || "";
+const CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || "";
+const CALLBACK_URL = process.env.GITHUB_CALLBACK_URL || "";
+const APP_SLUG = process.env.GITHUB_APP_SLUG || "";
+const STATE_TTL_SECONDS = 600;
+
+export const isConfigured = () => Boolean(CLIENT_ID && CLIENT_SECRET && CALLBACK_URL && APP_SLUG);
+export const installUrl = () => APP_SLUG ? `https://github.com/apps/${encodeURIComponent(APP_SLUG)}/installations/new` : null;
+
+async function exchange(params) {
+  let response;
+  try {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, ...params }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+  }
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload.error || !payload.access_token) {
+  }
+  return payload;
+}
+
+const expiresAt = (seconds) => seconds ? new Date(Date.now() + Number(seconds) * 1000) : null;
+
+async function saveConnection(userId, tokens, account) {
+  await withUser(userId, (tx) => tx`
+    INSERT INTO github_connections (
+      user_id, github_user_id, github_login, access_token, refresh_token,
+      access_token_expires_at, refresh_token_expires_at
+    ) VALUES (
+      ${userId}, ${account.id}, ${account.login},
+      ${encrypt(tokens.access_token, "github_connections.access_token")},
+      ${encrypt(tokens.refresh_token, "github_connections.refresh_token")},
+      ${expiresAt(tokens.expires_in)}, ${expiresAt(tokens.refresh_token_expires_in)}
+    )
+    ON CONFLICT (user_id) DO UPDATE SET
+      github_user_id = EXCLUDED.github_user_id,
+      github_login = EXCLUDED.github_login,
+      access_token = EXCLUDED.access_token,
+      refresh_token = EXCLUDED.refresh_token,
+      access_token_expires_at = EXCLUDED.access_token_expires_at,
+      refresh_token_expires_at = EXCLUDED.refresh_token_expires_at,
+      updated_at = NOW()
+  `);
+}
+
+async function connection(userId) {
+  return withUser(userId, async (tx) => (await tx`SELECT * FROM github_connections`)[0] ?? null);
+}
+
+export async function startOAuth(userId) {
+  if (!isConfigured()) throw new GitHubError("GITHUB_NOT_CONFIGURED");
+  const state = crypto.randomBytes(32).toString("base64url");
+  await redisClient.set(`github:oauth:${state}`, String(userId), { EX: STATE_TTL_SECONDS });
+  const url = new URL("https://github.com/login/oauth/authorize");
+  url.searchParams.set("client_id", CLIENT_ID);
+  url.searchParams.set("redirect_uri", CALLBACK_URL);
+  url.searchParams.set("state", state);
+  return url.toString();
+}
+
+  if (!isConfigured()) throw new GitHubError("GITHUB_NOT_CONFIGURED");
+  if (!code || !state) throw new GitHubError("GITHUB_OAUTH_FAILED");
+  const key = `github:oauth:${state}`;
+  const userId = await redisClient.sendCommand(["GETDEL", key]);
+  const tokens = await exchange({ code, redirect_uri: CALLBACK_URL });
+  await saveConnection(userId, tokens, account);
+  return userId;
+}
+
+async function validToken(userId) {
+  const row = await connection(userId);
+  if (!row) throw new GitHubError("GITHUB_NOT_CONNECTED");
+  let token = decrypt(row.access_token, "github_connections.access_token");
+  if (!token) throw new GitHubError("GITHUB_NOT_CONNECTED");
+  const expires = row.access_token_expires_at ? new Date(row.access_token_expires_at).getTime() : null;
+  if (!expires || expires > Date.now() + 60_000) return { token, row };
+
+  const refreshToken = decrypt(row.refresh_token, "github_connections.refresh_token");
+  if (!refreshToken) throw new GitHubError("GITHUB_RECONNECT_REQUIRED");
+  const tokens = await exchange({ grant_type: "refresh_token", refresh_token: refreshToken });
+  const account = { id: row.github_user_id, login: row.github_login };
+  await saveConnection(userId, tokens, account);
+  token = tokens.access_token;
+  return { token, row: await connection(userId) };
+}
+
+export async function status(userId) {
+  const row = await connection(userId);
+  return {
+    configured: isConfigured(),
+    connected: Boolean(row),
+    login: row?.github_login ?? null,
+    installUrl: installUrl(),
+  };
+}
+
+  const { token } = await validToken(userId);
+  const groups = await Promise.all(installations.map(async (installation) => {
+  }));
+  return groups.flat().sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
+export async function assertRepositoryAccess(userId, repoUrl) {
+  return repo;
+}
+
+export async function disconnect(userId) {
+  await withUser(userId, (tx) => tx`DELETE FROM github_connections`);
+}
