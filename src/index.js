@@ -231,6 +231,7 @@ router.get("/health", (req, res) => {
   try {
 
 
+      return res.status(400).json({
         status: "User already exists",
         code: "IDENTITY_TAKEN",
       });
@@ -645,19 +646,16 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
 });
 
-
   }
 
-
-
-    }
-
-  try {
-  } catch (error) {
-  }
 
   try {
     });
+  } catch (error) {
+  }
+
+
+
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
@@ -677,12 +675,22 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 /**
  */
 
-
+  } catch (error) {
   }
 });
 
   try {
+    });
   } catch (error) {
+  }
+});
+
+
+
+
+});
+
+  try {
   }
 });
 

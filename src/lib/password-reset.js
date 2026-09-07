@@ -86,6 +86,16 @@ export async function completeReset(token, newPassword) {
  * ayarlardan kapatabiliyor.
  */
 
+/**
+ * Sert taban: kullanıcı süre dolumunu kapatsa bile bu süreyi aşamıyor.
+ *
+ * İki katmanın sebebi: 30 gün gibi sık aralık kullanıcıyı yorar ve
+ * kapatmaya iter; kapatma seçeneği hiç olmasa da bu sefer şifreyi bir
+ * yere yazar. Kapatılabilir bir yumuşak kural + kapatılamayan uzun bir
+ * taban, ikisinin de en kötü yanını almadan işe yarıyor.
+ */
+);
+
 /** Süre dolmadan önce kullanıcıyı uyarmaya başladığımız gün sayısı. */
 const WARN_BEFORE_DAYS = 5;
 
@@ -97,10 +107,23 @@ export async function passwordPolicy(userId) {
     return { expired: true, mustChange: true, daysLeft: 0, enabled: row.password_expiry_enabled };
   }
 
-  }
-
   const changedAt = row.password_changed_at ? new Date(row.password_changed_at) : new Date();
   const ageDays = (Date.now() - changedAt.getTime()) / 86_400_000;
+
+  // Kapatılamayan taban her durumda geçerli.
+  const hardDaysLeft = Math.ceil(PASSWORD_HARD_MAX_AGE_DAYS - ageDays);
+
+  if (!row.password_expiry_enabled) {
+    return {
+      expired: hardDaysLeft <= 0,
+      mustChange: false,
+      daysLeft: hardDaysLeft <= WARN_BEFORE_DAYS ? Math.max(0, hardDaysLeft) : null,
+      enabled: false,
+      // Panel "kapattın ama şu tarihte yine istenecek" diyebilsin.
+      hardDaysLeft,
+    };
+  }
+
 
   return {
     expired: daysLeft <= 0,
@@ -109,6 +132,7 @@ export async function passwordPolicy(userId) {
     // bilgi değil gürültü olurdu.
     daysLeft: daysLeft <= WARN_BEFORE_DAYS ? Math.max(0, daysLeft) : null,
     enabled: true,
+    hardDaysLeft,
   };
 }
 
