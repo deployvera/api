@@ -75,6 +75,7 @@ BEGIN
         RAISE EXCEPTION 'ticket sahibi oturumla uyuşmuyor';
     END IF;
 
+    SELECT COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.name, u.surname)), ''), 'Müşteri')
       INTO v_author FROM users u WHERE u.id = p_user_id;
 
     INSERT INTO tickets (user_id, department, priority, subject)
@@ -106,6 +107,7 @@ BEGIN
     FOR UPDATE;
     IF NOT FOUND THEN RETURN false; END IF;
 
+    SELECT COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.name, u.surname)), ''), 'Müşteri')
       INTO v_author FROM users u WHERE u.id = p_user_id;
 
     INSERT INTO ticket_messages (ticket_id, sender_id, sender_role, author_name, body)
@@ -166,7 +168,10 @@ AS $$
 BEGIN
     PERFORM 1 FROM tickets t WHERE t.id = p_ticket_id AND t.status <> 'CLOSED' FOR UPDATE;
     IF NOT FOUND THEN RETURN false; END IF;
+    PERFORM 1 FROM users u WHERE u.id = p_admin_id AND u.role = 'admin';
+    IF NOT FOUND THEN RETURN false; END IF;
     INSERT INTO ticket_messages (ticket_id, sender_id, sender_role, author_name, body)
+    VALUES (p_ticket_id, p_admin_id, 'SUPPORT', 'Admin', p_body);
     UPDATE tickets SET status = 'WAITING_CUSTOMER', updated_at = NOW() WHERE id = p_ticket_id;
     RETURN true;
 END;
@@ -204,3 +209,14 @@ GRANT EXECUTE ON FUNCTION admin_get_ticket(uuid) TO hosting_app;
 GRANT EXECUTE ON FUNCTION admin_get_ticket_messages(uuid) TO hosting_app;
 GRANT EXECUTE ON FUNCTION admin_ticket_reply(uuid, uuid, text) TO hosting_app;
 GRANT EXECUTE ON FUNCTION admin_ticket_set_status(uuid, text) TO hosting_app;
+
+-- Mesajlarda kimlik etiketi olarak e-posta gösterme. Bu işlemler eski
+-- kurulumlarda e-posta yedeğiyle kaydedilmiş mesajları da güvenle temizler.
+UPDATE ticket_messages
+SET author_name = 'Admin'
+WHERE sender_role = 'SUPPORT' AND author_name <> 'Admin';
+
+UPDATE ticket_messages tm
+SET author_name = COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.name, u.surname)), ''), 'Müşteri')
+FROM users u
+WHERE tm.sender_role = 'CUSTOMER' AND tm.sender_id = u.id;
