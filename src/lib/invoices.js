@@ -1,5 +1,6 @@
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
+import { sendInvoiceMail, sendPaymentMail, sendOverdueMail, sendSuspendedMail } from "./mailer.js";
 
 /**
  * Faturalar ve ödemeler.
@@ -29,11 +30,20 @@ const cyclePeriod = (cycle, from = new Date()) => {
  *
  * Fatura önce kesiliyor, ödeme sonra: sıra tersi olsaydı ödemesi alınmış
  * ama faturası olmayan bir kayıt oluşabilirdi.
+ *
+ * `periodStart` ilk siparişte NOW'dur (varsayılan); yenilemede cron
+ * hizmetin o anki `period_ends_at`'ini geçer — yeni dönem, eskisinin
+ * bittiği yerden başlamalı, faturanın kesildiği andan değil.
  */
+export async function invoiceForService(
+  service,
+) {
   // `undefined` geçilirse genel ayar geçerli; ücretsiz hizmetler açıkça
   // true geçip ödeme sağlayıcısını beklemiyor.
   const shouldPay = autoPay ?? AUTO_APPROVE;
+  const period = cyclePeriod(service.billing_cycle, periodStart);
   const cycleLabel = service.billing_cycle === "YEARLY" ? "yıllık" : "aylık";
+  const label = renewal ? "yenileme" : "hizmet bedeli";
 
   const [invoice] = await sql`
     SELECT * FROM invoice_create_for_service(
@@ -127,6 +137,18 @@ export async function notifyInvoice(email, invoice, { paid = false, lang, theme 
   const send = paid ? sendPaymentMail : sendInvoiceMail;
   await send({ to: email, invoice, lang, theme }).catch((error) => {
     console.warn(`[mail] fatura bildirimi gönderilemedi: ${error.message}`);
+  });
+}
+
+/** Vadesi geçmiş, hâlâ ödenmemiş fatura hatırlatması. */
+export async function notifyOverdue(email, invoice, { lang, theme } = {}) {
+  await sendOverdueMail({ to: email, invoice, lang, theme }).catch((error) => {
+    console.warn(`[mail] vade hatırlatması gönderilemedi: ${error.message}`);
+  });
+}
+
+/** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
+    console.warn(`[mail] askıya alma bildirimi gönderilemedi: ${error.message}`);
   });
 }
 

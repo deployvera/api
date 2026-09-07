@@ -1,0 +1,89 @@
+import sql from "../config/db.js";
+import { invoiceForService, notifyInvoice, notifyOverdue, notifySuspended } from "./invoices.js";
+import { stopAllForService } from "./deployments.js";
+import { withUser } from "./db-context.js";
+
+/**
+ * Faturalama döngüsü: yenileme faturaları + vade takibi.
+ *
+ * Her fonksiyon kendi hatasını yutar ve bir sonraki hizmete geçer — tek
+ * bir hizmetteki (örn. Coolify'a ulaşılamayan bir dağıtım) sorun,
+ * şekilde tasarlandı (bkz. index.js scheduleBillingCron); elle tetiklemek
+ * için de kullanılabilir (bkz. POST /admin/cron/run).
+ */
+
+const RENEWAL_LEAD_DAYS = Number(process.env.RENEWAL_LEAD_DAYS || 3);
+
+/** Aktif katalogda olmasa bile ismi lazım — renewal bir satış değil. */
+async function planName(planId) {
+  const [row] = await sql`SELECT name FROM plans WHERE id = ${planId}`;
+  return row?.name?.tr ?? planId;
+}
+
+async function renewDueServices() {
+  const due = await sql`SELECT * FROM billing_services_due(${RENEWAL_LEAD_DAYS})`;
+  let issued = 0;
+
+  for (const service of due) {
+    try {
+      const name = await planName(service.plan_id);
+      const invoice = await invoiceForService(service, {
+        periodStart: service.period_ends_at,
+        renewal: true,
+      });
+      await notifyInvoice(service.user_email, invoice, { paid: invoice.paid });
+      issued += 1;
+      console.log(
+      );
+    } catch (error) {
+      console.error(`[billing] yenileme faturası kesilemedi (hizmet ${service.id}): ${error.message}`);
+    }
+  }
+  return issued;
+}
+
+async function remindOverdue() {
+  const overdue = await sql`SELECT * FROM billing_invoices_overdue_unreminded(24)`;
+  let sent = 0;
+
+  for (const row of overdue) {
+    try {
+      // invoices tablosunda RLS var; kullanıcı bağlamı olmadan okuma
+      // sessizce boş döner (hata değil, hiç satır yok gibi görünür).
+      const [invoice] = await withUser(
+        row.user_id,
+      );
+      if (!invoice) continue;
+      await notifyOverdue(row.user_email, invoice);
+      sent += 1;
+    } catch (error) {
+      console.error(`[billing] hatırlatma gönderilemedi (fatura ${row.id}): ${error.message}`);
+    }
+  }
+  return sent;
+}
+
+async function suspendOverdueServices() {
+  let suspended = 0;
+
+  for (const row of targets) {
+    try {
+
+      const [invoice] = await withUser(
+        row.user_id,
+        (tx) => tx`SELECT * FROM invoices WHERE id = ${row.invoice_id}`,
+      );
+      if (invoice) await notifySuspended(row.user_email, invoice);
+
+      suspended += 1;
+    } catch (error) {
+      console.error(`[billing] askıya alınamadı (hizmet ${row.id}): ${error.message}`);
+    }
+  }
+  return suspended;
+}
+
+  const startedAt = Date.now();
+  console.log(`[billing] döngü tamamlandı: ${JSON.stringify(summary)}`);
+  return summary;
+}

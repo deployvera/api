@@ -245,6 +245,8 @@ router.get("/health", (req, res) => {
   try {
 
 
+      return res.status(400).json({
+        status: "User already exists",
         code: "IDENTITY_TAKEN",
       });
     }
@@ -719,7 +721,6 @@ router.post(
 
 
 
-
 });
 
   try {
@@ -837,7 +838,6 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 
 /**
  *
- */
   try {
     });
   } catch (error) {
@@ -872,6 +872,7 @@ router.get("/services/:id", requireAuth, async (req, res) => {
     } catch (error) {
     }
 
+
   try {
     const lines = Math.min(Number(req.query.lines) || 200, 1000);
   } catch (error) {
@@ -884,19 +885,10 @@ router.get("/services/:id", requireAuth, async (req, res) => {
  * "ne kadar sürdü" bilgisi için kullanıyor.
  */
   try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
 });
 
-/** Tek derlemenin kaydı — asıl kayıt metni burada. */
   try {
-    res.json({
-      status: "ok",
     });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
 });
 
 /**
@@ -949,6 +941,7 @@ router.get("/deployments", requireAuth, async (req, res) => {
   try {
     const deployments =
       req.query.sync === "1"
+
   } catch (error) {
   }
 });
@@ -973,10 +966,38 @@ router.get("/me", requireAuth, async (req, res) => {
   }
 });
 
+/**
+ * Faturalama döngüsünü günde bir kez çalıştırır.
+ *
+ * Harici bir zamanlayıcı (OS cron, k8s CronJob) yerine süreç içi
+ * `setInterval` seçildi: tek bir uzun ömürlü Node süreci zaten çalışıyor,
+ * ayrı bir zamanlama altyapısı kurmak bu ölçekte gereksiz karmaşıklık
+ * olurdu. Açılışta bir kez de çalışıyor — sunucu planlanan saatte kapalıysa
+ * o günün işi sessizce atlanmasın diye. Her tur kendi içinde idempotent
+ * (bkz. billing-cron.js'teki NOT EXISTS / durum denetimleri), o yüzden
+ * yeniden başlatmalarda tekrar çalışması zararsız.
+ */
+const BILLING_CRON_ENABLED = process.env.BILLING_CRON_ENABLED !== "false";
+
+function scheduleBillingCron() {
+  if (!BILLING_CRON_ENABLED) {
+    console.log("[billing] cron kapalı (BILLING_CRON_ENABLED=false)");
+    return;
+  }
+
+  const run = () => {
+    runBillingCycle().catch((error) => console.error(`[billing] döngü başarısız: ${error.message}`));
+  };
+
+  run();
+  setInterval(run, BILLING_CRON_INTERVAL_MS);
+}
+
 // Tüm arayüzlerde dinliyoruz ki panele başka bir cihazdan (Tailscale, yerel
 // ağ) bakılabilsin. Dışarı açılma kararı ağ katmanının işi, uygulamanın değil.
   console.log(`Server is running on port ${port}`);
   // Açılışta bir kez sınanıyor; başarısızlık sunucuyu düşürmüyor ama
   // üretimde kaydın çalışmayacağı yüksek sesle söyleniyor.
   void verifyConnection();
+  scheduleBillingCron();
 });
