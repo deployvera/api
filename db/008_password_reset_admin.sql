@@ -286,6 +286,13 @@ $$;
 --
 -- Dönüş tipi genişlediği için CREATE OR REPLACE yetmiyor; bu dosya her
 -- migration'da yeniden çalıştığından önce düşürülmesi gerekiyor.
+--
+-- Fatura sütunları burada 0/NULL: `invoices` tablosu henüz yok (011'de
+-- geliyor) ve `LANGUAGE sql` fonksiyonları — plpgsql'in aksine — gövdeyi
+-- CREATE anında ayrıştırıp var olmayan bir tabloya değince hata veriyor.
+-- Gerçek sorgu 022_admin_counts_invoices.sql'de invoices oluştuktan sonra
+-- CREATE OR REPLACE ile takılıyor; bu dosyanın checksum'ı kilitli olduğu
+-- için düzeltme burada değil, ileri bir migration'da yapılmalı.
 DROP FUNCTION IF EXISTS admin_counts();
 
 CREATE FUNCTION admin_counts()
@@ -316,6 +323,8 @@ AS $$
         (SELECT count(*) FROM deployments WHERE status = 'LIVE'),
         (SELECT count(*) FROM deployments WHERE status IN ('QUEUED', 'BUILDING', 'STARTING')),
         (SELECT count(*) FROM deployments WHERE status = 'FAILED'),
+        0::bigint, 0::bigint, 0::bigint,
+        0::numeric, 0::numeric, 0::numeric;
 $$;
 
 /** İşlem kaydını okur. */
