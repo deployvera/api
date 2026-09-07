@@ -27,6 +27,7 @@ const ENVIRONMENT = process.env.COOLIFY_ENVIRONMENT || "production";
 const GITHUB_APP_UUID = process.env.COOLIFY_GITHUB_APP_UUID || "";
 
 export const isConfigured = () => Boolean(BASE_URL && TOKEN && SERVER_UUID);
+export const isGitHubConfigured = () =>
 
 export class CoolifyError extends Error {
     super(message);
