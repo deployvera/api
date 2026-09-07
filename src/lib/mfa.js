@@ -26,10 +26,23 @@ const CHALLENGE_TTL_SECONDS = 300;
 /** Yönetim alanı kilidinin ömrü — bu süre sonunda kod yeniden istenir. */
 const UNLOCK_TTL_SECONDS = Number(process.env.ADMIN_UNLOCK_TTL_SECONDS || 30 * 60);
 
+/**
+ * Değişiklik onayının (reauth) ömrü — kilitten çok daha kısa.
+ *
+ * Kilit "az önce bu tarayıcıdan admin olduğunu kanıtladın" der ve 30
+ * dakika sürer. Reauth ise "bu SATIRI SEN mi değiştiriyorsun" sorusunu
+ * her hassas yazımda tazeler: şifre + TOTP birlikte istenir. Kilit tek
+ * başına, çalınmış bir tarayıcı sekmesinde kalan oturuma karşı yetersiz —
+ * fiyat değiştirmek ya da fatura iade etmek gibi geri dönüşü zor işlemler
+ * ayrıca kanıt ister.
+ */
+const REAUTH_TTL_SECONDS = Number(process.env.ADMIN_REAUTH_TTL_SECONDS || 5 * 60);
+
 /** Aynı kod iki kez kullanılamasın diye harcanan kodların izi. */
 const usedKey = (userId, code) => `mfa:used:${userId}:${code}`;
 
 const unlockKey = (userId) => `admin:unlock:${userId}`;
+const reauthKey = (userId) => `admin:reauth:${userId}`;
 const attemptsKey = (userId) => `mfa:attempts:${userId}`;
 
 const MAX_ATTEMPTS = 5;
@@ -173,3 +186,22 @@ export async function checkUnlock(userId, token) {
 }
 
 export const revokeUnlock = (userId) => redisClient.del(unlockKey(userId));
+
+// ------------------------------------------------------ değişiklik onayı ---
+
+/** Şifre + TOTP doğrulandıktan SONRA çağrılır — kendi başına doğrulama yapmaz. */
+export async function grantReauth(userId) {
+  const token = crypto.randomBytes(32).toString("base64url");
+  await redisClient.set(reauthKey(userId), token, { EX: REAUTH_TTL_SECONDS });
+  return { token, expiresInSeconds: REAUTH_TTL_SECONDS };
+}
+
+export async function checkReauth(userId, token) {
+  if (!token) return false;
+  const stored = await redisClient.get(reauthKey(userId));
+  if (!stored) return false;
+
+  const a = Buffer.from(stored);
+  const b = Buffer.from(String(token));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}

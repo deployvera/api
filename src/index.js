@@ -242,6 +242,7 @@ router.get("/health", (req, res) => {
   try {
 
 
+    if (exists) {
       return res.status(400).json({
         status: "User already exists",
         code: "IDENTITY_TAKEN",
@@ -666,7 +667,18 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
   }
 
+router.post(
+  async (req, res) => {
+    try {
+        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
+      }
 
+    } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+    }
+  },
+);
 
   try {
     });
@@ -859,7 +871,14 @@ router.get("/services/:id", requireAuth, async (req, res) => {
     } catch (error) {
     }
 
+    deployErrorResponse(res, error);
+  }
+});
+
 /**
+ * Derleme geçmişi. Panel bunu hem "hangi commit yayında" hem de
+ * "ne kadar sürdü" bilgisi için kullanıyor.
+ */
   try {
   } catch (error) {
     deployErrorResponse(res, error);

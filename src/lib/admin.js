@@ -57,6 +57,22 @@ export function requireAdminUnlocked(req, res, next) {
 }
 
 /**
+ *
+ * Kilit 30 dakika açık kalıyor; o pencerede tarayıcı sekmesi başkasının
+ * eline geçerse fiyat değiştirebilir, hizmet kapatabilir, fatura iade
+ * edebilirdi. Bu yüzden fiyat/durum/fatura gibi geri dönüşü zor
+ * 404 değil 401 dönüyor çünkü buraya yalnızca zaten kilidi açmış bir
+ * yönetici düşer, gizlenecek bir şey yok, panelin "kod iste" ekranını
+ * gösterebilmesi gerekiyor.
+ */
+export function requireAdminReauth(req, res, next) {
+    const token = req.headers["x-admin-reauth"];
+
+    return res.status(401).json({ status: "Re-authentication required", code: "REAUTH_REQUIRED" });
+  });
+}
+
+/**
  * Yönetici işlemini kayda geçirir.
  *
  * Kayıt silinemez (tabloya DELETE yetkisi yok). Kişisel veri görüntüleme

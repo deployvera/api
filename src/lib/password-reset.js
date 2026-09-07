@@ -182,6 +182,11 @@ export async function consumeChangeChallenge(token) {
 
 }
 
+/** Yalnızca doğrulama — şifreyi değiştirmez. Reauth gibi "kanıtla" akışları için. */
+export async function verifyCurrentPassword(userId, password) {
+  const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
+}
+
 export async function changePassword(userId, currentPassword, newPassword) {
   assertLength(newPassword, await minLengthForUser(userId));
 
