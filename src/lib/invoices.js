@@ -1,6 +1,8 @@
+import crypto from "crypto";
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 import { sendInvoiceMail, sendPaymentMail, sendOverdueMail, sendSuspendedMail } from "./mailer.js";
+import * as iyzico from "./iyzico.js";
 
 /**
  * Faturalar ve ödemeler.
@@ -15,7 +17,12 @@ export const TAX_RATE = Number(process.env.INVOICE_TAX_RATE || 20);
 
 
 /**
+ * Sipariş anında/yenilemede faturayı beklemeden otomatik ödenmiş sayar.
  *
+ * Güvenli varsayılan KAPALI: yalnızca ELLE "true" yazılırsa devrede — artık
+ * gerçek bir sağlayıcı (Iyzico) bağlı, "sağlayıcı yokken otomatik onay"
+ * ihtiyacı kalmadı. Geliştirmede anahtarları olmadan test etmek isteyen
+ * kendi ortamında açabilir; üretimde KESİNLİKLE kapalı kalmalı.
  */
 
 const cyclePeriod = (cycle, from = new Date()) => {
@@ -131,6 +138,150 @@ export async function payInvoice(userId, invoiceId, { method = "MANUAL", provide
   if (!ok) throw new InvoiceError("ALREADY_PAID", "Fatura zaten ödenmiş");
 
   return findInvoice(userId, invoiceId);
+}
+
+/** Ham token asla saklanmıyor — yalnızca payment_attempts.token_hash. */
+const tokenHash = (token) => crypto.createHash("sha256").update(String(token), "utf8").digest("hex");
+
+/**
+ * Profildeki telefonu Iyzico'nun beklediği "+90…" biçimine çevirir.
+ *
+ * `profile.phone` şifre çözüldükten sonra kullanıcının YAZDIĞI hâliyle
+ * geliyor (bkz. lib/profile.js — kaydedilen değer normalize edilmemiş,
+ * yalnızca kör indeks normalize); burada tekrar normalize ediyoruz.
+ */
+function iyzicoGsmNumber(phone) {
+  let digits = normalizePhone(phone) || "";
+  if (digits.startsWith("0")) digits = digits.slice(1);
+  if (!digits.startsWith("90")) digits = `90${digits}`;
+  return `+${digits}`;
+}
+
+/**
+ * Iyzico'nun istediği alıcı/adres bilgisini profilden derler.
+ *
+ * Hiçbir alan UYDURULMUYOR: eksikse PAYMENT_PROFILE_INCOMPLETE fırlatılır
+ * ve kullanıcı profiline yönlendirilir (bkz. index.js /invoices/:id/pay).
+ */
+function iyzicoParty(profile, ip) {
+  const phone = normalizePhone(profile.phone);
+
+  if (
+    !profile.name || !profile.surname || !profile.email || !phone || !identityNumber ||
+    !profile.address || !profile.city || !profile.country || !profile.zip
+  ) {
+    throw new InvoiceError("PAYMENT_PROFILE_INCOMPLETE", "Ödeme için profil bilgileri eksik");
+  }
+
+  const buyer = {
+    id: profile.id,
+    name: profile.name,
+    surname: profile.surname,
+    identityNumber,
+    email: profile.email,
+    gsmNumber: iyzicoGsmNumber(phone),
+    registrationAddress: profile.address,
+    city: profile.city,
+    country: profile.country,
+    zipCode: profile.zip,
+    ip: ip || "0.0.0.0",
+  };
+  const address = {
+    contactName: `${profile.name} ${profile.surname}`,
+    address: profile.address,
+    city: profile.city,
+    country: profile.country,
+    zipCode: profile.zip,
+  };
+  return { buyer, address };
+}
+
+const IYZICO_CALLBACK_URL = process.env.IYZICO_CALLBACK_URL || "";
+
+/**
+ * Iyzico Checkout Form akışını başlatır.
+ *
+ * ₺0 fatura (admin hesabı) sağlayıcıya hiç gitmeden anında kapanır — tahsil
+ * edilecek bir tutar yok, sorulması anlamsız olurdu. Diğer her fatura için
+ * Iyzico'da bir oturum açılır ve müşteri `paymentPageUrl`'e yönlendirilir;
+ * fatura burada PAID YAPILMIYOR — o iş yalnızca callback/webhook'ta,
+ * sağlayıcının sonucunu doğruladıktan sonra olur (bkz. completeIyzicoCheckout).
+ */
+  const invoice = await findInvoice(userId, invoiceId);
+  if (!invoice) throw new InvoiceError("INVOICE_NOT_FOUND", "Fatura bulunamadı");
+  if (invoice.status === "PAID") throw new InvoiceError("ALREADY_PAID", "Fatura zaten ödenmiş");
+  if (invoice.status !== "UNPAID") {
+    throw new InvoiceError("INVOICE_NOT_PAYABLE", "Bu fatura ödenemez");
+  }
+
+  if (Number(invoice.total) <= 0) {
+    return { free: true, invoice: await payInvoice(userId, invoiceId) };
+  }
+
+  if (!iyzico.isConfigured() || !IYZICO_CALLBACK_URL) {
+    throw new InvoiceError("PAYMENT_NOT_CONFIGURED", "Ödeme sağlayıcısı yapılandırılmamış");
+  }
+
+  if (!profile) throw new InvoiceError("PROFILE_NOT_FOUND", "Profil bulunamadı");
+  const { buyer, address } = iyzicoParty(profile, ip);
+
+  const description = invoice.lines?.[0]?.description ?? invoice.service_label ?? invoice.number;
+  const conversationId = crypto.randomUUID();
+
+
+
+  return { free: false, paymentPageUrl: initialized.paymentPageUrl };
+}
+
+/**
+ * Iyzico'dan gelen sonucu (callback ya da webhook — ikisi de aynı yolu
+ * kullanır) doğrulayıp faturayı kapatır.
+ *
+ * Tutar/para birimi WEBHOOK'A GÜVENİLMEDEN, her seferinde Iyzico'dan
+ * yeniden sorgulanıp imzası doğrulanarak alınıyor — webhook gövdesi zaten
+ * tutar taşımıyor (yalnızca kimlik/durum), bu yüzden CF-Retrieve'in
+ * kendisi tek güvenilir kaynak.
+ */
+export async function completeIyzicoCheckout(token, { ip } = {}) {
+  const payload = await iyzico.checkoutFormRetrieve({ token, ip });
+  const conversationId = payload?.conversationId;
+  if (!conversationId) {
+    throw new InvoiceError("PAYMENT_RESULT_INVALID", "Iyzico yanıtı eksik");
+  }
+
+  const [attempt] = await sql`SELECT * FROM payment_attempt_get_by_conversation(${conversationId})`;
+  if (!attempt) {
+    throw new InvoiceError("PAYMENT_ATTEMPT_NOT_FOUND", "Ödeme denemesi bulunamadı");
+  }
+
+  const hash = tokenHash(token);
+  if (hash !== attempt.token_hash) {
+    throw new InvoiceError("PAYMENT_TOKEN_MISMATCH", "Ödeme jetonu eşleşmedi");
+  }
+
+    const amountMatches =
+      iyzico.trimPrice(payload.paidPrice) === iyzico.trimPrice(attempt.amount) &&
+      payload.currency === attempt.currency;
+    if (!amountMatches) {
+      throw new InvoiceError("PAYMENT_AMOUNT_MISMATCH", "Ödenen tutar faturayla eşleşmiyor");
+    }
+  }
+
+  const transactionId = payload.itemTransactions?.[0]?.paymentTransactionId ?? null;
+  const [result] = await sql`
+    SELECT * FROM payment_attempt_complete(
+      ${payload.paymentId ?? null}, ${transactionId},
+    )
+  `;
+
+  const invoice = await findInvoice(result.user_id, result.invoice_id);
+  if (succeeded && invoice) {
+    // E-posta invoices tablosunda değil; kullanıcı bağlamında okunuyor
+    // (bkz. lib/invoices.js'teki invoiceForService'in aynı deseni).
+    const [row] = await withUser(result.user_id, (tx) => tx`SELECT email FROM users`);
+    if (row?.email) void notifyInvoice(row.email, invoice, { paid: true });
+  }
+
 }
 
 export async function notifyInvoice(email, invoice, { paid = false, lang, theme } = {}) {

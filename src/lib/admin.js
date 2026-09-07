@@ -1,7 +1,9 @@
 import sql from "../config/db.js";
+import crypto from "crypto";
 import { requireAuth } from "./session.js";
 import { clientIp } from "./rate-limit.js";
 import { decrypt } from "../config/crypto.js";
+import * as iyzico from "./iyzico.js";
 
 /**
  * Yönetici yetkisi.
@@ -141,7 +143,33 @@ export async function cancelInvoice(invoiceId) {
   return invoice;
 }
 
-  return invoice;
+/**
+ * Ödenmiş bir faturayı iade eder.
+ *
+ * Gerçek para Iyzico'daysa ÖNCE sağlayıcıdan iade alınır, ancak O
+ * başarılıysa yerel fatura REFUNDED yapılır — sağlayıcı reddederse yerel
+ * kayıt dokunulmadan kalır (bkz. PROJECT_STATUS.md Iyzico bölümü, madde 6).
+ * Fatura durumu PAID DEĞİLSE hiç denenmeden çıkılıyor: aksi hâlde aynı
+ * faturayı iki kez "iade et"e tıklayan bir yönetici, DB'nin ikinci
+ * denemeyi reddetmesinden ÖNCE Iyzico'ya ikinci (gerçek) bir iade isteği
+ * gönderebilirdi.
+ */
+  const [invoice] = await sql`SELECT * FROM admin_get_invoice(${invoiceId})`;
+  if (!invoice) throw new Error("fatura bulunamadı");
+  if (invoice.status !== "PAID") throw new Error("fatura PAID değil");
+
+  const [attempt] = await sql`SELECT * FROM payment_attempt_for_invoice(${invoiceId})`;
+  if (attempt?.iyzico_transaction_id) {
+    await iyzico.refundPayment({
+      paymentTransactionId: attempt.iyzico_transaction_id,
+      price: attempt.amount,
+      currency: attempt.currency,
+      ip,
+      conversationId: crypto.randomUUID(),
+    });
+  }
+
+  const [refunded] = await sql`SELECT * FROM admin_refund_invoice(${invoiceId})`;
 }
 
 export const listLogins = ({ limit = 100, offset = 0, successOnly = false } = {}) =>

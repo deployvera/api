@@ -44,9 +44,12 @@ import {
   invoiceForService,
   listInvoices,
   findInvoice,
+  startIyzicoPayment,
+  completeIyzicoCheckout,
   notifyInvoice,
   InvoiceError,
 } from "./lib/invoices.js";
+import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
 import * as github from "./lib/github.js";
 import {
@@ -245,7 +248,7 @@ router.get("/health", (req, res) => {
   }
 
   try {
-    const [{ auth_identity_exists: exists }] = await sql`
+
       SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
     `;
 
@@ -844,24 +847,91 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 
 
 /**
+ * Ödemeyi BAŞLATIR — artık doğrudan ONAYLAMIYOR.
  *
+ * ₺0 fatura hâlâ anında kapanır (tahsil edilecek tutar yok). Diğerlerinde
+ * Iyzico Checkout Form oturumu açılır ve müşterinin yönlendirileceği
+ * `paymentPageUrl` dönülür; fatura yalnızca sağlayıcının sonucu callback/
+ * webhook'ta doğrulandıktan sonra PAID olur (bkz. lib/invoices.js).
  */
   try {
-    });
+
+    if (result.free) {
+      void notifyInvoice(req.user.email, result.invoice, {
+        paid: true,
+        lang: req.body?.lang,
+        theme: req.body?.theme,
+      });
+    }
+
   } catch (error) {
-    if (error instanceof InvoiceError) {
+    }
+      console.error("[iyzico] ödeme başlatılamadı:", error.message);
     }
   }
 });
 
 
+
   }
   }
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
+    res.json({ status: "Service cancelled", service });
+  } catch (error) {
+    res.status(500).json({ status: "Error cancelling service", error: error.message });
+  }
+});
+
+/**
+ * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
+ * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
+ */
+function deployErrorResponse(res, error) {
+  }
+  if (error.name === "CoolifyError") {
+    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
+  }
+  console.error("[deploy]", error);
+  return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
 }
 
+function githubErrorResponse(res, error) {
+  if (error instanceof github.GitHubError) {
+    const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
+  }
+  console.error("[github]", error);
+  return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
+}
+
+const githubConnectLimiter = rateLimit({
+  name: "github-connect",
+  max: 10,
+  windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
 });
+const githubCallbackLimiter = rateLimit({
+  name: "github-callback",
+  max: 30,
+  windowSeconds: 3600,
+  keyFrom: clientIp,
 });
 
+const githubPanelRedirect = (result, code) => {
+  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
+  const url = new URL("/clientarea/deployments/new", base);
+  url.searchParams.set("github", result);
+  if (code) url.searchParams.set("code", code);
+  return url.toString();
+};
 
 router.get("/github/status", requireAuth, async (req, res) => {
   try {
