@@ -230,6 +230,7 @@ router.get("/health", (req, res) => {
   try {
 
 
+      });
     }
 
 
@@ -353,6 +354,7 @@ router.get("/health", (req, res) => {
     });
 
 
+      { ...user, phone: decrypt(user.phone, "users.phone"), lang: req.body.lang, theme: req.body.theme },
     );
 
   } catch (error) {
@@ -552,6 +554,7 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
  * için taranabilirdi.
  */
   try {
+    await requestReset(req.body.email, { ip: clientIp(req), lang: req.body.lang, theme: req.body.theme });
   } catch (error) {
     // Gönderim hatası da dışarı sızmamalı; kayıtlı olmayan adresle aynı
     // görünmeli. Ama günlüğe düşsün.
@@ -575,9 +578,11 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
 
 
   try {
+  } catch (error) {
+  }
+});
 
-
-
+  try {
   } catch (error) {
     }
     res.status(500).json({ status: "Error", error: error.message });
@@ -711,4 +716,5 @@ router.get("/services", requireAuth, async (req, res) => {
 /**
  *
  */
+
 });

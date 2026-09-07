@@ -26,6 +26,7 @@ const hashToken = (token) => crypto.createHash("sha256").update(token).digest("h
  * kayıtlıysa e-posta gönderildi". Aksi halde bu uç nokta, hangi
  * e-postaların sistemde kayıtlı olduğunu öğrenmek için kullanılabilir.
  */
+export async function requestReset(email, { ip, lang, theme } = {}) {
   const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
   if (!user) return { sent: false, reason: "NO_USER" };
 
