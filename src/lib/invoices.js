@@ -46,7 +46,19 @@ const cyclePeriod = (cycle, from = new Date()) => {
 }
 
 export function listInvoices(userId) {
+  // İlk satırın açıklaması listede "kalemler" sütununu dolduruyor; tüm
+  // satırları çekmek yalnızca bunun için gereksiz olurdu.
   return withUser(userId, (tx) => tx`
+    SELECT
+      i.*,
+      s.label AS service_label,
+      (
+        SELECT il.description
+        FROM invoice_lines il
+        WHERE il.invoice_id = i.id
+        ORDER BY il.sort_order, il.id
+        LIMIT 1
+      ) AS description
     FROM invoices i
     LEFT JOIN services s ON s.id = i.service_id
     ORDER BY i.issued_at DESC
