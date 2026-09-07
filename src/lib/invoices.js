@@ -1,0 +1,106 @@
+import sql from "../config/db.js";
+import { withUser } from "./db-context.js";
+
+/**
+ * Faturalar ve ödemeler.
+ *
+ * Tutar hesabı ve durum geçişleri veritabanındaki fonksiyonlarda: ödeme
+ * alınıp faturanın açık kalması ya da fatura kapanıp hizmetin açılmaması
+ * gibi yarım durumlar tek işlemde önleniyor (bkz. db/011_invoices.sql).
+ */
+
+/** KDV oranı. Değişirse eski faturalar etkilenmez, kendi oranlarını taşırlar. */
+export const TAX_RATE = Number(process.env.INVOICE_TAX_RATE || 20);
+
+
+/**
+ *
+ */
+
+const cyclePeriod = (cycle, from = new Date()) => {
+  const end = new Date(from);
+  if (cycle === "YEARLY") end.setFullYear(end.getFullYear() + 1);
+  else end.setMonth(end.getMonth() + 1);
+  return { start: from, end };
+};
+
+/**
+ * Bir hizmet için fatura keser; otomatik onay açıksa hemen öder.
+ *
+ * Fatura önce kesiliyor, ödeme sonra: sıra tersi olsaydı ödemesi alınmış
+ * ama faturası olmayan bir kayıt oluşabilirdi.
+ */
+  const cycleLabel = service.billing_cycle === "YEARLY" ? "yıllık" : "aylık";
+
+  const [invoice] = await sql`
+    SELECT * FROM invoice_create_for_service(
+      ${service.id}, ${description}, ${service.unit_price},
+    )
+  `;
+
+  }
+
+}
+
+export function listInvoices(userId) {
+  return withUser(userId, (tx) => tx`
+    FROM invoices i
+    LEFT JOIN services s ON s.id = i.service_id
+    ORDER BY i.issued_at DESC
+}
+
+export async function findInvoice(userId, invoiceId) {
+  const rows = await withUser(userId, (tx) => tx`
+    FROM invoices i
+    LEFT JOIN services s ON s.id = i.service_id
+    WHERE i.id = ${invoiceId}
+  `);
+  if (!rows[0]) return undefined;
+
+  const lines = await withUser(userId, (tx) => tx`
+    SELECT * FROM invoice_lines WHERE invoice_id = ${invoiceId} ORDER BY sort_order, id
+  `);
+  const payments = await withUser(userId, (tx) => tx`
+    SELECT * FROM payments WHERE invoice_id = ${invoiceId} ORDER BY paid_at DESC
+  `);
+
+}
+
+export class InvoiceError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/**
+ * Faturayı öder.
+ *
+ * Gerçek ödeme sağlayıcısı yokken "Şimdi öde" düğmesi doğrudan buraya
+ * geliyor. Sağlayıcı bağlandığında bu fonksiyon sağlayıcının başarı
+ * bildiriminden çağrılacak; imza aynı kalıyor.
+ */
+export async function payInvoice(userId, invoiceId, { method = "MANUAL", provider = null } = {}) {
+  const invoice = await findInvoice(userId, invoiceId);
+  if (!invoice) throw new InvoiceError("INVOICE_NOT_FOUND", "Fatura bulunamadı");
+  if (invoice.status === "PAID") throw new InvoiceError("ALREADY_PAID", "Fatura zaten ödenmiş");
+  if (invoice.status !== "UNPAID") {
+    throw new InvoiceError("INVOICE_NOT_PAYABLE", "Bu fatura ödenemez");
+  }
+
+  const [{ invoice_mark_paid: ok }] = await sql`
+    SELECT invoice_mark_paid(${invoiceId}, ${method}, ${provider}, ${null})
+  `;
+  if (!ok) throw new InvoiceError("ALREADY_PAID", "Fatura zaten ödenmiş");
+
+  return findInvoice(userId, invoiceId);
+}
+
+export async function notifyInvoice(email, invoice, { paid = false, lang, theme } = {}) {
+  const send = paid ? sendPaymentMail : sendInvoiceMail;
+  await send({ to: email, invoice, lang, theme }).catch((error) => {
+    console.warn(`[mail] fatura bildirimi gönderilemedi: ${error.message}`);
+  });
+}
+
+}
