@@ -104,6 +104,9 @@ app.use((req, res, next) => {
   }
 
   res.header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+  res.header(
+    "Access-Control-Allow-Headers",
+  );
 
   if (req.method === "OPTIONS") {
     return res.sendStatus(204);
@@ -242,9 +245,6 @@ router.get("/health", (req, res) => {
   try {
 
 
-    if (exists) {
-      return res.status(400).json({
-        status: "User already exists",
         code: "IDENTITY_TAKEN",
       });
     }
@@ -838,13 +838,14 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 /**
  *
  */
-});
-
   try {
-    }
+    });
   } catch (error) {
+    if (error instanceof InvoiceError) {
+    }
   }
 });
+
 
   }
   }
@@ -871,6 +872,9 @@ router.get("/services/:id", requireAuth, async (req, res) => {
     } catch (error) {
     }
 
+  try {
+    const lines = Math.min(Number(req.query.lines) || 200, 1000);
+  } catch (error) {
     deployErrorResponse(res, error);
   }
 });
