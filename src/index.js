@@ -42,7 +42,57 @@ import {
 dotenv.config();
 
 const app = express();
+
+/**
+ * CORS.
+ *
+ * Burada dikkatli olmak şart: yanıt `Access-Control-Allow-Credentials: true`
+ * taşıyor, yani tarayıcı bu adrese çerezleri gönderiyor. Gelen `Origin`
+ * başlığını körü körüne yansıtmak, herhangi bir kötü niyetli sitenin
+ * kullanıcının oturumuyla API'ye istek atıp yanıtı okuyabilmesi demek olurdu.
+ * Bu yüzden yalnızca izin listesindeki adresler yansıtılıyor.
+ */
+const CORS_ORIGINS = (process.env.CORS_ORIGIN || "http://localhost:5173")
+  .split(",")
+  .map((value) => value.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+/**
+ * Geliştirmede panele telefondan ya da Tailscale üzerinden bakmak için
+ * her cihazın adresini elle listeye eklemek zahmetli. Bu anahtar açıkken
+ * ÖZEL ağ adresleri de kabul ediliyor: 10.x, 192.168.x, 172.16–31.x,
+ * Tailscale'in kullandığı 100.64–127.x ve localhost.
+ *
+ * Genel internetteki bir site bu aralıktan bir Origin taşıyamaz — sayfanın
+ * o adresten sunulmuş olması gerekir — dolayısıyla saldırgan bir siteye
+ * kapı açmıyor. Yine de üretimde kapalı olmalı.
+ */
+const ALLOW_PRIVATE = process.env.CORS_ALLOW_PRIVATE === "true";
+
+const PRIVATE_HOST =
+  /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|\[::1\])$/;
+
+function isAllowedOrigin(origin) {
+  if (!origin) return false;
+  if (CORS_ORIGINS.includes(origin)) return true;
+  if (!ALLOW_PRIVATE) return false;
+
+  try {
+    return PRIVATE_HOST.test(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+}
+
 app.use((req, res, next) => {
+  const origin = req.headers.origin;
+
+    res.header("Access-Control-Allow-Origin", origin);
+    // Vekiller yanıtı adrese göre ayrı önbelleklesin.
+    res.header("Vary", "Origin");
+    res.header("Access-Control-Allow-Credentials", "true");
+  }
+
   res.header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
 
   if (req.method === "OPTIONS") {
@@ -168,30 +218,22 @@ router.get("/health", (req, res) => {
 
     }
 
+
+
+
   } catch (error) {
   }
 });
 
 
-    // Şifreli sütunlarda eşitlik sorgusu çalışmaz; çakışmayı kör indeks
-    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
-    const phoneHash = phoneIndex(phone);
-    const nationalIdHash = nationalIdIndex(socialSecurityNumber);
 
-    const [{ auth_identity_exists: exists }] = await sql`
-      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
-    `;
+  try {
 
-    if (exists) {
-      return res.status(400).json({
-        status: "User already exists",
-        code: "IDENTITY_TAKEN",
-      });
+
     }
 
 
-    // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
-    // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
+    `;
 
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -533,11 +575,9 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
 
 
   try {
-  } catch (error) {
-  }
-});
 
-  try {
+
+
   } catch (error) {
     }
     res.status(500).json({ status: "Error", error: error.message });
@@ -564,10 +604,10 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
 });
 
   try {
+    });
   }
 });
 
-  try {
   } catch (error) {
   }
 });
@@ -593,6 +633,7 @@ router.get("/services", requireAuth, async (req, res) => {
   }
 });
 
+  try {
   } catch (error) {
   }
 });
@@ -645,7 +686,6 @@ router.get("/services", requireAuth, async (req, res) => {
   try {
     });
 
-
   } catch (error) {
   }
 });
@@ -668,4 +708,7 @@ router.get("/services", requireAuth, async (req, res) => {
   }
 });
 
+/**
+ *
+ */
 });
