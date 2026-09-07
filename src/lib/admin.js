@@ -127,3 +127,6 @@ export async function cancelInvoice(invoiceId) {
 
   return invoice;
 }
+
+export const listLogins = ({ limit = 100, offset = 0, successOnly = false } = {}) =>
+  sql`SELECT * FROM admin_list_logins(${limit}, ${offset}, ${successOnly})`;

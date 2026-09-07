@@ -242,10 +242,15 @@ router.get("/health", (req, res) => {
   try {
 
 
+      return res.status(400).json({
+        status: "User already exists",
+        code: "IDENTITY_TAKEN",
+      });
     }
 
 
-    `;
+    // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
+    // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
 
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -488,6 +493,10 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
  * aynı işi yapmak yerine tek yerde.
  */
 async function completeLogin(req, res, account, remember) {
+  // Tek giriş noktası: /login, /login/mfa ve /login/change-password
+  // buraya düşüyor — üçü için de ayrı ayrı loglamaya gerek kalmıyor.
+    .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
+
   const { token, expiresInSeconds } = issueToken(account);
   const remembered = Boolean(remember);
   setRefreshCookie(res, session.token, { remembered, ttlSeconds: session.ttlSeconds });
@@ -656,6 +665,7 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 });
 
   }
+
 
 
   try {
@@ -850,6 +860,7 @@ router.get("/services/:id", requireAuth, async (req, res) => {
     }
 
 /**
+  try {
   } catch (error) {
     deployErrorResponse(res, error);
   }

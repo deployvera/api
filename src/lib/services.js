@@ -74,6 +74,10 @@ export async function createService(
   const now = new Date();
 
   /*
+   */
+  const appQuota = complimentary ? 999999 : plan.app_quota;
+
+  /*
    * Hizmet HER ZAMAN PENDING açılıyor; faturası ödendiğinde ACTIVE oluyor
    * (bkz. invoice_mark_paid). Ücretsiz hizmetler de bunun dışında değil —
    * onlara ₺0 fatura kesilip hemen ödenmiş sayılıyor. Tek aktivasyon yolu
