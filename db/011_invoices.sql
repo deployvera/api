@@ -142,6 +142,18 @@ CREATE POLICY payments_self ON payments
  * KDV oranı ve tutarlar burada hesaplanıp donuyor; plan fiyatı sonradan
  * değişse bile kesilmiş fatura aynı kalır.
  */
+-- Tam fatura satırını döndürür.
+--
+-- Yalnızca (id, number, total) döndürdüğü bir dönem oldu; sipariş sonrası
+-- fatura e-postası ara toplam ve KDV'yi de kullandığı için postada
+-- "NaN ₺" ve "KDV (%undefined)" çıkıyordu. Eksik alanları e-posta
+-- tarafında yeniden hesaplamak yerine kaynak düzeltildi.
+--
+-- Dönüş tipi değiştiği için CREATE OR REPLACE yetmiyor: bu dosya her
+-- migration'da yeniden çalıştığından önce düşürülmesi gerekiyor.
+DROP FUNCTION IF EXISTS invoice_create_for_service(uuid, text, numeric, numeric, integer, timestamptz, timestamptz);
+
+CREATE FUNCTION invoice_create_for_service(
     p_service_id uuid,
     p_description text,
     p_unit_price numeric,
@@ -150,6 +162,7 @@ CREATE POLICY payments_self ON payments
     p_period_start timestamptz DEFAULT NULL,
     p_period_end timestamptz DEFAULT NULL
 )
+RETURNS SETOF invoices
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
@@ -175,6 +188,7 @@ BEGIN
     )
     VALUES (
         svc.user_id, svc.id, inv_number, 'UNPAID', COALESCE(svc.currency, 'TRY'),
+        p_unit_price, p_tax_rate, tax, p_unit_price + tax,
         p_period_start, p_period_end, NOW() + (p_due_days || ' days')::interval
     )
     RETURNING invoices.id INTO inv_id;
@@ -182,6 +196,7 @@ BEGIN
     INSERT INTO invoice_lines (invoice_id, description, quantity, unit_price, total)
     VALUES (inv_id, p_description, 1, p_unit_price, p_unit_price);
 
+    RETURN QUERY SELECT * FROM invoices WHERE invoices.id = inv_id;
 END;
 $$;
 

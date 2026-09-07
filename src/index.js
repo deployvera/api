@@ -768,6 +768,16 @@ router.get("/services/:id", requireAuth, async (req, res) => {
       autoPay: complimentary ? true : undefined,
     });
 
+    /*
+     * Bildirim gönderimi siparişi bloklamıyor; hata günlüğe düşer.
+     *
+     * Faturayı olduğu gibi geçiyoruz. Bir dönem hizmetle birleştirilip
+     * gönderiliyordu (`{...service, ...invoice}`); iki nesnede de id,
+     * status ve currency olduğu için hangisinin kazandığı yayılma
+     * sırasına bakıyordu — şablonun ihtiyacı olan alanların hepsi zaten
+     * faturada.
+     */
+    void notifyInvoice(req.user.email, invoice, {
       paid: invoice.paid,
       lang: req.body.lang,
       theme: req.body.theme,
@@ -811,6 +821,8 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 }
 
 });
+
+  try {
   }
 });
 
@@ -834,18 +846,94 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 
   }
 
-  }
-
-  try {
-  } catch (error) {
-  }
-});
-
-
   try {
   } catch (error) {
   }
 });
 
   try {
+  } catch (error) {
+  }
+});
+
+  try {
+    });
+  } catch (error) {
+  }
+});
+
+  try {
+  }
+});
+
+  try {
+    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
+ *
+ * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
+ * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
+ */
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+    res.json({ status: "Deployment removed" });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Kullanıcının tüm dağıtımları.
+ *
+ */
+router.get("/deployments", requireAuth, async (req, res) => {
+  try {
+    const deployments =
+      req.query.sync === "1"
+  } catch (error) {
+  }
+});
+
+/**
+ * Oturum sahibinin kendi kaydı. Sorgu `WHERE id = ...` içermiyor: satırı
+ * RLS politikası sınırlıyor (db/003_rls.sql). Jeton başkasının kimliğini
+ * taşımadığı sürece buradan başka kimsenin verisi çıkamaz.
+ */
+router.get("/me", requireAuth, async (req, res) => {
+  try {
+
+    if (!user) {
+      return res.status(404).json({ status: "User not found" });
+    }
+
+    res.json({
+      status: "Profile retrieved successfully",
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error retrieving profile", error: error.message });
+  }
+});
+
+// Tüm arayüzlerde dinliyoruz ki panele başka bir cihazdan (Tailscale, yerel
+// ağ) bakılabilsin. Dışarı açılma kararı ağ katmanının işi, uygulamanın değil.
+  console.log(`Server is running on port ${port}`);
+  // Açılışta bir kez sınanıyor; başarısızlık sunucuyu düşürmüyor ama
+  // üretimde kaydın çalışmayacağı yüksek sesle söyleniyor.
+  void verifyConnection();
 });

@@ -41,8 +41,20 @@ const cyclePeriod = (cycle, from = new Date()) => {
     )
   `;
 
-  }
+  if (!shouldPay) return { ...invoice, paid: false };
 
+  const [{ invoice_mark_paid: ok }] = await sql`
+    SELECT invoice_mark_paid(${invoice.id}, ${"MANUAL"}, ${"auto"}, ${null})
+  `;
+
+  // Ödendikten sonra satırı yeniden okuyoruz: bildirim e-postası durumu ve
+  // ödeme tarihini gösteriyor, elimizdeki kopya ise ödeme öncesine ait.
+  // Okuma kullanıcı bağlamında: invoices tablosunda RLS var.
+  const [fresh] = await withUser(
+    invoice.user_id,
+    (tx) => tx`SELECT * FROM invoices WHERE id = ${invoice.id}`,
+  );
+  return { ...(fresh ?? invoice), paid: ok };
 }
 
 export function listInvoices(userId) {
