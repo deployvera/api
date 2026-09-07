@@ -26,6 +26,7 @@ import {
   setRefreshCookie,
   clearRefreshCookie,
 } from "./lib/cookies.js";
+import {
 import * as admin from "./lib/admin.js";
 import * as mfa from "./lib/mfa.js";
 import {
@@ -230,11 +231,14 @@ router.get("/health", (req, res) => {
   try {
 
 
+        status: "User already exists",
+        code: "IDENTITY_TAKEN",
       });
     }
 
 
-    `;
+    // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
+    // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
 
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -471,6 +475,29 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
   }
 });
 
+/**
+ * Oturumu başlatıp yanıtı kurar. Giriş üç ayrı yerden bitebiliyor
+ * (doğrudan, 2FA sonrası, zorunlu şifre değişikliği sonrası); üçünde de
+ * aynı işi yapmak yerine tek yerde.
+ */
+async function completeLogin(req, res, account, remember) {
+  const { token, expiresInSeconds } = issueToken(account);
+  const remembered = Boolean(remember);
+  setRefreshCookie(res, session.token, { remembered, ttlSeconds: session.ttlSeconds });
+
+  const policy = await passwordPolicy(account.id);
+
+  return res.json({
+    status: "Login successful",
+    token,
+    expiresInSeconds,
+    remembered,
+    // Süre dolmak üzereyse panel uyarı gösterir.
+    passwordDaysLeft: policy.daysLeft,
+    user: publicUser(account),
+  });
+}
+
 // --------------------------------------------- iki adımlı doğrulama ---
 
 
@@ -488,7 +515,18 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
       return res.status(400).json({ status: "User is not active", code: account.status });
     }
 
+    const policy = await passwordPolicy(account.id);
+    if (policy.expired) {
+      return res.status(200).json({
+        status: "Password change required",
+        code: "PASSWORD_CHANGE_REQUIRED",
+        reason: policy.mustChange ? "ADMIN_RESET" : "EXPIRED",
+        changeToken: challenge.token,
+        expiresInSeconds: challenge.expiresInSeconds,
+      });
+    }
 
+    return completeLogin(req, res, account, req.body.remember);
   } catch (error) {
     if (error instanceof mfa.MfaError) {
       return res.status(400).json({ status: error.message, code: error.code });
@@ -576,14 +614,30 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
   }
 });
 
-
+/** Girişte zorunlu şifre değişikliği; bitince oturum açılıyor. */
   try {
+
+    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
+
+    return completeLogin(req, res, account, req.body.remember);
   } catch (error) {
+    if (error instanceof ResetError) {
+    }
+    console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
+    res.status(500).json({ status: "Error" });
   }
 });
 
+/** Oturum içinden şifre değiştirme — mevcut şifre isteniyor. */
+router.post("/change-password", requireAuth, reqBody(["currentPassword", "password"]), async (req, res) => {
   try {
+    await changePassword(req.user.id, req.body.currentPassword, req.body.password);
+    // Bu oturum da düştü; panel yeniden giriş isteyecek.
+    clearRefreshCookie(res);
+    res.json({ status: "Password changed" });
   } catch (error) {
+    if (error instanceof ResetError) {
     }
     res.status(500).json({ status: "Error", error: error.message });
   }
@@ -591,6 +645,13 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
 
 });
 
+
+  }
+
+
+
+    }
+
   try {
   } catch (error) {
   }
@@ -613,6 +674,14 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
   }
 });
 
+/**
+ */
+
+
+  }
+});
+
+  try {
   } catch (error) {
   }
 });
@@ -716,5 +785,6 @@ router.get("/services", requireAuth, async (req, res) => {
 /**
  *
  */
+
 
 });

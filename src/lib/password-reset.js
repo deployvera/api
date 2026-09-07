@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import sql from "../config/db.js";
+import { sendResetMail, sendPasswordChangedMail } from "./mailer.js";
 
 /**
  * Şifre sıfırlama.
@@ -72,4 +73,112 @@ export async function completeReset(token, newPassword) {
   console.log(`[auth] şifre sıfırlandı (${claimed.email}); ${revoked} oturum düşürüldü`);
 
   return { email: claimed.email };
+}
+
+// ------------------------------------------------------- şifre politikası ---
+
+/**
+ * Şifrenin ne kadar süre geçerli sayılacağı.
+ *
+ * Not: düzenli şifre değiştirme zorunluluğu güncel rehberlerde (NIST
+ * SP 800-63B, NCSC) ÖNERİLMİYOR — kullanıcıları "Parola1 → Parola2" gibi
+ * tahmin edilebilir varyasyonlara itiyor. Ürün kararı olarak açık; kullanıcı
+ * ayarlardan kapatabiliyor.
+ */
+
+/** Süre dolmadan önce kullanıcıyı uyarmaya başladığımız gün sayısı. */
+const WARN_BEFORE_DAYS = 5;
+
+export async function passwordPolicy(userId) {
+  const [row] = await sql`SELECT * FROM auth_password_state(${userId})`;
+  if (!row) return { expired: false, mustChange: false, daysLeft: null, enabled: false };
+
+  if (row.must_change_password) {
+    return { expired: true, mustChange: true, daysLeft: 0, enabled: row.password_expiry_enabled };
+  }
+
+  }
+
+  const changedAt = row.password_changed_at ? new Date(row.password_changed_at) : new Date();
+  const ageDays = (Date.now() - changedAt.getTime()) / 86_400_000;
+
+  return {
+    expired: daysLeft <= 0,
+    mustChange: false,
+    // Panel yalnızca son günlerde uyarı gösterecek; her girişte hatırlatmak
+    // bilgi değil gürültü olurdu.
+    daysLeft: daysLeft <= WARN_BEFORE_DAYS ? Math.max(0, daysLeft) : null,
+    enabled: true,
+  };
+}
+
+
+/**
+ * Oturum içinden şifre değiştirme.
+ *
+ * Mevcut şifre isteniyor: açık bırakılmış bir oturumu ele geçiren birinin
+ * şifreyi değiştirip hesabı tamamen devralmasını engelliyor.
+ */
+/**
+ * Giriş sırasında şifre değiştirmek zorunda kalan kullanıcı için ara jeton.
+ * Oturum HENÜZ açılmıyor: parola değişmeden erişim vermenin anlamı yok.
+ */
+const CHANGE_TTL_SECONDS = 600;
+
+}
+
+export async function consumeChangeChallenge(token) {
+}
+
+/** Zorunlu değişiklikte mevcut şifre sorulmuyor; kullanıcı zaten doğruladı. */
+
+  const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
+    throw new ResetError("PASSWORD_SAME", "Yeni şifre eskisiyle aynı olamaz");
+  }
+
+}
+
+export async function changePassword(userId, currentPassword, newPassword) {
+
+  const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
+    throw new ResetError("CURRENT_PASSWORD_WRONG", "Mevcut şifre hatalı");
+  }
+
+    throw new ResetError("PASSWORD_SAME", "Yeni şifre eskisiyle aynı olamaz");
+  }
+
+
+  // Diğer cihazlardaki oturumlar düşsün: şifre değiştirmenin yaygın sebebi
+  // "başkası girmiş olabilir" endişesi.
+
+  const [user] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+  if (user) {
+    await sendPasswordChangedMail({ to: user.email }).catch((error) => {
+      console.warn(`[mail] şifre bildirimi gönderilemedi: ${error.message}`);
+    });
+  }
+
+  return { changed: true };
+}
+
+/**
+ * Yönetici tarafından geçici şifre.
+ *
+ * Düz metin şifreyi e-postayla yollamak ideal değil — posta kutusunda
+ * kalıcı olarak durur. Bu yüzden şifre YALNIZCA yöneticiye bir kez
+ * gösteriliyor, kullanıcıya "şifren sıfırlandı" bildirimi gidiyor ve ilk
+ * girişte değiştirmesi zorunlu.
+ */
+export async function assignTempPassword(userId) {
+
+  // Eski oturumlar da düşsün: sıfırlamanın amacı erişimi kesmek.
+
+  const [user] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+  if (user) {
+    await sendPasswordChangedMail({ to: user.email, byAdmin: true }).catch((error) => {
+      console.warn(`[mail] sıfırlama bildirimi gönderilemedi: ${error.message}`);
+    });
+  }
+
+  return { tempPassword: temp, email: user?.email };
 }
