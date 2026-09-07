@@ -30,6 +30,9 @@ const cyclePeriod = (cycle, from = new Date()) => {
  * Fatura önce kesiliyor, ödeme sonra: sıra tersi olsaydı ödemesi alınmış
  * ama faturası olmayan bir kayıt oluşabilirdi.
  */
+  // `undefined` geçilirse genel ayar geçerli; ücretsiz hizmetler açıkça
+  // true geçip ödeme sağlayıcısını beklemiyor.
+  const shouldPay = autoPay ?? AUTO_APPROVE;
   const cycleLabel = service.billing_cycle === "YEARLY" ? "yıllık" : "aylık";
 
   const [invoice] = await sql`

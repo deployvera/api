@@ -31,6 +31,7 @@ import * as admin from "./lib/admin.js";
 import * as mfa from "./lib/mfa.js";
 import {
   listPlans,
+  findPlan,
   listServices,
   findService,
   createService,
@@ -38,6 +39,13 @@ import {
   listDeployments,
   OrderError,
 } from "./lib/services.js";
+import {
+  invoiceForService,
+  listInvoices,
+  findInvoice,
+  notifyInvoice,
+  InvoiceError,
+} from "./lib/invoices.js";
 import {
 
 dotenv.config();
@@ -231,15 +239,8 @@ router.get("/health", (req, res) => {
   try {
 
 
-      return res.status(400).json({
-        status: "User already exists",
-        code: "IDENTITY_TAKEN",
-      });
-    }
 
-
-    // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
-    // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
+    `;
 
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -503,7 +504,6 @@ async function completeLogin(req, res, account, remember) {
 
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
-  try {
     await mfa.verify(userId, req.body.code);
 
     // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
@@ -648,8 +648,6 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
   }
 
-
-  try {
     });
   } catch (error) {
   }
@@ -674,7 +672,10 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
 /**
  */
+  }
+});
 
+  try {
   } catch (error) {
   }
 });
@@ -683,11 +684,6 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
     });
   } catch (error) {
   }
-});
-
-
-
-
 });
 
   try {
@@ -715,64 +711,91 @@ router.get("/services", requireAuth, async (req, res) => {
   }
 });
 
-  try {
-  } catch (error) {
-  }
-});
-
-/**
- */
-  try {
-  } catch (error) {
-      return res.status(400).json({ status: error.message, code: error.code });
-    }
-  }
-});
-
+router.get("/services/:id", requireAuth, async (req, res) => {
   try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
   } catch (error) {
+    res.status(500).json({ status: "Error loading service", error: error.message });
   }
 });
 
 /**
+ * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
+ * gelir, tutar plandan okunur.
  */
-});
-
-/**
- */
-  try {
-  } catch (error) {
-  }
+  const { planId, billingCycle, label } = req.body;
 
   try {
-  } catch (error) {
-  }
-});
+    /*
+     * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura
+     * kesilmiyor, hizmet doğrudan açılıyor. Rol JETONDAN değil
+     * veritabanından okunuyor — yetkisi alınmış bir hesap ücretsiz hizmet
+     * almaya devam etmesin.
+     */
+    const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${req.user.id})`;
+    const complimentary = role === "admin";
 
-  try {
+    const service = await createService(req.user.id, {
+      planId,
+      billingCycle,
+      label,
+      complimentary,
     });
 
-
-
-  } catch (error) {
-  }
-});
-
-/**
- */
-});
-
-  try {
+    // Ücretsiz olsa bile fatura kesiliyor: her hizmetin bir kaydı olmalı ve
+    // hizmeti açan tek şey ödenmiş fatura olmalı.
+    const plan = await findPlan(service.plan_id);
+    const planName = plan?.name?.tr ?? service.plan_id;
+    const invoice = await invoiceForService(service, {
+      planName: complimentary ? `${planName} — yönetici hesabı (ücretsiz)` : planName,
+      // Ücretsiz hizmet beklemesin; ödeme sağlayıcısına da gitmiyor.
+      autoPay: complimentary ? true : undefined,
     });
 
+      paid: invoice.paid,
+      lang: req.body.lang,
+      theme: req.body.theme,
+    });
+
+    // Ödendiyse hizmet etkinleşti; güncel hâlini döndürüyoruz.
+
+    res.status(201).json({
+      status: "Service created",
+      service: current,
+      invoice: { id: invoice.id, number: invoice.number, total: invoice.total, paid: invoice.paid },
+      complimentary,
+    });
   } catch (error) {
+    if (error instanceof OrderError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[order] sipariş oluşturulamadı:", error);
+    res.status(500).json({ status: "Error creating service", error: error.message });
   }
 });
 
+// ------------------------------------------------------------- faturalar ---
+
+
+
+/**
+ *
+ */
+  try {
+    });
+  } catch (error) {
+    if (error instanceof InvoiceError) {
+    }
   }
+});
+
+
+  }
+  }
+}
+
 });
 
   try {
@@ -793,6 +816,99 @@ router.get("/services", requireAuth, async (req, res) => {
 /**
  *
  */
+    try {
+    } catch (error) {
+    }
+  });
 
+  }
 
+  }
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
+ *
+ * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
+ * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
+ */
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+    res.json({ status: "Deployment removed" });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Kullanıcının tüm dağıtımları.
+ *
+ */
+router.get("/deployments", requireAuth, async (req, res) => {
+  try {
+    const deployments =
+      req.query.sync === "1"
+  } catch (error) {
+  }
+});
+
+/**
+ * Oturum sahibinin kendi kaydı. Sorgu `WHERE id = ...` içermiyor: satırı
+ * RLS politikası sınırlıyor (db/003_rls.sql). Jeton başkasının kimliğini
+ * taşımadığı sürece buradan başka kimsenin verisi çıkamaz.
+ */
+router.get("/me", requireAuth, async (req, res) => {
+  try {
+
+    if (!user) {
+      return res.status(404).json({ status: "User not found" });
+    }
+
+    res.json({
+      status: "Profile retrieved successfully",
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error retrieving profile", error: error.message });
+  }
+});
+
+// Tüm arayüzlerde dinliyoruz ki panele başka bir cihazdan (Tailscale, yerel
+// ağ) bakılabilsin. Dışarı açılma kararı ağ katmanının işi, uygulamanın değil.
+  console.log(`Server is running on port ${port}`);
+  // Açılışta bir kez sınanıyor; başarısızlık sunucuyu düşürmüyor ama
+  // üretimde kaydın çalışmayacağı yüksek sesle söyleniyor.
+  void verifyConnection();
 });

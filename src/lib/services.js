@@ -59,6 +59,10 @@ export class OrderError extends Error {
  * Sipariş oluşturur. Fiyat ve kaynak limitleri plandan kopyalanır: plan
  * sonradan zamlanırsa ya da limitleri değişirse bu abonelik etkilenmez.
  */
+export async function createService(
+  userId,
+) {
+  // Ücretsiz hizmette tutar sıfır; fatura yine kesiliyor ki kayıt kalsın.
   const cycle = String(billingCycle).toUpperCase();
   if (!CYCLES.has(cycle)) {
     throw new OrderError("INVALID_CYCLE", "billingCycle MONTHLY ya da YEARLY olmalı");
@@ -68,6 +72,15 @@ export class OrderError extends Error {
   if (!plan) throw new OrderError("PLAN_NOT_FOUND", "Plan bulunamadı");
 
   const now = new Date();
+
+  /*
+   * Hizmet HER ZAMAN PENDING açılıyor; faturası ödendiğinde ACTIVE oluyor
+   * (bkz. invoice_mark_paid). Ücretsiz hizmetler de bunun dışında değil —
+   * onlara ₺0 fatura kesilip hemen ödenmiş sayılıyor. Tek aktivasyon yolu
+   * olması önemli: daha önce ayrı bir "otomatik etkinleştir" bayrağı vardı
+   * ve ödeme kapalıyken bile hizmet açılıyordu.
+   */
+  const active = false;
 
 
   return rows[0];
