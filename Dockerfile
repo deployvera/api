@@ -1,0 +1,12 @@
+WORKDIR /app
+COPY package.json package-lock.json ./
+
+# migrate-remote.mjs migration dosyalarını gerçek psql ile uyguluyor —
+# bkz. scripts/migrate-remote.mjs'teki not (postgres.js'in unsafe()'i
+# çok ifadeli/dolar-tırnaklı SQL dosyalarında yanlış hata veriyordu).
+WORKDIR /app
+ENV NODE_ENV=production
+EXPOSE 8000
+# Açılışta önce migration'lar (bkz. scripts/migrate-remote.mjs — taze bir
+# veritabanında rol/DB'yi de kendisi hazırlıyor), sonra sunucu. İkisi de
+# idempotent; her yeniden başlatmada güvenle tekrar çalışır.

@@ -4,6 +4,7 @@
   "main": "index.js",
   "scripts": {
     "test:iyzico": "node src/lib/iyzico.smoke.mjs",
+    "db:migrate": "sh scripts/migrate.sh",
   },
   "keywords": [],
   "author": "",
