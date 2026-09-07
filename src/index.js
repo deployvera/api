@@ -48,6 +48,7 @@ import {
   InvoiceError,
 } from "./lib/invoices.js";
 import {
+import {
 
 dotenv.config();
 
@@ -243,8 +244,11 @@ router.get("/health", (req, res) => {
   }
 
   try {
+    const [{ auth_identity_exists: exists }] = await sql`
+      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
+    `;
 
-
+    if (exists) {
       return res.status(400).json({
         status: "User already exists",
         code: "IDENTITY_TAKEN",
@@ -721,6 +725,7 @@ router.post(
 
 
 
+
 });
 
   try {
@@ -735,23 +740,24 @@ router.post(
   }
 });
 
-
-// ------------------------------------------------------ katalog ve hizmetler ---
-
-/**
- * Ürün kataloğu. Herkese açık — fiyatlar zaten pazarlama sayfasında.
- * Panelin satın alma ekranı tutarları BURADAN okumalı ki gösterilen fiyatla
- * kesilen fatura aynı olsun.
- */
-router.get("/plans", async (req, res) => {
   try {
   } catch (error) {
-    res.status(500).json({ status: "Error listing plans", error: error.message });
   }
 });
 
-/** Kullanıcının hizmetleri. Satırları RLS sınırlıyor. */
-router.get("/services", requireAuth, async (req, res) => {
+  try {
+  } catch (error) {
+  }
+});
+
+
+/**
+ */
+  try {
+  } catch (error) {
+  }
+});
+
   try {
   } catch (error) {
   }
@@ -838,6 +844,7 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 
 /**
  *
+ */
   try {
     });
   } catch (error) {
@@ -864,31 +871,55 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 });
 
   try {
-  } catch (error) {
-  }
-});
-
-    try {
-    } catch (error) {
-    }
-
-
-  try {
-    const lines = Math.min(Number(req.query.lines) || 200, 1000);
+      force: req.body?.force === true,
+    });
+    res.json({ status: "Deployment triggered", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
 /**
- * Derleme geçmişi. Panel bunu hem "hangi commit yayında" hem de
- * "ne kadar sürdü" bilgisi için kullanıyor.
+ * Başlat / durdur / yeniden başlat.
+ *
+ * Express 5 yol tanımında satır içi düzenli ifadeyi (`:action(a|b)`)
+ * desteklemiyor; üç ayrı yol hem çalışıyor hem daha okunur.
  */
+for (const action of ["start", "stop", "restart"]) {
+    try {
+      res.json({ status: `Deployment ${action}`, deployment });
+    } catch (error) {
+      deployErrorResponse(res, error);
+    }
+  });
+}
+
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Tek derlemenin kaydı — asıl kayıt metni burada. */
+  try {
+    res.json({
+      status: "ok",
     });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
 /**
@@ -932,6 +963,67 @@ router.get("/services/:id", requireAuth, async (req, res) => {
     deployErrorResponse(res, error);
   }
 });
+
+// --------------------------------------------------------------- destek ---
+
+const ticketCreateLimiter = rateLimit({
+  name: "ticket-create", max: 10, windowSeconds: 3600,
+  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
+});
+const ticketReplyLimiter = rateLimit({
+  name: "ticket-reply", max: 30, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
+});
+
+router.get("/tickets", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", tickets: await listTickets(req.user.id) });
+  } catch (error) {
+  }
+});
+
+router.post(
+  "/tickets",
+  requireAuth,
+  ticketCreateLimiter,
+  reqBody(["department", "priority", "subject", "message"]),
+  async (req, res) => {
+    try {
+      res.status(201).json({ status: "Ticket created", ticket });
+    } catch (error) {
+      if (error instanceof TicketError) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+    }
+  },
+);
+
+router.get("/tickets/:id", requireAuth, async (req, res) => {
+  try {
+    const ticket = await findTicket(req.user.id, req.params.id);
+    if (!ticket) return res.status(404).json({ status: "Ticket not found", code: "TICKET_NOT_FOUND" });
+    res.json({ status: "ok", ticket });
+  } catch (error) {
+  }
+});
+
+router.post(
+  "/tickets/:id/replies",
+  requireAuth,
+  ticketReplyLimiter,
+  reqBody(["message"]),
+  async (req, res) => {
+    try {
+      res.status(201).json({ status: "Reply sent", ticket });
+    } catch (error) {
+      if (error instanceof TicketError) {
+        return res.status(error.code === "TICKET_NOT_REPLYABLE" ? 409 : 400)
+          .json({ status: error.message, code: error.code });
+      }
+      res.status(500).json({ status: "Error", error: error.message });
+    }
+  },
+);
 
 /**
  * Kullanıcının tüm dağıtımları.
