@@ -86,3 +86,18 @@ export async function setUserStatus(userId, status) {
   return ok;
 }
 
+
+// --- raporlar ---
+//
+// Hepsi SECURITY DEFINER fonksiyonlar üzerinden: uygulama rolü tablolara
+// doğrudan erişemiyor, RLS de "yalnızca kendi satırın" diyor. Yetki
+// kontrolü uçlarda (requireAdminUnlocked).
+
+export const listServices = ({ limit = 100, offset = 0, status = null } = {}) =>
+  sql`SELECT * FROM admin_list_services(${limit}, ${offset}, ${status})`;
+
+
+export const listInvoices = ({ limit = 100, offset = 0, status = null } = {}) =>
+  sql`SELECT * FROM admin_list_invoices(${limit}, ${offset}, ${status})`;
+
+export const revenueMonths = (months = 12) =>

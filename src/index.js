@@ -242,7 +242,6 @@ router.get("/health", (req, res) => {
   try {
 
 
-      });
     }
 
 
@@ -698,9 +697,18 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
 
 
+
 });
 
   try {
+});
+
+  try {
+});
+
+  try {
+});
+
   }
 });
 
@@ -823,6 +831,7 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 });
 
   try {
+  } catch (error) {
   }
 });
 
@@ -857,12 +866,21 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 });
 
   try {
+    res.json({
+      status: "ok",
     });
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
+/**
+ * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
+ * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
+ */
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 

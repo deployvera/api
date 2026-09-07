@@ -282,7 +282,21 @@ END;
 $$;
 
 /** Panel girişindeki sayaçlar. */
+-- Yönetim özeti.
+--
+-- Dönüş tipi genişlediği için CREATE OR REPLACE yetmiyor; bu dosya her
+-- migration'da yeniden çalıştığından önce düşürülmesi gerekiyor.
+DROP FUNCTION IF EXISTS admin_counts();
+
+CREATE FUNCTION admin_counts()
 RETURNS TABLE (
+    users bigint, active_users bigint, pending_users bigint, suspended_users bigint,
+    new_users_30d bigint,
+    services bigint, active_services bigint, pending_services bigint,
+    deployments bigint, live_deployments bigint, building_deployments bigint,
+    failed_deployments bigint,
+    invoices bigint, unpaid_invoices bigint, overdue_invoices bigint,
+    revenue_month numeric, revenue_total numeric, outstanding numeric
 )
 LANGUAGE sql
 SECURITY DEFINER
@@ -293,9 +307,15 @@ AS $$
         (SELECT count(*) FROM users),
         (SELECT count(*) FROM users WHERE status = 'ACTIVE'),
         (SELECT count(*) FROM users WHERE status = 'PENDING_VERIFICATION'),
+        (SELECT count(*) FROM users WHERE status = 'SUSPENDED'),
+        (SELECT count(*) FROM users WHERE created_at >= NOW() - INTERVAL '30 days'),
         (SELECT count(*) FROM services),
         (SELECT count(*) FROM services WHERE status = 'ACTIVE'),
+        (SELECT count(*) FROM services WHERE status IN ('PENDING', 'PROVISIONING')),
         (SELECT count(*) FROM deployments),
+        (SELECT count(*) FROM deployments WHERE status = 'LIVE'),
+        (SELECT count(*) FROM deployments WHERE status IN ('QUEUED', 'BUILDING', 'STARTING')),
+        (SELECT count(*) FROM deployments WHERE status = 'FAILED'),
 $$;
 
 /** İşlem kaydını okur. */

@@ -130,4 +130,11 @@ export async function notifyInvoice(email, invoice, { paid = false, lang, theme 
   });
 }
 
-}
+/*
+ * Ciro özeti buradan kaldırıldı.
+ *
+ * Düz `sql` ile invoices tablosunu okuyordu; uygulama rolünde RLS
+ * "yalnızca kendi satırın" dediği ve yönetici bağlamı kurulmadığı için
+ * hata vermeden HEP SIFIR dönüyordu. Rakamlar artık admin_counts()
+ * içinde, RLS'i aşan SECURITY DEFINER fonksiyonundan geliyor.
+ */
