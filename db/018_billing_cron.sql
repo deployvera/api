@@ -57,6 +57,12 @@ $$;
 REVOKE ALL ON FUNCTION invoice_mark_paid(uuid, text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION invoice_mark_paid(uuid, text, text, text) TO hosting_app;
 
+-- Aynı dönem için iki paralel cron isteği fatura kesmeye çalışsa bile
+-- veritabanı son savunma hattı olarak ikinci kaydı reddeder.
+CREATE UNIQUE INDEX IF NOT EXISTS invoices_service_period_unique
+    ON invoices (service_id, period_start)
+    WHERE service_id IS NOT NULL AND period_start IS NOT NULL;
+
 -- ------------------------------------------------------------ cron sorguları ----
 --
 -- Üçü de sistem genelinde (tüm kullanıcılar) tarıyor; RLS'i aşan

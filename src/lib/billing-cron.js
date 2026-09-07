@@ -13,6 +13,29 @@ import { withUser } from "./db-context.js";
  */
 
 const RENEWAL_LEAD_DAYS = Number(process.env.RENEWAL_LEAD_DAYS || 3);
+/**
+ * Birden fazla API örneği ya da admin+zamanlayıcı aynı anda döngüyü
+ * başlatırsa yalnızca biri çalışır. Advisory lock'u AYNI ayrılmış bağlantı
+ * üzerinde açıp kapatıyoruz; havuzdaki başka bağlantıda unlock çağırmak
+ * kilidi serbest bırakmazdı.
+ */
+export async function withBillingCycleLock(work) {
+  const connection = await sql.reserve();
+  try {
+    const [{ acquired }] = await connection`
+    `;
+    if (!acquired) return { acquired: false, result: null };
+
+    try {
+      return { acquired: true, result: await work() };
+    } finally {
+      await connection`
+      `;
+    }
+  } finally {
+    await connection.release();
+  }
+}
 
 /** Aktif katalogda olmasa bile ismi lazım — renewal bir satış değil. */
 async function planName(planId) {
@@ -84,6 +107,15 @@ async function suspendOverdueServices() {
 }
 
   const startedAt = Date.now();
+  const locked = await withBillingCycleLock(async () => {
+    const renewed = await renewDueServices();
+    const suspended = await suspendOverdueServices();
+  });
+  if (!locked.acquired) {
+    console.log(`[billing] başka bir döngü çalışıyor, bu tetikleme atlandı`);
+    return summary;
+  }
+  const summary = { ...locked.result, skipped: false, ms: Date.now() - startedAt };
   console.log(`[billing] döngü tamamlandı: ${JSON.stringify(summary)}`);
   return summary;
 }
