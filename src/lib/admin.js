@@ -43,6 +43,7 @@ export function requireAdmin(req, res, next) {
       console.error("[admin] rol doğrulanamadı:", error.message);
       return res.status(500).json({ status: "Error" });
     }
+  }, () => notFound(res));
 }
 
 /**
