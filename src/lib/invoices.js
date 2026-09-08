@@ -24,6 +24,9 @@ export const TAX_RATE = Number(process.env.INVOICE_TAX_RATE || 20);
  * ihtiyacı kalmadı. Geliştirmede anahtarları olmadan test etmek isteyen
  * kendi ortamında açabilir; üretimde KESİNLİKLE kapalı kalmalı.
  */
+const AUTO_APPROVE =
+  process.env.NODE_ENV !== "production" &&
+  process.env.AUTO_APPROVE_PAYMENTS === "true";
 
 const cyclePeriod = (cycle, from = new Date()) => {
   const end = new Date(from);
@@ -215,6 +218,11 @@ const IYZICO_CALLBACK_URL = process.env.IYZICO_CALLBACK_URL || "";
   }
 
   if (Number(invoice.total) <= 0) {
+    const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${userId})`;
+      throw new InvoiceError(
+        "FREE_PAYMENT_FORBIDDEN",
+      );
+    }
     return { free: true, invoice: await payInvoice(userId, invoiceId) };
   }
 
