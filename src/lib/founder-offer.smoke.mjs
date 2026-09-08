@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import postgres from "postgres";
+
+const owner = postgres({
+  host: process.env.DB_HOST || "127.0.0.1",
+  port: Number(process.env.DB_PORT || 5432),
+  database: process.env.DB_NAME || "hosting",
+  username: process.env.DB_OWNER || "tiramisu",
+  password: process.env.POSTGRES_PASSWORD || "ci_owner_password",
+});
+
+const marker = `founder-smoke-${Date.now()}`;
+
+try {
+  const users = await owner`
+    INSERT INTO users (email, password, status, email_verified)
+    SELECT ${marker} || '-' || n || '@example.invalid', 'not-a-real-hash', 'ACTIVE', true
+    FROM generate_series(1, 12) AS n
+    RETURNING id
+  `;
+
+  const results = await Promise.all(
+    users.map(async ({ id }) => {
+      const [{ claim_founder_discount: percent }] =
+        await owner`SELECT claim_founder_discount(${id})`;
+      return Number(percent);
+    }),
+  );
+
+
+
+} finally {
+  await owner`DELETE FROM users WHERE email LIKE ${`${marker}-%`}`;
+}

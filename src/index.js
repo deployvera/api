@@ -36,6 +36,7 @@ import {
   listServices,
   findService,
   createService,
+  founderOfferStatus,
   cancelService,
   listDeployments,
   OrderError,
@@ -292,7 +293,6 @@ router.get("/health", (req, res) => {
 
 
 
-      status: "User registered successfully. OTP sent for verification.",
       timestamp: new Date().toISOString(),
       user: publicUser(newUser),
       ...otpInfo,
@@ -762,37 +762,23 @@ router.post(
 });
 
 
-/**
- */
-  try {
-  } catch (error) {
-  }
-});
-
-
-
-});
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
+// ------------------------------------------------------ katalog ve hizmetler ---
 
 /**
+ * Ürün kataloğu. Herkese açık — fiyatlar zaten pazarlama sayfasında.
+ * Panelin satın alma ekranı tutarları BURADAN okumalı ki gösterilen fiyatla
+ * kesilen fatura aynı olsun.
  */
+router.get("/plans", async (req, res) => {
   try {
+    res.json({ status: "ok", plans, founderOffer });
   } catch (error) {
+    res.status(500).json({ status: "Error listing plans", error: error.message });
   }
 });
 
+/** Kullanıcının hizmetleri. Satırları RLS sınırlıyor. */
+router.get("/services", requireAuth, async (req, res) => {
   try {
   } catch (error) {
   }

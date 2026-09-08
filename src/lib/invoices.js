@@ -54,6 +54,10 @@ export async function invoiceForService(
   const period = cyclePeriod(service.billing_cycle, periodStart);
   const cycleLabel = service.billing_cycle === "YEARLY" ? "yıllık" : "aylık";
   const label = renewal ? "yenileme" : "hizmet bedeli";
+  const discountLabel = Number(service.discount_percent) > 0
+    ? ` — %${Number(service.discount_percent)} kurucu indirimi`
+    : "";
+  const description = `${planName ?? service.plan_id} — ${cycleLabel} ${label}${discountLabel}`;
 
   const [invoice] = await sql`
     SELECT * FROM invoice_create_for_service(

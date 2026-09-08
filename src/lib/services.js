@@ -11,10 +11,18 @@ import { withUser } from "./db-context.js";
 
 const CYCLES = new Set(["MONTHLY", "YEARLY"]);
 
+/** Katalog yıllık fiyatı aylık eşdeğer tutar; fatura dönem toplamını ister. */
+}
+
   return sql`
     FROM plans
     ORDER BY sort_order
   `;
+}
+
+export async function founderOfferStatus() {
+  const [status] = await sql`SELECT * FROM founder_offer_status()`;
+  return status;
 }
 
 export async function findPlan(planId) {
@@ -71,6 +79,9 @@ export async function createService(
   const plan = await findPlan(planId);
   if (!plan) throw new OrderError("PLAN_NOT_FOUND", "Plan bulunamadı");
 
+  // `yearly_price` katalogda yıllık taahhüdün AYLIK eşdeğeridir. Hizmet ve
+  // fatura satırında ise dönemin tamamı tutulur; aksi hâlde yıllık sipariş
+  // yanlışlıkla yalnızca tek aylık tutarla açılır.
   const now = new Date();
 
   /*
@@ -86,6 +97,27 @@ export async function createService(
    */
   const active = false;
 
+  const rows = await withUser(userId, async (tx) => {
+    const discountPercent = complimentary
+      ? 0
+      : Number((await tx`SELECT claim_founder_discount(${userId}) AS percent`)[0]?.percent ?? 0);
+    const unitPrice = complimentary
+      ? 0
+      : Math.round(baseUnitPrice * (1 - discountPercent / 100) * 100) / 100;
+
+      INSERT INTO services (
+        user_id, plan_id, label, status, billing_cycle, unit_price, currency,
+        cpu_limit, memory_mb, disk_gb, app_quota, discount_percent,
+        started_at, period_ends_at
+      )
+      VALUES (
+        ${userId}, ${plan.id}, ${label}, ${active ? "ACTIVE" : "PENDING"}, ${cycle},
+        ${diskGb}, ${appQuota}, ${discountPercent},
+        ${active ? now : null}, ${active ? periodEnd(cycle, now) : null}
+      )
+      RETURNING *
+    `;
+  });
 
   return rows[0];
 }

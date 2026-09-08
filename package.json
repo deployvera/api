@@ -4,6 +4,8 @@
   "main": "index.js",
   "scripts": {
     "test:iyzico": "node src/lib/iyzico.smoke.mjs",
+    "test:founder": "node src/lib/founder-offer.smoke.mjs",
+    "test:pricing": "node src/lib/pricing.smoke.mjs",
     "test:profile": "node src/lib/profile.smoke.mjs",
     "db:migrate": "sh scripts/migrate.sh",
   },
