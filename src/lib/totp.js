@@ -100,6 +100,7 @@ export function verifyCode(secret, code, { window = 1 } = {}) {
 }
 
 /** Authenticator uygulamasının okuduğu kurulum adresi (QR olarak gösterilir). */
+export function otpauthUri({ secret, account, issuer = "DeployVera" }) {
   const label = encodeURIComponent(`${issuer}:${account}`);
   const params = new URLSearchParams({
     secret,

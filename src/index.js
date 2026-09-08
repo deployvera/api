@@ -53,10 +53,42 @@ import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
 import * as github from "./lib/github.js";
 import {
+  assertPurchaseProfileComplete,
+  getProfile,
+  updateProfile,
+  ProfileError,
+} from "./lib/profile.js";
 
 dotenv.config();
 
 const app = express();
+
+// İstemci IP'si yalnızca gerçekten önümüzde duran vekil sayısı kadar
+// X-Forwarded-For halkasından okunur. Aksi hâlde saldırgan başlığı kendi
+// yazarak giriş/OTP hız sınırını aşabilir.
+const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS || 0);
+if (Number.isInteger(trustProxyHops) && trustProxyHops > 0) {
+  app.set("trust proxy", trustProxyHops);
+}
+app.disable("x-powered-by");
+
+// API yanıtları çalıştırılabilir belge değildir ve kişisel veri taşıyabilir:
+// tarayıcı güvenlik sınırlarını sıkılaştır, paylaşımlı önbelleğe yazılmasını
+// engelle. HSTS yalnız HTTPS'te tarayıcı tarafından uygulanır.
+app.use((req, res, next) => {
+  res.set({
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+  });
+  if (process.env.NODE_ENV === "production") {
+    res.set("Strict-Transport-Security", "max-age=31536000");
+  }
+  next();
+});
 
 /**
  * CORS.
@@ -128,6 +160,15 @@ const OTP_MAX_ATTEMPTS = 5;
 /** İki gönderim arası bekleme — SMS/e-posta bombardımanını engeller. */
 const OTP_RESEND_COOLDOWN_SECONDS = 60;
 const IS_DEV = process.env.NODE_ENV !== "production";
+
+function loadOtpSecret() {
+  const secret = process.env.OTP_SECRET;
+  if (secret && secret.length >= 32) return secret;
+  if (!IS_DEV) throw new Error("OTP_SECRET üretimde en az 32 karakter olmalı");
+  return "deployvera-development-otp-secret";
+}
+
+const OTP_SECRET = loadOtpSecret();
 
 /** Panelin göreceği kullanıcı gövdesi. Parola ve şifreli alanlar dışarı çıkmaz. */
 const publicUser = (user) => ({
@@ -249,25 +290,8 @@ router.get("/health", (req, res) => {
 
   try {
 
-      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
-    `;
-
-    if (exists) {
-      return res.status(400).json({
-        status: "User already exists",
-        code: "IDENTITY_TAKEN",
-      });
-    }
 
 
-    // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
-    // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
-
-
-    // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
-    // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
-    // yani OTP adımı tamamen atlanabilirdi. Oturum doğrulamadan sonra başlar.
-    res.status(201).json({
       status: "User registered successfully. OTP sent for verification.",
       timestamp: new Date().toISOString(),
       user: publicUser(newUser),
@@ -683,13 +707,6 @@ router.post(
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
-    } catch (error) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
-    }
-  },
-);
-
   try {
     });
   } catch (error) {
@@ -744,9 +761,17 @@ router.post(
   }
 });
 
+
+/**
+ */
   try {
   } catch (error) {
   }
+});
+
+
+
+});
 });
 
   try {
@@ -754,6 +779,12 @@ router.post(
   }
 });
 
+});
+
+  try {
+  } catch (error) {
+  }
+});
 
 /**
  */
@@ -784,6 +815,9 @@ router.get("/services/:id", requireAuth, async (req, res) => {
   const { planId, billingCycle, label } = req.body;
 
   try {
+    // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
+    // sağlayıcı kimliği doğurduğu için bu sınırda profil eksiksiz olmalı.
+
     /*
      * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura
      * kesilmiyor, hizmet doğrudan açılıyor. Rol JETONDAN değil
@@ -834,6 +868,13 @@ router.get("/services/:id", requireAuth, async (req, res) => {
       complimentary,
     });
   } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({
+        status: error.message,
+        code: error.code,
+        missingFields: error.missingFields,
+      });
+    }
     if (error instanceof OrderError) {
       return res.status(400).json({ status: error.message, code: error.code });
     }

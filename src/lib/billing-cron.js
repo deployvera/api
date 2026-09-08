@@ -23,6 +23,7 @@ export async function withBillingCycleLock(work) {
   const connection = await sql.reserve();
   try {
     const [{ acquired }] = await connection`
+      SELECT pg_try_advisory_lock(hashtextextended('deployvera:billing-cycle', 0)) AS acquired
     `;
     if (!acquired) return { acquired: false, result: null };
 
@@ -30,6 +31,7 @@ export async function withBillingCycleLock(work) {
       return { acquired: true, result: await work() };
     } finally {
       await connection`
+        SELECT pg_advisory_unlock(hashtextextended('deployvera:billing-cycle', 0))
       `;
     }
   } finally {

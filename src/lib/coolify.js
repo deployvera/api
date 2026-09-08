@@ -6,6 +6,7 @@ dotenv.config();
  * Coolify API istemcisi.
  *
  * Coolify dağıtım motoru: depoyu klonlar, imajı derler, konteyneri ayağa
+ * kaldırır ve ters vekile (Traefik) kaydeder. DeployVera tarafı ona ne
  * yapacağını söyler ve sonucu kendi veritabanında izler.
  *
  * Coolify'ın kendi portu DIŞARI AÇILMAMALI: tam yetkili bir yönetim

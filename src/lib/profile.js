@@ -47,6 +47,34 @@ const optional = (value, max) => {
   });
 }
 
+/**
+ * Sipariş ve fatura için gereken kimlik/iletişim alanları.
+ * Kayıtta zorunlu değiller; kullanıcı ancak bir ürün edinmeden önce
+ * tamamlar. Denetim sunucuda yapılır, arayüzü atlamak işe yaramaz.
+ */
+  const present = (value) => typeof value === "string" && value.trim().length > 0;
+  const required = {
+    name: present(profile?.name),
+    surname: present(profile?.surname),
+    phone: phone && phone.length >= 10 && phone.length <= 15 ? phone : null,
+    address: present(profile?.address),
+    city: present(profile?.city),
+    country: present(profile?.country),
+    zip: present(profile?.zip),
+  };
+
+  return Object.entries(required)
+    .filter(([, value]) => !value)
+    .map(([field]) => field);
+}
+
+  if (missingFields.length > 0) {
+    const error = new ProfileError("PURCHASE_PROFILE_INCOMPLETE", "Sipariş için profil eksik");
+    error.missingFields = missingFields;
+    throw error;
+  }
+}
+
 export async function updateProfile(userId, input) {
   try {
     return await withUser(userId, async (tx) => {
