@@ -771,6 +771,17 @@ router.post(
  */
 router.get("/plans", async (req, res) => {
   try {
+    const publicCategories = new Set(["shared", "container", "vps", "vds", "domain"]);
+    const category = req.query.category ? String(req.query.category).toLowerCase() : null;
+    if (category && !publicCategories.has(category)) {
+      return res.status(400).json({ status: "Invalid plan category", code: "INVALID_CATEGORY" });
+    }
+    // Pasif paketler yalnızca belirli bir kategori vitrini istendiğinde
+    // gösterilebilir. Sipariş ucu yine `active=true` şartıyla plan bulur;
+    // yani vitrindeki “Yakında” kartı API çağrısı değiştirilerek satın alınamaz.
+    const includeUnavailable = Boolean(category && req.query.includeUnavailable === "true");
+      founderOfferStatus(),
+    ]);
     res.json({ status: "ok", plans, founderOffer });
   } catch (error) {
     res.status(500).json({ status: "Error listing plans", error: error.message });
@@ -903,12 +914,7 @@ router.get("/services/:id", requireAuth, async (req, res) => {
   }
   }
 
-  try {
-  } catch (error) {
-  }
 });
-
-  try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }

@@ -16,6 +16,8 @@ const CYCLES = new Set(["MONTHLY", "YEARLY"]);
 
   return sql`
     FROM plans
+    WHERE (${includeUnavailable} OR active = true)
+      AND (${category}::text IS NULL OR category = ${category})
     ORDER BY sort_order
   `;
 }

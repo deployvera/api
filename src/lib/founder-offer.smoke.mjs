@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import postgres from "postgres";
+import sql from "../config/db.js";
+import { listPlans } from "./services.js";
 
 const owner = postgres({
   host: process.env.DB_HOST || "127.0.0.1",
@@ -29,6 +31,14 @@ try {
 
 
 
+  const publicVps = await listPlans({ category: "vps", includeUnavailable: true });
+  assert.equal(publicVps.length, 3, "kategori vitrini pasif VPS paketlerini de göstermeli");
+  assert.ok(publicVps.every((plan) => plan.active === false));
+
+  const purchasableVps = await listPlans({ category: "vps" });
+  assert.equal(purchasableVps.length, 0, "pasif paketler satın alma kataloğuna girmemeli");
+
 } finally {
   await owner`DELETE FROM users WHERE email LIKE ${`${marker}-%`}`;
+  await Promise.all([owner.end(), sql.end()]);
 }
