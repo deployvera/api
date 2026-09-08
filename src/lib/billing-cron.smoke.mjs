@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import sql from "../config/db.js";
+import redisClient from "../config/redis.js";
 import { withBillingCycleLock } from "./billing-cron.js";
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -19,4 +20,5 @@ try {
   assert.equal(secondResult.result, null);
   console.log("✓ paralel faturalama döngülerinden yalnızca biri kilidi aldı");
 } finally {
+  await Promise.all([sql.end(), redisClient.quit()]);
 }

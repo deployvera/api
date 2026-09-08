@@ -22,6 +22,17 @@
 
 const isProduction = () => process.env.NODE_ENV === "production";
 
+/**
+ * Üretimde güvenli varsayılan `true`. Yalnız HTTPS'i henüz olmayan,
+ * özel ağdaki bir staging kurulumu açıkça `COOKIE_SECURE=false` diyebilir;
+ * aksi hâlde tarayıcı HTTP yanıtındaki Secure çerezi sessizce yok sayar.
+ * Dış erişim HTTPS'e geçtiği anda bu istisna kaldırılmalıdır.
+ */
+  if (process.env.COOKIE_SECURE === "true") return true;
+  if (process.env.COOKIE_SECURE === "false") return false;
+  return isProduction();
+};
+
   httpOnly: true,
   path: COOKIE_PATH,
   // Geliştirmede http://localhost üzerinden çalışıyoruz; Secure çerez
