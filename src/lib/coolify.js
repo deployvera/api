@@ -86,6 +86,18 @@ export function deleteProject(uuid) {
 const memoryLimit = (megabytes) => (megabytes ? `${megabytes}M` : undefined);
 const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 
+  const memory = memoryLimit(memoryMb);
+  return {
+    ...(cpuLimit(cpus) ? { limits_cpus: cpuLimit(cpus) } : {}),
+    ...(memory ? { limits_memory: memory, limits_memory_swap: memory } : {}),
+    // Müşteri uygulaması Coolify'ın ortak/predefined ağına bağlanmamalı.
+    connect_to_docker_network: false,
+    is_raw_compose_deployment_enabled: false,
+    inject_build_args_to_dockerfile: false,
+    use_build_secrets: true,
+  };
+}
+
 /**
  * Herkese açık bir git deposundan uygulama oluşturur.
  *
