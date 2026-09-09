@@ -72,6 +72,10 @@ export function verifyToken(token) {
 }
 
 /**
+ *
+ * ÖNEMLİ: Express, dört parametreli middleware fonksiyonlarını hata yakalayıcı
+ * (`err, req, res, next`) kabul edip normal isteklerde atlar. Bu fonksiyonun
+ * imzası bu nedenle kesinlikle üç parametreli kalmalıdır.
  */
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
