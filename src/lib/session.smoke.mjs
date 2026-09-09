@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 
 process.env.SESSION_SECRET = "session-smoke-secret-that-is-long-enough";
+process.env.NODE_ENV = "production";
+process.env.COOKIE_PATH = "/backend/api";
 
+const { setRefreshCookie, clearRefreshCookie } = await import("./cookies.js");
 
 // Express, length === 4 olan middleware'i error handler sayıp normal isteklerde
 // çalıştırmaz. Bu kontrol canlıdaki req.user === undefined regresyonunu yakalar.
@@ -40,5 +43,20 @@ const response = {
 
 assert.equal(responseStatus, 401);
 assert.equal(responseBody.code, "NO_SESSION");
+
+let cookie;
+const cookieResponse = {
+  cookie(name, value, options) {
+    cookie = { name, value, options };
+  },
+  clearCookie(name, options) {
+  },
+};
+
+setRefreshCookie(cookieResponse, "refresh-token", { remembered: true, ttlSeconds: 60 });
+assert.equal(cookie.options.secure, true);
+assert.equal(cookie.options.httpOnly, true);
+
+clearRefreshCookie(cookieResponse);
 
 console.log("session smoke: ok");

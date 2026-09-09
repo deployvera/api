@@ -19,6 +19,13 @@
  * Çerez yalnızca API yollarına gider; sayfa isteklerinde ağda dolaşmasın.
  * Çıkışın da aynı yolu temizleyebilmesi için `/api` (uç noktaya özel değil).
  */
+// Reverse proxy API'yi bir yol öneki altında yayınlıyorsa tarayıcının
+// gördüğü yol backend'in gördüğü `/api` yolundan farklı olabilir. Örneğin
+// production paneli API'ye `deployvera.com/backend/api` üzerinden giderken
+// Coolify `/backend` önekini içeriye ulaşmadan kaldırır. Çerez yolu sabit
+// `/api` olursa tarayıcı refresh çerezini hiçbir `/backend/api` isteğine
+// göndermez ve kullanıcı sayfa yenileyince oturumunu kaybeder.
+const COOKIE_PATH = process.env.COOKIE_PATH || "/api";
 
 const isProduction = () => process.env.NODE_ENV === "production";
 
