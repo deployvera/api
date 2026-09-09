@@ -29,6 +29,7 @@ checksum_file() {
 
 for file in db/*.sql; do
   name=$(basename "$file")
+
   checksum=$(checksum_file "$file")
   applied=$(docker exec -i "$CONTAINER" psql -At -v migration_name="$name" -U "$DB_OWNER" -d "$DB" <<'SQL'
 SELECT checksum FROM schema_migrations WHERE filename = :'migration_name';
