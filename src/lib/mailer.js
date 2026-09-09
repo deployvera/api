@@ -1,1 +1,332 @@
+import nodemailer from "nodemailer";
+import dotenv from "dotenv";
+
+dotenv.config();
+
+/**
+ * E-posta gönderimi.
+ *
+ * OTP kodu buradan gidiyor; yapılandırma eksikse kod yalnızca sunucu
+ * günlüğüne düşüyor. Bu, geliştirmede işi kolaylaştırıyor ama üretimde
+ * kimsenin kayıt olamaması demek — bu yüzden yapılandırma eksikken
+ * `NODE_ENV=production` ise açılışta yüksek sesle uyarıyoruz.
+ */
+
+const ADMIN_NOTIFICATION_EMAIL = process.env.ADMIN_NOTIFICATION_EMAIL;
+
+export const isConfigured = () => Boolean(HOST && USER && PASS && FROM);
+
+/**
+ * Geliştirmede gerçek posta gönderilecek alan adları.
+ *
+ * Neden var: test hesapları uydurma adreslerle açılıyor ve o adreslerin
+ * alan adı BAŞKASINA AİT gerçek bir alan adı olabiliyor. O durumda posta
+ * gerçekten yola çıkıyor, yabancı bir sunucuya varıyor ve geri dönüyor.
+ * Geri dönen her posta gönderim itibarını düşürüyor; SES belli bir oranın
+ * üstünde hesabı askıya alıyor.
+ *
+ * Liste doluyken yalnızca bu alan adlarına gerçek gönderim yapılıyor,
+ * kalanı günlüğe yazılıyor. Üretimde boş bırakılır (herkese gider).
+ */
+const ALLOWED_DOMAINS = (process.env.MAIL_ALLOWED_DOMAINS || "")
+  .split(",")
+  .map((value) => value.trim().toLowerCase())
+  .filter(Boolean);
+
+function isDeliverable(to) {
+  if (ALLOWED_DOMAINS.length === 0) return true;
+  const domain = String(to).split("@")[1]?.toLowerCase();
+  return Boolean(domain && ALLOWED_DOMAINS.includes(domain));
+}
+
+let transporter = null;
+
+function getTransporter() {
+  if (transporter) return transporter;
+
+  transporter = nodemailer.createTransport({
+    host: HOST,
+    auth: { user: USER, pass: PASS },
+    // SES tek bağlantıda çok sayıda mesaja izin veriyor; havuzlamak
+    // kayıt yoğunluğunda el sıkışma maliyetini düşürüyor.
+    pool: true,
+    maxConnections: 3,
+  });
+
+  return transporter;
+}
+
+/** Açılışta bağlantıyı bir kez sınar. Başarısızlık sunucuyu düşürmez. */
+export async function verifyConnection() {
+  if (!isConfigured()) {
+    const message =
+      "[mail] SMTP yapılandırılmamış — OTP kodları yalnızca günlüğe yazılacak";
+    if (process.env.NODE_ENV === "production") console.error(`${message} (ÜRETİMDE KAYIT ÇALIŞMAZ)`);
+    else console.warn(message);
+    return false;
+  }
+
+  try {
+    await getTransporter().verify();
+    console.log(`[mail] SMTP hazır: ${HOST}`);
+    if (ALLOWED_DOMAINS.length > 0) {
+      console.log(`[mail] gerçek gönderim yalnızca: ${ALLOWED_DOMAINS.join(", ")}`);
+    }
+    return true;
+  } catch (error) {
+    console.error(`[mail] SMTP bağlantısı doğrulanamadı: ${error.message}`);
+    return false;
+  }
+}
+
+const escapeHtml = (value) =>
+  String(value).replace(/[&<>"']/g, (char) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char],
+  );
+
+/**
+ *
+ *
+ */
+};
+
+
+
+
+
+  return `<!doctype html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
+/** Doğrulama kodu şablonu. Düz metin sürümü de gönderiliyor. Sınanabilsin diye dışa açık. */
+export function otpTemplate({ otp, minutes, lang, theme }) {
+  const tr = lang !== "en";
+
+    ? "DeployVera hesabınızı açmak için aşağıdaki kodu girin."
+    ? "Bu isteği siz yapmadıysanız bu e-postayı yok sayabilirsiniz."
+
+  const text = `${title}\n\n${lead}\n\n${otp}\n\n${expiry}\n${ignore}\n`;
+
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+      </div>
+      <p class="nb-muted" style="margin:0 0 8px;font-size:13px;color:${c.muted};">${escapeHtml(expiry)}</p>
+      <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(ignore)}</p>`,
+  });
+
+}
+
+/**
+ * Doğrulama kodunu gönderir.
+ *
+ * Hata FIRLATIR: kod gönderilemediyse çağıran taraf bunu kullanıcıya
+ * söylemeli. Sessizce yutulursa kullanıcı gelmeyecek bir kodu bekler.
+ */
+  const minutes = Math.max(1, Math.round(expiresInSeconds / 60));
+  const { subject, text, html } = otpTemplate({ otp, minutes, lang, theme });
+
+    return { delivered: false };
+  }
+
+    return { delivered: false };
+  }
+
+    to,
+    subject,
+    text,
+    html,
+  });
+
+  return { delivered: true, messageId: info.messageId };
+}
+
+/** Şifre sıfırlama bağlantısı. Sınanabilsin diye dışa açık. */
+export function resetTemplate({ link, minutes, lang, theme }) {
+  const tr = lang !== "en";
+
+    ? "Aşağıdaki bağlantıdan yeni bir şifre belirleyebilirsiniz."
+    ? `Bağlantı ${minutes} dakika geçerli ve yalnızca bir kez kullanılabilir.`
+    ? "Bu isteği siz yapmadıysanız hiçbir şey yapmanıza gerek yok; şifreniz değişmez."
+
+  const text = `${title}\n\n${lead}\n\n${link}\n\n${expiry}\n${ignore}\n`;
+
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+      <p class="nb-subtle" style="margin:0 0 8px;font-size:12px;color:${c.subtle};word-break:break-all;">${escapeHtml(link)}</p>
+      <p class="nb-muted" style="margin:16px 0 8px;font-size:13px;color:${c.muted};">${escapeHtml(expiry)}</p>
+      <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(ignore)}</p>`,
+  });
+
+}
+
+  const minutes = Math.max(1, Math.round(expiresInSeconds / 60));
+  const { subject, text, html } = resetTemplate({ link, minutes, lang, theme });
+
+    return { delivered: false };
+  }
+
+    return { delivered: false };
+  }
+
+    to,
+    subject,
+    text,
+    html,
+  });
+
+  return { delivered: true, messageId: info.messageId };
+}
+
+/**
+ * Şifre değişikliği bildirimi.
+ *
+ * Kullanıcının haberi olmadan şifresi değişirse bunu öğrenmesi gerekir —
+ * hesap ele geçirmenin ilk işareti çoğu zaman budur. Bu yüzden bildirim
+ * bilgilendirme değil GÜVENLİK uyarısı olarak yazıldı.
+ */
+export function passwordChangedTemplate({ lang, theme, byAdmin }) {
+  const tr = lang !== "en";
+
+  const lead = byAdmin
+      ? "Hesabınızın şifresi DeployVera ekibi tarafından sıfırlandı. Yeni şifreniz size ayrıca iletilecek; ilk girişte kendi şifrenizi belirlemeniz istenecek."
+      ? "Hesabınızın şifresi az önce değiştirildi. Tüm cihazlardaki oturumlarınız kapatıldı."
+
+    ? "Bu işlemi siz yapmadıysanız hemen bizimle iletişime geçin."
+
+  const text = `${title}\n\n${lead}\n\n${warn}\n`;
+
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+  });
+
+  return { subject: title, text, html };
+}
+
+  const { subject, text, html } = passwordChangedTemplate({ lang, theme, byAdmin });
+
+    return { delivered: false };
+  }
+
+    to,
+    subject,
+    text,
+    html,
+  });
+
+  return { delivered: true };
+}
+
+/**
+ * Yönetici bildirimleri yalnız operasyon için gerekli en az bilgiyi taşır.
+ * TC kimlik, telefon ve adres gibi hassas profil alanları bilerek e-postaya
+ * eklenmez; gerektiğinde yetkili yönetim panelinden ve audit kaydıyla görülür.
+ */
+  const displayName = [user.name, user.surname].filter(Boolean).join(" ") || "Belirtilmedi";
+  const parsedDate = new Date(registeredAt);
+  const created = Number.isNaN(parsedDate.getTime())
+    ? "Bilinmiyor"
+    : parsedDate.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" });
+  const html = layout({
+    lang: "tr",
+    body: (c) => `
+      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+      </table>`,
+  });
+}
+
+export function adminServiceOrderTemplate({ user, service, invoice, planName }) {
+  const title = "Yeni hizmet siparişi";
+  const paymentStatus = invoice.paid ? "Ödendi" : "Ödeme bekliyor";
+  const cycle = service.billing_cycle === "YEARLY" ? "Yıllık" : "Aylık";
+  const resolvedPlan = planName || service.plan_id;
+  const text = `${title}\n\nMüşteri: ${user.email}\nPaket: ${resolvedPlan}\nDönem: ${cycle}\nFatura: ${invoice.number}\nTutar: ${money(invoice.total, invoice.currency)}\nÖdeme: ${paymentStatus}\n`;
+  const html = layout({
+    lang: "tr",
+    body: (c) => `
+      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+      </table>`,
+  });
+}
+
+  if (!ADMIN_NOTIFICATION_EMAIL) {
+    console.warn("[mail] ADMIN_NOTIFICATION_EMAIL tanımlı değil; yönetici bildirimi gönderilmedi");
+    return { delivered: false };
+  }
+    console.log(`[mail] (gönderilmedi) yönetici → ${template.subject}`);
+    return { delivered: false };
+  }
+    to: ADMIN_NOTIFICATION_EMAIL,
+    subject: template.subject,
+    text: template.text,
+    html: template.html,
+  console.log(`[mail] yönetici bildirimi gönderildi → ${template.subject} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId };
+}
+
+};
+
+
+  const html = layout({
+    body: (c) => `
+  });
+}
+
+
+  const html = layout({
+    body: (c) => `
+  });
+}
+
+
+
+
+
+}
+
+  const html = layout({
+    body: (c) => `
+  });
+}
+
+const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://localhost:5173").replace(/\/+$/, "");
+
+  const panelUrl = `${PANEL}/clientarea/invoices/${invoice.id ?? ""}`;
+
+    return { delivered: false };
+  }
+
+    to,
+    subject,
+    text,
+    html,
+
+  return { delivered: true };
+}
+
+
+  const html = layout({
+    body: (c) => `
+  });
+}
+
+  const panelUrl = `${PANEL}/clientarea/support/${ticket.id}`;
+    return { delivered: false };
+  }
+  });
+  return { delivered: true };
 }

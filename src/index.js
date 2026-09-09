@@ -59,6 +59,7 @@ import {
   updateProfile,
   ProfileError,
 } from "./lib/profile.js";
+import {
 
 dotenv.config();
 
@@ -293,6 +294,14 @@ router.get("/health", (req, res) => {
 
 
 
+
+    });
+
+    // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
+    // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
+    // yani OTP adımı tamamen atlanabilirdi. Oturum doğrulamadan sonra başlar.
+    res.status(201).json({
+      status: "User registered successfully. OTP sent for verification.",
       timestamp: new Date().toISOString(),
       user: publicUser(newUser),
       ...otpInfo,
@@ -916,13 +925,7 @@ router.get("/services/:id", requireAuth, async (req, res) => {
   }
   }
 
-  try {
-  } catch (error) {
-    console.error("[iyzico] webhook işlenemedi:", error.message);
-  }
-  return res.sendStatus(200);
 });
-
   try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
