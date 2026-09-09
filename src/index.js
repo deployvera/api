@@ -792,6 +792,8 @@ router.get("/plans", async (req, res) => {
 router.get("/services", requireAuth, async (req, res) => {
   try {
   } catch (error) {
+    console.error("[services] liste yüklenemedi:", error);
+    res.status(500).json({ status: "Error listing services", code: "SERVICES_LIST_FAILED" });
   }
 });
 
@@ -914,7 +916,14 @@ router.get("/services/:id", requireAuth, async (req, res) => {
   }
   }
 
+  try {
+  } catch (error) {
+    console.error("[iyzico] webhook işlenemedi:", error.message);
+  }
+  return res.sendStatus(200);
 });
+
+  try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
@@ -1021,14 +1030,9 @@ router.get("/deployments/status", requireAuth, (req, res) => {
  */
   try {
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
-
-  try {
-    if (!deployment) {
-      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
-    }
-    res.json({ status: "ok", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1181,6 +1185,11 @@ router.get("/deployments", requireAuth, async (req, res) => {
       req.query.sync === "1"
 
   } catch (error) {
+    console.error("[deployments] liste yüklenemedi:", error);
+    res.status(500).json({
+      status: "Error listing deployments",
+      code: "DEPLOYMENTS_LIST_FAILED",
+    });
   }
 });
 

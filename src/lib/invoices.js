@@ -271,6 +271,9 @@ export async function completeIyzicoCheckout(token, { ip } = {}) {
     throw new InvoiceError("PAYMENT_TOKEN_MISMATCH", "Ödeme jetonu eşleşmedi");
   }
 
+  // `status: success`, yalnızca sonuç sorgusunun başarılı olduğunu söyler.
+  // Reddedilmiş/başarısız bir kartı ödenmiş saymamak için asıl ödeme
+  // sonucunu da zorunlu tutuyoruz.
     const amountMatches =
       iyzico.trimPrice(payload.paidPrice) === iyzico.trimPrice(attempt.amount) &&
       payload.currency === attempt.currency;
