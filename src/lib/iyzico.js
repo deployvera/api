@@ -24,6 +24,12 @@ const BASE_URL = (process.env.IYZICO_BASE_URL || "https://sandbox-api.iyzipay.co
 
 export const isConfigured = () => Boolean(API_KEY && SECRET_KEY && BASE_URL);
 
+/**
+ * CF-Retrieve yanıtında `status`, yalnızca sorgunun Iyzico tarafından
+ * işlenebildiğini anlatır. Para gerçekten tahsil edilmiş sayılmak için
+ */
+export const isSuccessfulPaymentResult = (payload) =>
+
 export class IyzicoError extends Error {
   constructor(code, message, detail) {
     super(message);

@@ -7,6 +7,12 @@ process.env.IYZICO_API_KEY = "test-api-key";
 process.env.IYZICO_SECRET_KEY = "test-secret-key";
 process.env.IYZICO_BASE_URL = "https://sandbox-api.iyzipay.com";
 
+const {
+  trimPrice,
+  verifyWebhookSignature,
+  isConfigured,
+  isSuccessfulPaymentResult,
+} = await import("./iyzico.js");
 
 assert.equal(isConfigured(), true);
 console.log("✓ IYZICO_* ayarlıyken isConfigured() true");
@@ -39,5 +45,18 @@ assert.equal(verifyWebhookSignature({ ...fields, signature: flippedLastChar }), 
 assert.equal(verifyWebhookSignature({ ...fields, status: "FAILURE", signature }), false);
 assert.equal(verifyWebhookSignature({ ...fields, signature: undefined }), false);
 console.log("✓ webhook imzası doğru üretilince geçiyor, herhangi bir alan değişince reddediliyor");
+
+// API sorgusunun başarıyla tamamlanması, kartın başarılı tahsil edildiği
+// anlamına gelmez. İki alan birlikte doğrulanmalı.
+assert.equal(
+  true,
+);
+assert.equal(
+  false,
+);
+assert.equal(
+  false,
+);
+assert.equal(isSuccessfulPaymentResult({ status: "success" }), false);
 
 console.log("✓ iyzico.js birim testleri tamam");
