@@ -37,8 +37,21 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
-    process.exit(1);
-  }
+const previousDiskQuotaFlag = process.env.CUSTOMER_DISK_QUOTA_ENABLED;
+process.env.CUSTOMER_DISK_QUOTA_ENABLED = "false";
+const disabledLimits = client.buildResourceLimits(1, 512, 10);
+  console.error("✗ disk kotası feature flag kapalıyken etkinleşti");
+  process.exit(1);
+}
+process.env.CUSTOMER_DISK_QUOTA_ENABLED = "true";
+const enabledLimits = client.buildResourceLimits(1, 512, 10);
+  process.exit(1);
+}
+const invalidLimits = client.buildResourceLimits(1, 512, "10.5");
+  console.error("✗ geçersiz disk kotası payload'a eklendi");
+  process.exit(1);
+}
+
     process.exit(1);
   }
 }

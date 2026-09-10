@@ -85,8 +85,8 @@ export function deleteProject(uuid) {
  */
 const memoryLimit = (megabytes) => (megabytes ? `${megabytes}M` : undefined);
 const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
-
-  const memory = memoryLimit(memoryMb);
+      : []),
+  ].join(" ");
   return {
     ...(cpuLimit(cpus) ? { limits_cpus: cpuLimit(cpus) } : {}),
     ...(memory ? { limits_memory: memory, limits_memory_swap: memory } : {}),
@@ -113,6 +113,7 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
   domain,
   cpus,
   memoryMb,
+  diskGb,
 }) {
     method: "POST",
     body: {
@@ -137,6 +138,7 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
   domain,
   cpus,
   memoryMb,
+  diskGb,
 }) {
   const repository = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
     method: "POST",

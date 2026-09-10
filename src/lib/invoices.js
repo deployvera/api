@@ -204,6 +204,7 @@ function iyzicoParty(profile, ip) {
 }
 
 const IYZICO_CALLBACK_URL = process.env.IYZICO_CALLBACK_URL || "";
+const PAYMENTS_ENABLED = process.env.PAYMENTS_ENABLED === "true";
 
 /**
  * Iyzico Checkout Form akışını başlatır.
@@ -228,6 +229,14 @@ const IYZICO_CALLBACK_URL = process.env.IYZICO_CALLBACK_URL || "";
       );
     }
     return { free: true, invoice: await payInvoice(userId, invoiceId) };
+  }
+
+  // Sağlayıcı sözleşmesi ve production testleri tamamlanana kadar ücretli
+  // tahsilatı tek merkezden kapalı tut. Callback/webhook'lar bilerek açık
+  // kalır: kilit açıldıktan sonra başlatılmış bir işlemin sonucunu kaybetmek
+  // yeni ödeme başlatmaktan daha tehlikelidir.
+  if (!PAYMENTS_ENABLED) {
+    throw new InvoiceError("PAYMENTS_DISABLED", "Online ödeme şu anda kullanıma kapalı");
   }
 
   if (!iyzico.isConfigured() || !IYZICO_CALLBACK_URL) {

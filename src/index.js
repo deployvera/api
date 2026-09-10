@@ -941,7 +941,9 @@ const paymentWebhookLimiter = rateLimit({
     }
 
   } catch (error) {
-    }
+    if (error instanceof InvoiceError) {
+        ? 503
+        : 400;
       console.error("[iyzico] ödeme başlatılamadı:", error.message);
     }
   }
@@ -1028,7 +1030,6 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
   return res.sendStatus(200);
 });
 
-  try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
