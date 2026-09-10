@@ -240,7 +240,69 @@ const IYZICO_CALLBACK_URL = process.env.IYZICO_CALLBACK_URL || "";
   const description = invoice.lines?.[0]?.description ?? invoice.service_label ?? invoice.number;
   const conversationId = crypto.randomUUID();
 
+  // Sağlayıcıya istek atmadan ÖNCE faturayı atomik olarak rezerve ediyoruz.
+  // Böylece iki sekme/eşzamanlı istek iki ayrı, ödenebilir Checkout Form
+  // üretemez (bkz. db/030_payment_attempt_reservations.sql).
+  try {
+    const [reservation] = await sql`
+      SELECT * FROM payment_attempt_reserve(${invoiceId}, ${userId}, ${conversationId})
+    `;
+    if (reservation?.status === "PENDING") {
+      const existingUrl = decrypt(
+        reservation.checkout_url_ciphertext,
+        "payment_attempts.checkout_url",
+      );
+      if (existingUrl) {
+        return { free: false, reused: true, paymentPageUrl: existingUrl };
+      }
+      throw new InvoiceError(
+        "PAYMENT_IN_PROGRESS",
+        "Bu fatura için açık bir ödeme işlemi zaten var",
+      );
+    }
+  } catch (error) {
+    if (error?.message?.includes("PAYMENT_ATTEMPT_ACTIVE")) {
+      throw new InvoiceError(
+        "PAYMENT_IN_PROGRESS",
+        "Bu fatura için açık bir ödeme işlemi zaten var",
+      );
+    }
+    throw error;
+  }
 
+  let initialized;
+  try {
+    initialized = await iyzico.checkoutFormInitialize({
+      conversationId,
+      price: invoice.total,
+      currency: invoice.currency,
+      callbackUrl: IYZICO_CALLBACK_URL,
+      buyer,
+      billingAddress: address,
+      shippingAddress: address,
+      basketItems: [
+        {
+          id: invoice.id,
+          price: invoice.total,
+          name: String(description).slice(0, 200),
+          category1: "Hosting",
+          itemType: "VIRTUAL",
+        },
+      ],
+    });
+
+    await sql`
+      SELECT payment_attempt_activate(
+        ${conversationId},
+        ${tokenHash(initialized.token)},
+        ${encrypt(initialized.paymentPageUrl, "payment_attempts.checkout_url")}
+      )
+    `;
+  } catch (error) {
+      console.error("[iyzico] ödeme rezervasyonu temizlenemedi:", cleanupError);
+    });
+    throw error;
+  }
 
   return { free: false, paymentPageUrl: initialized.paymentPageUrl };
 }
