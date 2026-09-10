@@ -969,6 +969,10 @@ router.post(
     }
 
     try {
+      const { succeeded, review, invoice } = await completeIyzicoCheckout(token, { ip: clientIp(req) });
+      const outcome = succeeded ? "success" : review ? "review" : "failed";
+      // /pay sayfasına dönüyoruz (fatura detayına değil): sonuç ekranı —
+      // başarı ya da "tekrar dene" formu — orada (bkz. invoice-pay.tsx).
       const target = invoice
         ? `${panelUrl}/clientarea/invoices/${invoice.id}/pay?payment=${outcome}`
         : `${panelUrl}/clientarea/invoices?payment=${outcome}`;

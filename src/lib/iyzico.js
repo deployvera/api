@@ -27,8 +27,19 @@ export const isConfigured = () => Boolean(API_KEY && SECRET_KEY && BASE_URL);
 /**
  * CF-Retrieve yanıtında `status`, yalnızca sorgunun Iyzico tarafından
  * işlenebildiğini anlatır. Para gerçekten tahsil edilmiş sayılmak için
+ * ayrıca ödeme sonucunun `SUCCESS` ve fraud kararının `1` olması gerekir.
+ * `fraudStatus=0`, sağlayıcı incelemesidir; hizmet bu aşamada açılmaz.
  */
+export const paymentResultStatus = (payload) => {
+  if (payload?.status !== "success" || payload?.paymentStatus !== "SUCCESS") return "FAILED";
+  const fraudStatus = Number(payload?.fraudStatus);
+  if (fraudStatus === 1) return "SUCCEEDED";
+  if (fraudStatus === -1) return "FAILED";
+  return "REVIEW";
+};
+
 export const isSuccessfulPaymentResult = (payload) =>
+  paymentResultStatus(payload) === "SUCCEEDED";
 
 export class IyzicoError extends Error {
   constructor(code, message, detail) {

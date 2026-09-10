@@ -260,6 +260,12 @@ const IYZICO_CALLBACK_URL = process.env.IYZICO_CALLBACK_URL || "";
         "Bu fatura için açık bir ödeme işlemi zaten var",
       );
     }
+    if (reservation?.status === "REVIEW") {
+      throw new InvoiceError(
+        "PAYMENT_UNDER_REVIEW",
+        "Ödemeniz güvenlik incelemesinde; sonuçlanana kadar yeni ödeme başlatılamaz",
+      );
+    }
   } catch (error) {
     if (error?.message?.includes("PAYMENT_ATTEMPT_ACTIVE")) {
       throw new InvoiceError(
@@ -336,6 +342,10 @@ export async function completeIyzicoCheckout(token, { ip } = {}) {
   // `status: success`, yalnızca sonuç sorgusunun başarılı olduğunu söyler.
   // Reddedilmiş/başarısız bir kartı ödenmiş saymamak için asıl ödeme
   // sonucunu da zorunlu tutuyoruz.
+  const paymentStatus = iyzico.paymentResultStatus(payload);
+  const succeeded = paymentStatus === "SUCCEEDED";
+  const review = paymentStatus === "REVIEW";
+  if (succeeded || review) {
     const amountMatches =
       iyzico.trimPrice(payload.paidPrice) === iyzico.trimPrice(attempt.amount) &&
       payload.currency === attempt.currency;
@@ -347,7 +357,9 @@ export async function completeIyzicoCheckout(token, { ip } = {}) {
   const transactionId = payload.itemTransactions?.[0]?.paymentTransactionId ?? null;
   const [result] = await sql`
     SELECT * FROM payment_attempt_complete(
+      ${conversationId}, ${hash}, ${paymentStatus},
       ${payload.paymentId ?? null}, ${transactionId},
+      ${succeeded || review ? null : (payload.errorMessage || "Ödeme tamamlanamadı")}
     )
   `;
 
@@ -359,6 +371,7 @@ export async function completeIyzicoCheckout(token, { ip } = {}) {
     if (row?.email) void notifyInvoice(row.email, invoice, { paid: true });
   }
 
+  return { succeeded, review, invoice, attempt: result };
 }
 
 export async function notifyInvoice(email, invoice, { paid = false, lang, theme } = {}) {
