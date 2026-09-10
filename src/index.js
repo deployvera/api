@@ -1185,6 +1185,8 @@ const deploymentProviderReadLimiter = rateLimit({
     deployErrorResponse(res, error);
   }
 });
+
+  try {
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1234,7 +1236,6 @@ const deploymentProviderReadLimiter = rateLimit({
   }
 });
 
-  try {
     // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1281,6 +1282,8 @@ router.get("/tickets", requireAuth, async (req, res) => {
   try {
     res.json({ status: "ok", tickets: await listTickets(req.user.id) });
   } catch (error) {
+    console.error("[tickets] listeleme başarısız", error);
+    res.status(500).json({ status: "Error", code: "TICKETS_UNAVAILABLE" });
   }
 });
 
@@ -1296,6 +1299,8 @@ router.post(
       if (error instanceof TicketError) {
         return res.status(400).json({ status: error.message, code: error.code });
       }
+      console.error("[tickets] oluşturma başarısız", error);
+      res.status(500).json({ status: "Error", code: "TICKET_CREATE_FAILED" });
     }
   },
 );
@@ -1306,6 +1311,8 @@ router.get("/tickets/:id", requireAuth, async (req, res) => {
     if (!ticket) return res.status(404).json({ status: "Ticket not found", code: "TICKET_NOT_FOUND" });
     res.json({ status: "ok", ticket });
   } catch (error) {
+    console.error("[tickets] detay okunamadı", error);
+    res.status(500).json({ status: "Error", code: "TICKET_UNAVAILABLE" });
   }
 });
 

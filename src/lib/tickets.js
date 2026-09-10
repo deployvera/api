@@ -22,12 +22,25 @@ function validateBody(value) {
 }
 
 export async function listTickets(userId) {
+    SELECT t.*, s.label AS service_label, d.name AS deployment_name,
+      (SELECT count(*) FROM ticket_messages tm WHERE tm.ticket_id = t.id) AS message_count
+    FROM tickets t
+    LEFT JOIN services s ON s.id = t.service_id
+    LEFT JOIN deployments d ON d.id = t.deployment_id
+    ORDER BY t.updated_at DESC
   `);
 }
 
 export async function findTicket(userId, ticketId) {
   if (!UUID.test(String(ticketId))) return null;
   return withUser(userId, async (tx) => {
+    const [ticket] = await tx`
+      SELECT t.*, s.label AS service_label, d.name AS deployment_name
+      FROM tickets t
+      LEFT JOIN services s ON s.id = t.service_id
+      LEFT JOIN deployments d ON d.id = t.deployment_id
+      WHERE t.id = ${ticketId}
+    `;
     if (!ticket) return null;
   });
 }
@@ -35,8 +48,14 @@ export async function findTicket(userId, ticketId) {
   if (!DEPARTMENTS.has(department)) throw new TicketError("TICKET_DEPARTMENT_INVALID");
   if (!PRIORITIES.has(priority)) throw new TicketError("TICKET_PRIORITY_INVALID");
   if (subject.length < 3 || subject.length > 160) throw new TicketError("TICKET_SUBJECT_INVALID");
+  if ((serviceId && !UUID.test(serviceId)) || (deploymentId && !UUID.test(deploymentId))) {
+    throw new TicketError("TICKET_RESOURCE_INVALID");
+  }
 
   const id = await withUser(userId, async (tx) => {
+    const [row] = await tx`
+      SELECT ticket_create(${userId}, ${department}, ${priority}, ${subject}, ${body}, ${serviceId}, ${deploymentId}) AS id
+    `;
     return row.id;
   });
 }
