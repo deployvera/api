@@ -92,6 +92,23 @@ app.use((req, res, next) => {
   next();
 });
 
+app.use((req, res, next) => {
+  const sendJson = res.json.bind(res);
+  res.json = (body) => {
+      if (res.statusCode >= 500) {
+        return sendJson({
+          ...safe,
+          status: "Internal server error",
+          code: safe.code || "INTERNAL_ERROR",
+        });
+      }
+      return sendJson(safe);
+    }
+    return sendJson(body);
+  };
+  next();
+});
+
 /**
  * CORS.
  *
@@ -283,7 +300,6 @@ router.get("/health", (req, res) => {
 });
 
 
-
   try {
 
     }
@@ -302,6 +318,8 @@ router.get("/health", (req, res) => {
   try {
 
 
+      });
+    }
 
 
     });
@@ -548,11 +566,26 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
 async function completeLogin(req, res, account, remember) {
   // Tek giriş noktası: /login, /login/mfa ve /login/change-password
   // buraya düşüyor — üçü için de ayrı ayrı loglamaya gerek kalmıyor.
+  const device = deviceInfoFrom(req);
+  void logLogin(account.id, account.email, { success: true, ...device })
     .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
 
   const { token, expiresInSeconds } = issueToken(account);
   const remembered = Boolean(remember);
+  const session = await startSession(account.id, { remembered, ...device });
   setRefreshCookie(res, session.token, { remembered, ttlSeconds: session.ttlSeconds });
+
+  // Bildirim SMTP arızasında girişi bloke etmez. Yalnız gerçek başarılı
+  // girişte çalışır; refresh-token yenilemeleri yeni e-posta üretmez.
+  void sendLoginAlertMail({
+    to: account.email,
+    name: [account.name, account.surname].filter(Boolean).join(" ") || null,
+    signedInAt: new Date(),
+    ...device,
+    theme: req.body.theme,
+  }).catch((error) => {
+    console.warn(`[mail] giriş uyarısı gönderilemedi: ${error.message}`);
+  });
 
   const policy = await passwordPolicy(account.id);
 
@@ -571,7 +604,6 @@ async function completeLogin(req, res, account, remember) {
 
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
-  try {
     await mfa.verify(userId, req.body.code);
 
     // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
@@ -725,6 +757,13 @@ router.post(
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
+    } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+    }
+  },
+);
+
   try {
     });
   } catch (error) {
@@ -750,7 +789,10 @@ router.post(
 
 /**
  */
+  }
+});
 
+  try {
   } catch (error) {
   }
 });
@@ -760,9 +802,6 @@ router.post(
   } catch (error) {
   }
 });
-
-
-
 
 
 });
@@ -834,6 +873,26 @@ const serviceOrderLimiter = rateLimit({
   keyFrom: (req) => req.user.id,
 });
 
+/**
+ * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
+ * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
+ * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
+ */
+async function requirePrivilegedAccountUnlock(req, res, next) {
+  try {
+    if (role !== "admin") return next();
+    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
+    return res.status(403).json({
+      status: "Admin account must unlock the management area first",
+      code: "ADMIN_UNLOCK_REQUIRED",
+    });
+  } catch (error) {
+    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
+  }
+}
+
+router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
   const { planId, billingCycle, label } = req.body;
 
   try {
@@ -931,6 +990,9 @@ const paymentWebhookLimiter = rateLimit({
 });
 
   try {
+      ip: clientIp(req),
+      agreementsAccepted: req.body.agreementsAccepted === true,
+    });
 
     if (result.free) {
       void notifyInvoice(req.user.email, result.invoice, {
@@ -1030,46 +1092,15 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
   return res.sendStatus(200);
 });
 
-    if (!service) {
-      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
-    }
-    res.json({ status: "Service cancelled", service });
+  try {
   } catch (error) {
-    res.status(500).json({ status: "Error cancelling service", error: error.message });
   }
 });
 
-/**
- * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
- * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
- */
-function deployErrorResponse(res, error) {
+    });
+          : 400;
   }
-  if (error.name === "CoolifyError") {
-    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
-  }
-  console.error("[deploy]", error);
-  return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
-}
-
-function githubErrorResponse(res, error) {
-  if (error instanceof github.GitHubError) {
-    const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
-  }
-  console.error("[github]", error);
-  return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
-}
-
-const githubConnectLimiter = rateLimit({
-  name: "github-connect",
-  max: 10,
-  windowSeconds: 3600,
-  keyFrom: (req) => req.user.id,
 });
-const githubCallbackLimiter = rateLimit({
-  name: "github-callback",
-  max: 30,
-  windowSeconds: 3600,
   keyFrom: clientIp,
 });
 
@@ -1089,6 +1120,7 @@ router.get("/github/status", requireAuth, async (req, res) => {
   }
 });
 
+router.post("/github/connect", requireAuth, requirePrivilegedAccountUnlock, githubConnectLimiter, async (req, res) => {
   try {
     res.json({ status: "ok", url: await github.startOAuth(req.user.id) });
   } catch (error) {

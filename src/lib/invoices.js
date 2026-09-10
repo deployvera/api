@@ -215,6 +215,7 @@ const PAYMENTS_ENABLED = process.env.PAYMENTS_ENABLED === "true";
  * fatura burada PAID YAPILMIYOR — o iş yalnızca callback/webhook'ta,
  * sağlayıcının sonucunu doğruladıktan sonra olur (bkz. completeIyzicoCheckout).
  */
+export async function startIyzicoPayment(userId, invoiceId, { ip, agreementsAccepted = false } = {}) {
   const invoice = await findInvoice(userId, invoiceId);
   if (!invoice) throw new InvoiceError("INVOICE_NOT_FOUND", "Fatura bulunamadı");
   if (invoice.status === "PAID") throw new InvoiceError("ALREADY_PAID", "Fatura zaten ödenmiş");
@@ -229,6 +230,13 @@ const PAYMENTS_ENABLED = process.env.PAYMENTS_ENABLED === "true";
       );
     }
     return { free: true, invoice: await payInvoice(userId, invoiceId) };
+  }
+
+  // Arayüz onayı tek başına yeterli değildir; doğrudan API çağrısıyla
+  // ödeme başlatan istemci de ön bilgilendirme ve hizmetin hemen ifasına
+  // ilişkin açık onayı göndermek zorunda.
+  if (agreementsAccepted !== true) {
+    throw new InvoiceError("AGREEMENTS_REQUIRED", "Ödeme sözleşmeleri onaylanmalı");
   }
 
   // Sağlayıcı sözleşmesi ve production testleri tamamlanana kadar ücretli

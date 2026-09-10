@@ -81,6 +81,16 @@ export async function createService(
   const plan = await findPlan(planId);
   if (!plan) throw new OrderError("PLAN_NOT_FOUND", "Plan bulunamadı");
 
+  // `complimentary` bir HTTP alanı değil fakat bu fonksiyon ileride başka bir
+  // route/job tarafından çağrılırsa boolean'a güvenmek bedava hizmet açabilir.
+  // Ücretsizliği tam kullanım noktasında veritabanındaki güncel rol belirler.
+  if (complimentary) {
+    const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${userId})`;
+    if (role !== "admin") {
+      throw new OrderError("COMPLIMENTARY_FORBIDDEN", "Ücretsiz hizmet yalnızca yönetici hesabına açıktır");
+    }
+  }
+
   // `yearly_price` katalogda yıllık taahhüdün AYLIK eşdeğeridir. Hizmet ve
   // fatura satırında ise dönemin tamamı tutulur; aksi hâlde yıllık sipariş
   // yanlışlıkla yalnızca tek aylık tutarla açılır.

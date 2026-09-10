@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 const {
   adminServiceOrderTemplate,
+  loginAlertTemplate,
 } = await import("./mailer.js");
 
   user: {
@@ -31,5 +32,19 @@ assert.match(order.text, /customer@example\.com/);
 assert.match(order.text, /DV-2026-0003/);
 assert.match(order.text, /118,80 ₺/);
 assert.match(order.text, /Ödeme bekliyor/);
+
+const login = loginAlertTemplate({
+  name: "Ada <script>",
+  signedInAt: "2026-09-10T08:34:56.000Z",
+  ip: "203.0.113.4",
+  userAgent: "Example Browser <unsafe>",
+  lang: "en",
+  securityUrl: "https://deployvera.com/clientarea/settings",
+});
+assert.equal(login.subject, "New sign-in to your account");
+assert.match(login.text, /203\.0\.113\.4/);
+assert.match(login.html, /Ada &lt;script&gt;/);
+assert.match(login.html, /Example Browser &lt;unsafe&gt;/);
+assert.doesNotMatch(login.html, /Example Browser <unsafe>/);
 
 console.log("mailer notification smoke: ok");

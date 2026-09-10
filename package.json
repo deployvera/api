@@ -5,6 +5,7 @@
   "scripts": {
     "test:iyzico": "node src/lib/iyzico.smoke.mjs",
     "test:founder": "node src/lib/founder-offer.smoke.mjs",
+    "test:free-service": "node src/lib/free-service-guard.smoke.mjs",
     "test:pricing": "node src/lib/pricing.smoke.mjs",
     "test:profile": "node src/lib/profile.smoke.mjs",
     "db:migrate": "sh scripts/migrate.sh",
