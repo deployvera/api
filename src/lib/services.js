@@ -97,7 +97,14 @@ export async function createService(
   const now = new Date();
 
   /*
+   * Ücretsiz yönetici hizmeti de seçilen paketin CPU/RAM/disk tavanını
+   * taşır. NULL bırakmak arayüzde kaynakları gizlediği gibi Docker'da
+   * limitsiz tüketim anlamına geliyordu. Yöneticiye özel yüksek dağıtım
+   * adedi korunur; tek bir dağıtımın makineyi tüketmesine izin verilmez.
    */
+  const cpuLimit = plan.cpu_limit;
+  const memoryMb = plan.memory_mb;
+  const diskGb = plan.disk_gb;
   const appQuota = complimentary ? 999999 : plan.app_quota;
 
   /*
