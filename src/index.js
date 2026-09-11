@@ -26,7 +26,8 @@ import {
   setRefreshCookie,
   clearRefreshCookie,
 } from "./lib/cookies.js";
-import {
+import { logLogin, listLoginEvents } from "./lib/login-events.js";
+import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as admin from "./lib/admin.js";
 import * as mfa from "./lib/mfa.js";
@@ -315,13 +316,11 @@ router.get("/health", (req, res) => {
 });
 
 
-
-
-
   }
 
   try {
-    }
+
+
 
 
 
@@ -549,6 +548,15 @@ router.get("/sessions", requireAuth, async (req, res) => {
   }
 });
 
+router.get("/login-events", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", events: await listLoginEvents(req.user.id, 25) });
+  } catch (error) {
+    console.error("[auth] giriş geçmişi okunamadı", error);
+    res.status(500).json({ status: "Error", code: "LOGIN_EVENTS_UNAVAILABLE" });
+  }
+});
+
 /** Bir cihazı uzaktan düşürür. */
 router.delete("/sessions/:id", requireAuth, async (req, res) => {
   try {
@@ -763,9 +771,6 @@ router.post(
       }
 
       }
-    }
-  },
-);
 
   try {
     });
@@ -1099,7 +1104,15 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
   }
 });
 
-          : 400;
+    });
+  }
+  console.error("[deploy]", error);
+  return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
+}
+
+function githubErrorResponse(res, error) {
+  if (error instanceof github.GitHubError) {
+    const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
   }
   console.error("[github]", error);
   return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
