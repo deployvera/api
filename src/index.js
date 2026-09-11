@@ -300,6 +300,7 @@ router.get("/health", (req, res) => {
 });
 
 
+
   try {
 
     }
@@ -311,15 +312,18 @@ router.get("/health", (req, res) => {
   }
 });
 
+});
+
+
+
 
 
   }
 
   try {
-
-
-      });
     }
+
+
 
 
     });
@@ -604,6 +608,7 @@ async function completeLogin(req, res, account, remember) {
 
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+  try {
     await mfa.verify(userId, req.body.code);
 
     // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
@@ -757,8 +762,6 @@ router.post(
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
-    } catch (error) {
-        return res.status(400).json({ status: error.message, code: error.code });
       }
     }
   },
@@ -789,10 +792,7 @@ router.post(
 
 /**
  */
-  }
-});
 
-  try {
   } catch (error) {
   }
 });
@@ -802,6 +802,8 @@ router.post(
   } catch (error) {
   }
 });
+
+
 
 
 });
@@ -1097,10 +1099,22 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
   }
 });
 
-    });
           : 400;
   }
+  console.error("[github]", error);
+  return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
+}
+
+const githubConnectLimiter = rateLimit({
+  name: "github-connect",
+  max: 10,
+  windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
 });
+const githubCallbackLimiter = rateLimit({
+  name: "github-callback",
+  max: 30,
+  windowSeconds: 3600,
   keyFrom: clientIp,
 });
 

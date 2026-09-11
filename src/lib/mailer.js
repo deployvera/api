@@ -335,8 +335,6 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
 
 export const sendAdminServiceOrderMail = (options) =>
 
-  const html = layout({
-    body: (c) => `
   });
 }
 
@@ -359,6 +357,7 @@ export const sendAdminServiceOrderMail = (options) =>
 
 
 
+  });
 
 }
 
@@ -373,6 +372,23 @@ export const sendAdminServiceOrderMail = (options) =>
 
     return { delivered: false };
   }
+  });
+  return { delivered: true };
+}
+
+/** Hesap gerektirmeyen iletişim formu. Yanıt düğmesi doğrudan ziyaretçiye gider. */
+  const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
+  const text = `Gönderen: ${name} <${email}>\nDil: ${lang}\n\n${message}`;
+  const html = layout({
+    theme: "auto",
+    lang: "tr",
+    body: (c) => `
+  });
+    from: { name: FROM_NAME, address: FROM },
+    replyTo: { name: String(name).slice(0, 100), address: email },
+    subject: `[İletişim] ${safeSubject}`,
+    text,
+    html,
   });
   return { delivered: true };
 }
