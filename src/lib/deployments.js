@@ -1,25 +1,30 @@
-  }
-}
-
-  }
-  }
-}
-
-  });
-}
-
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  }
-
     });
+  }
 
+  // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
+    await releaseBuildSlot(userId, deploymentId);
+      UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
+      WHERE id = (
+        SELECT id FROM deployment_events
+        WHERE deployment_id = ${deploymentId} AND status = 'QUEUED'
+        ORDER BY created_at DESC LIMIT 1
+      )
+    `);
+  }
+}
 
+const MAX_PARALLEL_SYNC = 5;
 
+      syncStatus(userId, row.id).catch((error) => {
+        console.warn(`[deploy] ${row.id} senkronize edilemedi: ${error.message}`);
+      }),
+  return listDeployments(userId);
 }
 
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+
 }
 
 export async function logs(userId, deploymentId, lines = 200) {
@@ -76,6 +81,25 @@ function cleanBuildLog(raw) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+  if (deployment.coolify_resource_kind === "SERVICE") {
+    const events = await withUser(userId, (tx) => tx`
+      SELECT * FROM deployment_events
+      WHERE deployment_id = ${deploymentId}
+    `);
+    return events.map((event) => ({
+      id: `event:${event.id}`,
+      status: event.status === "FAILED" ? "failed" : event.status === "QUEUED" ? "queued" : "finished",
+      commit: null,
+      commitMessage: event.action,
+      startedAt: event.created_at?.toISOString?.() ?? event.created_at,
+      finishedAt: event.finished_at?.toISOString?.() ?? event.finished_at,
+      durationSeconds: event.finished_at
+        ? Math.max(0, Math.round((new Date(event.finished_at) - new Date(event.created_at)) / 1000))
+        : null,
+      trigger: "MANUAL",
+      forceRebuild: false,
+    }));
+  }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
 }
 
@@ -83,6 +107,16 @@ function cleanBuildLog(raw) {
 export async function getBuild(userId, deploymentId, buildId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+  if (deployment.coolify_resource_kind === "SERVICE") {
+      throw new DeployError("BUILD_NOT_FOUND", "İşlem kaydı bulunamadı");
+    }
+    const [event] = await withUser(userId, (tx) => tx`
+      SELECT * FROM deployment_events
+      WHERE id = ${eventId} AND deployment_id = ${deploymentId}
+    `);
+    if (!event) throw new DeployError("BUILD_NOT_FOUND", "İşlem kaydı bulunamadı");
+  }
 
 
     throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
