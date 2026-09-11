@@ -185,10 +185,13 @@ VALUES
     -- Konteyner (Coolify ile otomatik sağlanır)
     ('container-basic',    'container', 'CONTAINER',
      '{"tr":"Konteyner Başlangıç","en":"Container Starter","zh":"容器入门版"}',
+                                                                  129,   99,  1.0, 2048,  20, 1, 110),
     ('container-standard', 'container', 'CONTAINER',
      '{"tr":"Konteyner Standart","en":"Container Standard","zh":"容器标准版"}',
+                                                                  249,  189,  2.0, 4096,  50, 3, 120),
     ('container-pro',      'container', 'CONTAINER',
      '{"tr":"Konteyner Pro","en":"Container Pro","zh":"容器专业版"}',
+                                                                  549,  429,  4.0, 8192, 120, 10, 130),
 
     -- Sanal sunucular (elle sağlanır)
     ('vps-2',   'vps', 'MANUAL', '{"tr":"VPS 2","en":"VPS 2","zh":"VPS 2"}',       289,  229, 2.0,  4096,  80, 1, 210),
