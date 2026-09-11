@@ -143,6 +143,18 @@ export async function createService(
   return rows[0];
 }
 
+/** Kaynaklar silindikten sonra ticari kaydı koruyarak hizmeti kapatır. */
+export async function terminateService(userId, serviceId) {
+  const rows = await withUser(userId, (tx) => tx`
+    UPDATE services
+    SET status = 'TERMINATED', cancelled_at = COALESCE(cancelled_at, NOW()),
+        period_ends_at = NULL, updated_at = NOW()
+    WHERE id = ${serviceId} AND status = 'CANCELLED'
+    RETURNING *
+  `);
+  return rows[0];
+}
+
     serviceId
   );
 }

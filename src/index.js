@@ -39,6 +39,7 @@ import {
   createService,
   founderOfferStatus,
   cancelService,
+  terminateService,
   listDeployments,
   OrderError,
 } from "./lib/services.js";
@@ -319,7 +320,6 @@ router.get("/health", (req, res) => {
   }
 
   try {
-
 
 
 
@@ -1104,7 +1104,19 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
   }
 });
 
-    });
+  try {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
+ * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
+ */
+function deployErrorResponse(res, error) {
+  }
+  if (error.name === "CoolifyError") {
+    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
   }
   console.error("[deploy]", error);
   return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
