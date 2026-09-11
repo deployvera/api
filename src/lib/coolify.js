@@ -197,6 +197,22 @@ export async function getApplicationLogs(uuid, lines = 200) {
 }
 
 export async function getResourceLogs(kind, uuid, lines = 200) {
+  // `/services/:uuid/logs` ayrıca bir alt-servis adı bekliyor. Compose
+  // servisinin uygulamalarını önce sahiplikli Coolify kaydından bulup her
+  // konteynerin resmî alt-kaynak log uç noktasını çağırıyoruz.
+  const applications = await request(`/services/${uuid}/applications`);
+  const targets = Array.isArray(applications) ? applications : [];
+    targets.map(async (application) => {
+      const result = await request(`/services/${uuid}/applications/${application.uuid}/logs`, {
+        query: { lines },
+      });
+      const raw = typeof result === "string" ? result : result?.logs;
+      if (typeof raw !== "string") return "";
+      const name = application.human_name || application.name || "application";
+      return targets.length > 1 ? `--- ${name} ---\n${raw}` : raw;
+    }),
+  );
+  const raw = chunks.filter(Boolean).join("\n\n");
   return {
   };
 }
