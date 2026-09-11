@@ -187,11 +187,32 @@ export const restartResource = (kind, uuid) =>
  */
 const ANSI_ORPHAN = /\[?\d*(?:;\d+){2,}m/g;
 
+/**
+ * Nginx'in Coolify şablonu satırın başına proxy IP'sini, sonuna ise
+ * Traefik'in doğruladığı X-Forwarded-For değerini yazar. Tek bir IP olan
+ * satırlarda gerçek ziyaretçiyi görünür etiketle; virgüllü zincirlere
+ * dokunma (başlığı yorumlamak için ayrıca trusted-proxy politikası gerekir).
+ */
+export function annotateVisitorIp(raw) {
+  return String(raw).replace(
+    /^(10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2}) (.*) "([0-9a-fA-F:.]+)"$/gm,
+    (_line, proxyIp, body, visitorIp) =>
+      `[client_ip=${visitorIp}] ${proxyIp} ${body} "${visitorIp}"`,
+  );
+}
+
+function cleanContainerLog(raw) {
+    .replace(ANSI_ORPHAN, "")
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 export async function getApplicationLogs(uuid, lines = 200) {
   const result = await request(`/applications/${uuid}/logs`, { query: { lines } });
   const raw = typeof result === "string" ? result : result?.logs;
   if (typeof raw !== "string") return result;
 
+  const clean = cleanContainerLog(raw);
 
   return { ...(typeof result === "object" && result ? result : {}), logs: clean };
 }
@@ -214,6 +235,7 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
   );
   const raw = chunks.filter(Boolean).join("\n\n");
   return {
+    logs: cleanContainerLog(raw),
   };
 }
 

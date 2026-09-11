@@ -29,6 +29,19 @@ const here = dirname(fileURLToPath(import.meta.url));
   .join("\n");
 const client = await import("./coolify.js");
 
+const nginxAccess =
+  '10.0.2.3 - - [11/Sep/2026:18:54:55 +0000] "GET / HTTP/1.1" 200 12 "-" "agent" "81.2.69.160"';
+const annotated = client.annotateVisitorIp(nginxAccess);
+if (!annotated.startsWith("[client_ip=81.2.69.160] 10.0.2.3 ")) {
+  console.error("✗ Nginx gerçek ziyaretçi IP etiketi üretilemedi");
+  process.exit(1);
+}
+const forwardedChain = `${nginxAccess.slice(0, -15)}1.2.3.4, 81.2.69.160\"`;
+if (client.annotateVisitorIp(forwardedChain) !== forwardedChain) {
+  console.error("✗ güvenilmeyen X-Forwarded-For zinciri etiketlendi");
+  process.exit(1);
+}
+
 const used = [...source.matchAll(/coolify\.([a-zA-Z_$][\w$]*)/g)].map((m) => m[1]);
 const missing = [...new Set(used)].filter((name) => client[name] === undefined);
 
