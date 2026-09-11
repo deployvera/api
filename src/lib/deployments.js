@@ -108,6 +108,10 @@ export async function listEnv(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+  const all = await coolify.listResourceEnvs(
+    deployment.coolify_resource_kind,
+    deployment.coolify_app_uuid,
+  );
   if (!Array.isArray(all)) return [];
 
   // Coolify her değişkeni iki kez döndürüyor: biri normal, biri önizleme
@@ -139,6 +143,11 @@ export async function removeEnvVar(userId, deploymentId, envUuid) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
   try {
+    return await coolify.deleteResourceEnv(
+      deployment.coolify_resource_kind,
+      deployment.coolify_app_uuid,
+      envUuid,
+    );
   } catch (error) {
     // Olmayan değişkeni silmek altyapı arızası değil. Ham CoolifyError
     // bırakılırsa panel "altyapıya ulaşılamıyor" diye korkutucu bir mesaj
@@ -180,6 +189,12 @@ export async function setEnvBulk(userId, deploymentId, vars) {
 
     try {
       // Değer sır olabilir; hata mesajına bile konmuyor.
+      await coolify.setResourceEnv(
+        deployment.coolify_resource_kind,
+        deployment.coolify_app_uuid,
+        key,
+        String(entry.value ?? ""),
+      );
       saved.push(key);
     } catch (error) {
       console.warn(`[deploy] ${key} yazılamadı: ${error.message}`);

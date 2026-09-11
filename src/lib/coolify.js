@@ -156,7 +156,21 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
 export const deleteApplication = (uuid) =>
 
-export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });
+
+
+/**
+ * İçe aktarılan eski/müşteriye özel Coolify Compose servisleri ile normal
+ * DeployVera uygulamalarını aynı sahiplik katmanından güvenle yönetir.
+ */
+export const getResource = (kind, uuid) => request(resourcePath(kind, uuid));
+export const deleteResource = (kind, uuid) =>
+  request(resourcePath(kind, uuid), { method: "DELETE" });
+export const startResource = (kind, uuid) =>
+  request(`${resourcePath(kind, uuid)}/start`, { method: "POST" });
+export const stopResource = (kind, uuid) =>
+  request(`${resourcePath(kind, uuid)}/stop`, { method: "POST" });
+export const restartResource = (kind, uuid) =>
+  request(`${resourcePath(kind, uuid)}/restart`, { method: "POST" });
 
 /**
  * Konteyner günlükleri.
@@ -182,6 +196,11 @@ export async function getApplicationLogs(uuid, lines = 200) {
   return { ...(typeof result === "object" && result ? result : {}), logs: clean };
 }
 
+export async function getResourceLogs(kind, uuid, lines = 200) {
+  return {
+  };
+}
+
 /**
  *
  * Coolify bu uç noktada gövde değil sorgu dizesi bekliyor.
@@ -197,3 +216,5 @@ export const getDeployment = (uuid) => request(`/deployments/${uuid}`);
 export const listEnvs = (uuid) => request(`/applications/${uuid}/envs`);
 
 export const deleteEnv = (uuid, envUuid) =>
+
+export const listResourceEnvs = (kind, uuid) => request(`${resourcePath(kind, uuid)}/envs`);
