@@ -102,6 +102,7 @@ export function listInvoices(userId) {
 
 export async function findInvoice(userId, invoiceId) {
   const rows = await withUser(userId, (tx) => tx`
+    SELECT i.*, s.label AS service_label, s.is_complimentary_grant
     FROM invoices i
     LEFT JOIN services s ON s.id = i.service_id
     WHERE i.id = ${invoiceId}
@@ -224,9 +225,19 @@ export async function startIyzicoPayment(userId, invoiceId, { ip, agreementsAcce
   }
 
   if (Number(invoice.total) <= 0) {
+    // Sıfır tutarlı faturanın meşru kaynağı ya yöneticinin kendi hesabı ya da
+    // admin_grant_complimentary_service ile AÇIKÇA bağışlanmış bir hizmettir
+    // (bkz. db/041 — is_complimentary_grant, yalnızca o SECURITY DEFINER
+    // fonksiyon tarafından set edilir). Yalnızca tutara güvenmek, başka bir
+    // sebeple 0'a düşmüş faturayı herkesin kartsız kapatabilmesine yol
+    // açardı; rolü ve bağış bayrağını ödeme anında veritabanından
+    // yeniden doğruluyoruz. `invoice_mark_paid` aynı kontrolü ikinci
+    // savunma hattı olarak kendisi de yapıyor.
     const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${userId})`;
+    if (role !== "admin" && invoice.is_complimentary_grant !== true) {
       throw new InvoiceError(
         "FREE_PAYMENT_FORBIDDEN",
+        "Ücretsiz ödeme yalnızca yönetici hesabına ya da bağışlanmış hizmete açıktır",
       );
     }
     return { free: true, invoice: await payInvoice(userId, invoiceId) };

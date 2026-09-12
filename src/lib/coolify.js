@@ -154,7 +154,6 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 }
 
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
-export const deleteApplication = (uuid) =>
 
 
 
@@ -223,6 +222,10 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
   // konteynerin resmî alt-kaynak log uç noktasını çağırıyoruz.
   const applications = await request(`/services/${uuid}/applications`);
   const targets = Array.isArray(applications) ? applications : [];
+  // allSettled: bir alt-konteynerin log isteği başarısız olsa bile (silinmiş
+  // konteyner, geçici 404) diğerlerinin günlüğünü kaybetmeyelim — Promise.all
+  // tek reddedilende bütün çağrıyı düşürüp müşteriye "günlük yok" gösterirdi.
+  const results = await Promise.allSettled(
     targets.map(async (application) => {
       const result = await request(`/services/${uuid}/applications/${application.uuid}/logs`, {
         query: { lines },
@@ -233,6 +236,13 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
       return targets.length > 1 ? `--- ${name} ---\n${raw}` : raw;
     }),
   );
+  const chunks = results.map((outcome, index) => {
+    if (outcome.status === "fulfilled") return outcome.value;
+    const application = targets[index];
+    const name = application?.human_name || application?.name || "application";
+    console.warn(`[coolify] ${name} günlüğü okunamadı: ${outcome.reason?.message ?? outcome.reason}`);
+    return targets.length > 1 ? `--- ${name} ---\n(günlük okunamadı)` : "";
+  });
   const raw = chunks.filter(Boolean).join("\n\n");
   return {
     logs: cleanContainerLog(raw),

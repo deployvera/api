@@ -11,20 +11,20 @@
       )
     `);
   }
+  }
+
 }
 
-const MAX_PARALLEL_SYNC = 5;
+/**
+ */
 
-      syncStatus(userId, row.id).catch((error) => {
-        console.warn(`[deploy] ${row.id} senkronize edilemedi: ${error.message}`);
-      }),
-  return listDeployments(userId);
+
+
+
 }
 
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-
-
 }
 
 export async function logs(userId, deploymentId, lines = 200) {
@@ -109,6 +109,11 @@ export async function getBuild(userId, deploymentId, buildId) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
   if (deployment.coolify_resource_kind === "SERVICE") {
+    const eventId = String(buildId).startsWith("event:") ? String(buildId).slice(6) : "";
+    // Biçimi bozuk bir kimlik veritabanına gitmeden reddedilir; aksi hâlde
+    // `uuid` sütununa geçersiz bir metin geçince Postgres tip hatası fırlatır
+    // ve bu, 404 yerine 500 olarak dışarı sızar.
+    if (!UUID.test(eventId)) {
       throw new DeployError("BUILD_NOT_FOUND", "İşlem kaydı bulunamadı");
     }
     const [event] = await withUser(userId, (tx) => tx`

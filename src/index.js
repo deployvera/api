@@ -94,9 +94,22 @@ app.use((req, res, next) => {
   next();
 });
 
+// Eski uçların bir kısmı hata nesnesini `error`/`stack` alanına ekliyor.
+// Üretim yanıtında PostgreSQL/Coolify/Redis ayrıntısı istemciye çıkmasın;
+// ayrıntıyı yalnız sunucu günlüğünde tut ve 5xx metnini tek, zararsız
+// biçime indir.
+//
+// TEK sarmalayıcı: aynı işi yapan iki ayrı res.json sarmalayıcısı zincir-
+// lenirse SONRA kaydedilen dıştan çalışır ve `error`/`stack` alanını içteki
+// (burada, loglayan) sarmalayıcı hiç görmeden siler — loglama sessizce
+// devre dışı kalır. Bu yüzden bu davranış tek bir middleware'de toplanıyor.
 app.use((req, res, next) => {
   const sendJson = res.json.bind(res);
   res.json = (body) => {
+    const detail = body?.error ?? body?.stack;
+    if (res.statusCode >= 400 && body && typeof body === "object" && !Array.isArray(body) && detail) {
+      console.error(`[api] ${req.method} ${req.originalUrl} (${res.statusCode}):`, detail);
+      const { error: _privateError, stack: _stack, ...safe } = body;
       if (res.statusCode >= 500) {
         return sendJson({
           ...safe,
@@ -172,15 +185,7 @@ app.use((req, res, next) => {
 
   return next();
 });
-
-app.use((req, res, next) => {
-  const sendJson = res.json.bind(res);
-  res.json = (body) => {
-    }
-    return sendJson(body);
-  };
-  next();
-});
+app.use(express.json({ limit: "64kb" }));
 
 app.use("/api", router);
 const port = process.env.PORT || 3000;
@@ -303,18 +308,16 @@ router.get("/health", (req, res) => {
 
 
 
-  try {
 
     }
-
-
-
 
   } catch (error) {
   }
 });
 
-});
+
+
+
 
 
   }
@@ -773,10 +776,6 @@ router.post(
       }
 
   try {
-    });
-  } catch (error) {
-  }
-
 
 
   } catch (error) {
@@ -1019,22 +1018,87 @@ const paymentWebhookLimiter = rateLimit({
   }
 });
 
+/**
+ * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
+ *
+ * Form-urlencoded `token` gönderiyor — bu tek route için dar limitli ayrı
+ * bir gövde ayrıştırıcı ekliyoruz, genel `express.json()` diğer uçları
+ * etkilemez (Content-Type application/json olmayan isteklerde zaten
+ * devreye girmiyor). Sonuç ne olursa olsun tarayıcı panele geri
+ * yönlendiriliyor; asıl doğrulama/tamamlama sunucu tarafında (aşağıda).
+ */
+router.post(
+  "/payments/iyzico/callback",
+  paymentCallbackLimiter,
+  express.urlencoded({ extended: false, limit: "4kb" }),
+  async (req, res) => {
+    const panelUrl = (process.env.PANEL_URL || CORS_ORIGINS[0] || "").replace(/\/+$/, "");
+    const token = req.body?.token;
 
+    if (!token) {
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
+    }
 
+    try {
+      const { succeeded, review, invoice } = await completeIyzicoCheckout(token, { ip: clientIp(req) });
+      const outcome = succeeded ? "success" : review ? "review" : "failed";
+      // /pay sayfasına dönüyoruz (fatura detayına değil): sonuç ekranı —
+      // başarı ya da "tekrar dene" formu — orada (bkz. invoice-pay.tsx).
+      const target = invoice
+        ? `${panelUrl}/clientarea/invoices/${invoice.id}/pay?payment=${outcome}`
+        : `${panelUrl}/clientarea/invoices?payment=${outcome}`;
+      return res.redirect(302, target);
+    } catch (error) {
+      console.error("[iyzico] callback işlenemedi:", error.message);
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
+    }
+  },
+);
+
+/**
+ * Iyzico'nun SUNUCUDAN sunucuya gönderdiği kimlik doğrulamasız bildirim.
+ *
+ * Callback'le AYNI tamamlama fonksiyonunu çağırıyor — ikisi de aynı ödemeyi
+ * bildirebilir, payment_attempt_complete idempotent olduğu için sorun
+ * değil (bkz. db/021_payment_attempts.sql). Webhook gövdesi tutar
+ * taşımıyor; tutar/para birimi doğrulaması completeIyzicoCheckout içinde
+ * Iyzico'dan yeniden sorgulanarak yapılıyor.
+ *
+ * İmza geçersizse ya da bilmediğimiz bir olay tipiyse 200 dönüp yok
+ * sayıyoruz — Iyzico 2xx alana kadar 15 dakikada bir 3 kez tekrar dener,
+ * gerçek bir hata olmayan durumda o döngüye sokmanın anlamı yok.
+ */
+router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) => {
+  const body = req.body || {};
+  const signatureOk = verifyWebhookSignature({
+    iyziEventType: body.iyziEventType,
+    iyziPaymentId: body.iyziPaymentId,
+    token: body.token,
+    paymentConversationId: body.paymentConversationId,
+    status: body.status,
+    signature: req.headers["x-iyz-signature-v3"],
+  });
+
+  if (!signatureOk) {
+    console.warn("[iyzico] webhook imzası doğrulanamadı");
+    return res.sendStatus(200);
   }
+
+  if (body.iyziEventType !== "CHECKOUT_FORM_AUTH" || !body.token) {
+    return res.sendStatus(200);
   }
 
   try {
+    await completeIyzicoCheckout(body.token, {});
   } catch (error) {
+    console.error("[iyzico] webhook işlenemedi:", error.message);
+    // Geçici sağlayıcı/veritabanı arızasında 5xx dönmeliyiz ki iyzico
+    // bildirimi tekrar denesin. İmzasız/bilinmeyen olaylar yukarıda 200'dür.
+    return res.status(503).json({ status: "Webhook processing deferred", code: "WEBHOOK_RETRY" });
   }
   return res.sendStatus(200);
 });
 
-/** Dönem sonunda kapanmak üzere iptal. */
-const serviceMutationLimiter = rateLimit({
-  name: "service-mutation", max: 6, windowSeconds: 3600,
-  keyFrom: (req) => req.user.id,
-});
   try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
