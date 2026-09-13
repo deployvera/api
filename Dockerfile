@@ -4,6 +4,7 @@ COPY package.json package-lock.json ./
 # migrate-remote.mjs migration dosyalarını gerçek psql ile uyguluyor —
 # bkz. scripts/migrate-remote.mjs'teki not (postgres.js'in unsafe()'i
 # çok ifadeli/dolar-tırnaklı SQL dosyalarında yanlış hata veriyordu).
+# Coolify'nin container health-check'i HTTP yoklaması için curl kullanır.
 WORKDIR /app
 COPY --from=dependencies-env --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node . .
