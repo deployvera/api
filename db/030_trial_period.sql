@@ -1,5 +1,9 @@
 -- 030 — 14 günlük ücretsiz deneme.
 --
+-- Ödeme alınmasa da T.C. kimlik/ad/soyad/telefon/adres index.js'te
+-- `assertPurchaseProfileComplete` ile zorunlu (hukuki iz sürülebilirlik
+-- için). Bu, e-posta bazlı kötüye kullanımın YERİNE değil YANINA geçen üç
+-- bağımsız katman içindir:
 --   1) bilinen geçici ("temp mail") e-posta alan adları reddedilir
 --      (bkz. src/config/disposable-domains.js),
 --   2) e-posta; Gmail nokta/"+etiket" varyasyonları ve genel "+etiket"
@@ -10,6 +14,9 @@
 --
 -- Askıya alma zamanlaması normal ödeme gecikmesinden (SUSPEND_GRACE_DAYS,
 -- varsayılan 7 gün) bilinçli olarak farklı ve çok daha kısa tutuluyor:
+-- deneme, önceden başarılı bir ödeme geçmişi/güveni olmayan bir hesapta
+-- açıldığı için borç biriktirme riski normal müşteriden farklı — 15. günde
+-- (14 gün deneme + 1 gün vade) kesin askı var.
 
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS trial_days INTEGER;
 

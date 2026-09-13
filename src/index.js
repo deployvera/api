@@ -834,6 +834,7 @@ router.get("/services/trial", requireAuth, async (req, res) => {
  *
  */
   try {
+    assertPurchaseProfileComplete(purchaseProfile);
     const service = await createTrialService(req.user.id, req.user.email, {
       planId: req.body.planId,
       label: req.body.label ?? null,
@@ -849,6 +850,13 @@ router.get("/services/trial", requireAuth, async (req, res) => {
     });
     res.status(201).json({ status: "Trial started", service });
   } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({
+        status: error.message,
+        code: error.code,
+        missingFields: error.missingFields,
+      });
+    }
     if (error instanceof TrialError) {
       return res.status(400).json({ status: error.message, code: error.code });
     }
@@ -1050,8 +1058,6 @@ router.post(
   }
 });
 
- * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
- * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
  */
 function deployErrorResponse(res, error) {
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
