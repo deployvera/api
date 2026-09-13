@@ -60,6 +60,7 @@ import {
   ProfileError,
 } from "./lib/profile.js";
 import {
+import {
 
 dotenv.config();
 
@@ -291,6 +292,7 @@ router.get("/health", (req, res) => {
   }
 
   try {
+
 
 
 
@@ -716,6 +718,8 @@ router.post(
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
+);
+
   try {
     });
   } catch (error) {
@@ -921,11 +925,107 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 });
 
 
+    if (!token) {
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
+    }
 
-  }
+    try {
+      // /pay sayfasına dönüyoruz (fatura detayına değil): sonuç ekranı —
+      // başarı ya da "tekrar dene" formu — orada (bkz. invoice-pay.tsx).
+      const target = invoice
+        ? `${panelUrl}/clientarea/invoices/${invoice.id}/pay?payment=${outcome}`
+        : `${panelUrl}/clientarea/invoices?payment=${outcome}`;
+      return res.redirect(302, target);
+    } catch (error) {
+      console.error("[iyzico] callback işlenemedi:", error.message);
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
+    }
+  },
+);
+
+/**
+ * Iyzico'nun SUNUCUDAN sunucuya gönderdiği kimlik doğrulamasız bildirim.
+ *
+ * Callback'le AYNI tamamlama fonksiyonunu çağırıyor — ikisi de aynı ödemeyi
+ * bildirebilir, payment_attempt_complete idempotent olduğu için sorun
+ * değil (bkz. db/021_payment_attempts.sql). Webhook gövdesi tutar
+ * taşımıyor; tutar/para birimi doğrulaması completeIyzicoCheckout içinde
+ * Iyzico'dan yeniden sorgulanarak yapılıyor.
+ *
+ * İmza geçersizse ya da bilmediğimiz bir olay tipiyse 200 dönüp yok
+ * sayıyoruz — Iyzico 2xx alana kadar 15 dakikada bir 3 kez tekrar dener,
+ * gerçek bir hata olmayan durumda o döngüye sokmanın anlamı yok.
+ */
+  const body = req.body || {};
+  const signatureOk = verifyWebhookSignature({
+    iyziEventType: body.iyziEventType,
+    iyziPaymentId: body.iyziPaymentId,
+    token: body.token,
+    paymentConversationId: body.paymentConversationId,
+    status: body.status,
+    signature: req.headers["x-iyz-signature-v3"],
+  });
+
+  if (!signatureOk) {
+    console.warn("[iyzico] webhook imzası doğrulanamadı");
+    return res.sendStatus(200);
   }
 
+  if (body.iyziEventType !== "CHECKOUT_FORM_AUTH" || !body.token) {
+    return res.sendStatus(200);
+  }
+
+  try {
+    await completeIyzicoCheckout(body.token, {});
+  } catch (error) {
+    console.error("[iyzico] webhook işlenemedi:", error.message);
+  }
+  return res.sendStatus(200);
 });
+
+/** Kullanıcının bir hizmete bağlı "veritabanlarım" listesi. */
+router.get("/services/:id/database-connections", requireAuth, async (req, res) => {
+  try {
+    res.json({
+      status: "ok",
+      connections: await listConnectionsForUser(req.user.id, req.params.id),
+    });
+  } catch (error) {
+    console.error("[db-admin] liste yüklenemedi:", error);
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+/**
+ * Adminer'a otomatik giriş bileti üretir.
+ *
+ * Sunucu adresi/kullanıcı adı/şifre yanıtta ASLA dönmez — yalnızca bir
+ * `ticket` ve panelin açacağı `url`. Gerçek bağlantı bilgisi Redis'te çok
+ * kısa ömürlü durur, Adminer tarafı onu çözüp otomatik giriş yapar (bkz.
+ * adminer/README.md).
+ */
+  try {
+    if (!base) {
+      return res.status(503).json({
+        status: "Database admin panel not configured",
+        code: "ADMINER_NOT_CONFIGURED",
+      });
+    }
+    res.json({
+      status: "ok",
+      url: `${base}/launch.php?ticket=${encodeURIComponent(ticket)}`,
+      expiresInSeconds,
+    });
+  } catch (error) {
+    if (error instanceof DatabaseConnectionError) {
+      const status = ["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code) ? 402 : 400;
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    console.error("[db-admin] oturum bileti üretilemedi:", error);
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
   try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });

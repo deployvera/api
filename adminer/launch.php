@@ -1,0 +1,83 @@
+<?php
+/**
+ * Panelin "Veritabanını yönet" düğmesinin gittiği yer.
+ *
+ * host-api `POST /database-connections/:id/session` ile ürettiği tek
+ * kullanımlık bileti burada Redis'ten OKUYUP SİLİYORUZ (GETDEL — aynı
+ * bilet ikinci kez asla çözülemez), sonucu bu PHP oturumuna "izinli hedef"
+ * olarak yazıyoruz (bkz. enforce-prepend.php) ve tarayıcıyı gerçek
+ * Adminer'a, otomatik gönderilen bir giriş formuyla yönlendiriyoruz.
+ *
+ * Gerçek host/port/kullanıcı adı/şifre bu sayfanın HTML çıktısına hiç
+ * yazılmıyor — yalnızca sunucu tarafındaki $_SESSION'a.
+ */
+
+session_start();
+
+function fail(string $message): never {
+    http_response_code(400);
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<p>Panelden “Veritabanını yönet” düğmesine tekrar tıklayın.</p></body>';
+    exit;
+}
+
+$ticket = (string) ($_GET['ticket'] ?? '');
+// host-api tarafı crypto.randomBytes(32).toString('base64url') üretiyor.
+if (!preg_match('/^[A-Za-z0-9_-]{32,64}$/', $ticket)) {
+    fail('Geçersiz bilet.');
+}
+
+$redis = new Redis();
+try {
+    $redis->connect(getenv('REDIS_HOST') ?: '127.0.0.1', (int) (getenv('REDIS_PORT') ?: 6379), 3.0);
+    $password = getenv('REDIS_PASSWORD');
+    if ($password !== false && $password !== '') {
+        $redis->auth($password);
+    }
+    $db = getenv('REDIS_DB');
+    if ($db !== false && $db !== '') {
+        $redis->select((int) $db);
+    }
+} catch (\Throwable $e) {
+    fail('Veritabanı yönetim servisine şu anda ulaşılamıyor.');
+}
+
+// GETDEL: okuma ve silme TEK atomik komut — iki isteğin aynı bileti
+// yarışarak kullanması durumunda yalnızca biri kazanır.
+$raw = $redis->getDel('dbadmin:ticket:' . $ticket);
+if ($raw === false || $raw === null) {
+    fail('Bu bilet geçersiz, süresi dolmuş ya da zaten kullanılmış.');
+}
+
+$target = json_decode($raw, true);
+if (
+    !is_array($target)
+    || !in_array($target['engine'] ?? null, ['pgsql', 'mysql'], true)
+    || empty($target['host']) || empty($target['port'])
+    || empty($target['database']) || empty($target['username'])
+) {
+    fail('Bilet bozuk.');
+}
+
+// launch.php'nin kendi oturumu: "içeri girme" bileti tek kullanımlıktı,
+// bundan sonrası Adminer'da gezinilen SÜRE için ayrı, biraz daha uzun bir
+// pencere. Süre dolunca enforce-prepend.php tekrar bilet ister.
+$sessionTtl = (int) (getenv('DB_ADMIN_SESSION_TTL_SECONDS') ?: 1800);
+session_regenerate_id(true);
+$_SESSION['db_admin_target'] = $target;
+$_SESSION['db_admin_expires_at'] = time() + $sessionTtl;
+
+header('Content-Type: text/html; charset=utf-8');
+?>
+<!doctype html>
+<meta charset="utf-8">
+<title>Veritabanına bağlanılıyor…</title>
+  <p>Veritabanına bağlanılıyor…</p>
+  <form id="f" method="post" action="adminer.php">
+    <input type="hidden" name="auth[password]" value="">
+    <noscript><button type="submit">Devam et</button></noscript>
+  </form>
+  <script>document.getElementById('f').submit();</script>
+</body>
+</html>
