@@ -21,11 +21,13 @@ import {
 import {
   isAccessTokenRevoked,
   revokeAccessToken,
+  revokeAllAccessTokensForUser,
 } from "./lib/access-token-revocation.js";
 import {
   startSession,
   rotateSession,
   endSession,
+  revokeAllSessions,
   listSessions,
   revokeSessionById,
   deviceInfoFrom,
@@ -71,6 +73,7 @@ import {
   updateProfile,
   ProfileError,
 } from "./lib/profile.js";
+import {
 import {
 
 dotenv.config();
@@ -341,7 +344,6 @@ router.get("/health", (req, res) => {
 
 
 
-
     });
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -548,6 +550,7 @@ router.get("/health", (req, res) => {
  * beklemeden kullanılamaz.
  */
 router.post("/logout", async (req, res) => {
+  let sessionUserId = null;
   try {
   } catch (error) {
     // Çıkış hiçbir koşulda hata dönmemeli: istemci zaten oturumu atıyor.
@@ -558,6 +561,17 @@ router.post("/logout", async (req, res) => {
     const header = req.headers.authorization || "";
     const accessToken = header.startsWith("Bearer ") ? header.slice(7) : null;
     const payload = await revokeAccessToken(accessToken);
+    const userId = payload?.sub ?? sessionUserId;
+    if (userId) {
+      // Kullanıcı "çıkış" dediğinde tek cihaz değil, mevcut bütün token
+      // aileleri kapatılır. Diğer cihaz ve sekmeler sonraki istekte yeniden
+      // girişe yönlenir; yönetim için kalmış geçici onaylar da düşer.
+      await Promise.all([
+        revokeAllSessions(userId),
+        revokeAllAccessTokensForUser(userId),
+        mfa.revokeUnlock(userId),
+        mfa.revokeReauth(userId),
+      ]);
     }
   } catch (error) {
     // Çıkış yine de tamamlanır: refresh token ve çerez yukarıda zaten
@@ -791,48 +805,42 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
   }
 });
 
+/** Şifre politikası durumu ve kullanıcı tercihi. */
+router.get("/password-policy", requireAuth, async (req, res) => {
+  try {
+    const policy = await passwordPolicy(req.user.id);
+    res.json({
+      status: "ok",
+      ...policy,
+      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
+      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
+      minLength: await minLengthForUser(req.user.id),
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
 });
 
-
-
-router.post(
-  async (req, res) => {
-    try {
-        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
-      }
-
-    } catch (error) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
-      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
-    }
-  },
-);
-
+router.post("/password-policy", requireAuth, async (req, res) => {
   try {
-  }
-
-
-
+    res.json({ status: "ok" });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
   try {
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-  try {
+    res.json({
     });
   }
 });
 
-/**
- */
 
+  }
+
+});
+
+  try {
   } catch (error) {
   }
 });
@@ -1194,6 +1202,7 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
 });
 
   try {
+    res.json({
       status: "ok",
       connections: await listConnectionsForUser(req.user.id, req.params.id),
     });
@@ -1389,46 +1398,73 @@ const deploymentProviderReadLimiter = rateLimit({
   }
 });
 
+router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
   try {
+    if (!deployment) {
+      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
+    }
+    res.json({ status: "ok", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Derlemeyi tetikler (yeniden dağıt). */
+  try {
+      force: req.body?.force === true,
+    });
+    res.json({ status: "Deployment triggered", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Seçili dalda yapılan push'ların otomatik olarak yayınlanmasını aç/kapat. */
+router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["enabled"]), async (req, res) => {
+  if (typeof req.body.enabled !== "boolean") {
+    return res.status(400).json({ status: "enabled must be boolean", code: "AUTO_DEPLOY_INVALID" });
+  }
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Derleme geçmişi. Panel bunu hem "hangi commit yayında" hem de
+ * "ne kadar sürdü" bilgisi için kullanıyor.
+ */
+router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Tek derlemenin kaydı — asıl kayıt metni burada. */
+  try {
+    res.json({
+      status: "ok",
     });
   } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-  try {
-  } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-    });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
+/**
+ * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
+ * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
  */
   try {
   } catch (error) {

@@ -51,7 +51,10 @@ function sign(payloadB64) {
     sub: user.id,
     email: user.email,
     role: user.role,
+    // Her erişim jetonunun tekil kimliği ve üretim anı. Çıkışta hem tekil
+    // token hem aynı kullanıcının tüm tokenları anında kapatılabilir.
     jti: crypto.randomUUID(),
+    issuedAt: Date.now(),
     exp: Math.floor(Date.now() / 1000) + ACCESS_TOKEN_TTL_SECONDS,
   };
   const payloadB64 = b64url(JSON.stringify(payload));
@@ -99,6 +102,7 @@ export function verifyToken(token) {
   try {
     // Eski sürümden kalmış jti'siz jetonlar yalnız kendi kısa ömürleri
     // boyunca kabul edilir; yeni jetonların tümü anında iptal edilebilir.
+    if (await accessTokenRevocationLookup(payload)) {
       return res.status(401).json({ status: "Session has ended", code: "SESSION_REVOKED" });
     }
   } catch (error) {

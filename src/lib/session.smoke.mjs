@@ -35,6 +35,7 @@ assert.deepEqual(request.user, account);
 // Çıkışta Redis kara listesine alınan erişim jetonu, imzası ve süresi
 // geçerli olsa bile middleware tarafından anında reddedilmeli.
 const issuedPayload = verifyToken(token);
+setAccessTokenRevocationLookup(async (payload) => payload.jti === issuedPayload.jti);
 let revokedStatus;
 let revokedBody;
 await requireAuth(

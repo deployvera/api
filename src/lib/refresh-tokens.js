@@ -180,8 +180,22 @@ export async function rotateSession(rawToken, { userAgent, ip }) {
   return { outcome: REFRESH_OUTCOME.REUSED, user };
 }
 
+/** Çıkış isteğindeki jetonun sahibini döndürür; çağıran tüm cihazları da kapatabilir. */
 export async function endSession(rawToken) {
+  if (!rawToken) return null;
+  const hash = hashToken(rawToken);
+  const [session] = await sql`SELECT * FROM auth_refresh_lookup(${hash})`;
   await sql`SELECT auth_refresh_revoke(${hashToken(rawToken)})`;
+  return session?.user_id ?? null;
+}
+
+/** Kullanıcının tüm cihazlarındaki refresh token zincirlerini iptal eder. */
+export async function revokeAllSessions(userId) {
+  if (!userId) return 0;
+  const [{ auth_refresh_revoke_user: revoked }] = await sql`
+    SELECT auth_refresh_revoke_user(${userId})
+  `;
+  return Number(revoked ?? 0);
 }
 
 /**
