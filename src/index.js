@@ -38,6 +38,7 @@ import {
   createService,
   founderOfferStatus,
   cancelService,
+  terminateService,
   listDeployments,
   OrderError,
 } from "./lib/services.js";
@@ -718,7 +719,6 @@ router.post(
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
-    }
   },
 );
 
@@ -987,6 +987,7 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 
 
 
+/**
  * Iyzico'nun SUNUCUDAN sunucuya gönderdiği kimlik doğrulamasız bildirim.
  *
  * Callback'le AYNI tamamlama fonksiyonunu çağırıyor — ikisi de aynı ödemeyi
@@ -1069,13 +1070,26 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
+  } catch (error) {
+  }
+});
+
+/**
+ */
+  }
+
   try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
-    res.json({ status: "Service cancelled", service });
+    }
+
+    }
+    if (!terminated) {
+      throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
+    }
   } catch (error) {
-    res.status(500).json({ status: "Error cancelling service", error: error.message });
+    deployErrorResponse(res, error);
   }
 });
 
@@ -1204,9 +1218,10 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
 
   try {
   } catch (error) {
-  }
 });
 
+/**
+ *
  */
   try {
   } catch (error) {
