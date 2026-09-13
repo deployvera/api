@@ -133,6 +133,14 @@ export async function createService(
   return rows[0];
 }
 
+export async function terminateService(userId, serviceId) {
+  const rows = await withUser(userId, (tx) => tx`
+    UPDATE services
+    RETURNING *
+  `);
+  return rows[0];
+}
+
     serviceId
       ? tx`
         FROM deployments d JOIN services s ON s.id = d.service_id

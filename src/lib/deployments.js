@@ -1,11 +1,104 @@
+import crypto from "crypto";
+import { withUser } from "./db-context.js";
+import { findService, listDeployments } from "./services.js";
+import * as coolify from "./coolify.js";
+import * as github from "./github.js";
+
+/**
+ * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
+ *
+ * Akış bilinçli olarak "önce bizde kayıt, sonra Coolify" değil, tersi:
+ * Coolify'da uygulama oluşturulur, dönen kimlikle bizim satır yazılır.
+ * Tersini yapsaydık Coolify çağrısı patladığında bizde karşılığı olmayan
+ * bir dağıtım satırı kalırdı; bu sırada ise en kötü ihtimalle Coolify'da
+ * sahipsiz bir uygulama kalır ve onu temizlemek mümkün (aşağıda yapılıyor).
+ */
+
+
+export class DeployError extends Error {
+    super(message);
+    this.code = code;
+  }
 }
 
 /**
  */
+export function normalizeRepoUrl(input) {
+
   }
+
   }
 }
 
+/** DNS etiketi olarak güvenli, çakışmayan bir ad üretir. */
+export function buildSlug(name) {
+  const base =
+    String(name || "app")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 24) || "app";
+
+  // Rastgele son ek: aynı adı iki müşteri de kullanabilsin ve adres
+  // tahmin edilemesin.
+  return `${base}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
+    throw new DeployError(
+    );
+  }
+}
+
+
+  const project = await coolify.createProject(
+    `deployvera-${service.id.slice(0, 8)}`,
+    `DeployVera hizmeti ${service.id}`,
+  );
+  const uuid = project?.uuid;
+
+  await withUser(userId, (tx) => tx`
+    WHERE id = ${service.id}
+  `);
+
+}
+
+  const service = await findService(userId, serviceId);
+  if (!service) throw new DeployError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
+  if (service.plan_kind !== "CONTAINER") {
+    throw new DeployError("PLAN_NOT_DEPLOYABLE", "Bu paket konteyner dağıtımını desteklemiyor");
+  }
+    throw new DeployError("SERVICE_INACTIVE", "Hizmet etkin değil");
+  }
+
+  if (githubSource) {
+    if (!coolify.isGitHubConfigured()) {
+      throw new DeployError("GITHUB_NOT_CONFIGURED", "Coolify GitHub App kaynağı yapılandırılmamış");
+    }
+    try {
+      const repository = await github.assertRepositoryAccess(userId, repoUrl);
+    } catch (error) {
+      if (error instanceof DeployError) throw error;
+      throw error;
+    }
+  }
+
+
+
+
+
+
+  }
+}
+
+
+  }
+}
+
+/**
+ */
+    }
   });
 }
 

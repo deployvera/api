@@ -141,6 +141,18 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
 export const deleteApplication = (uuid) =>
+  // Coolify varsayılanında bağlı volume/ağ/yapılandırmalar kalabilir. Bir
+  // müşterinin "kalıcı sil" isteği bu kaynakları da kapsamalı; aksi halde
+  // görünmeyen disk kullanımı ve aynı alan adına ait ağ kayıtları kalır.
+  request(`/applications/${uuid}`, {
+    method: "DELETE",
+    query: {
+      delete_configurations: true,
+      delete_volumes: true,
+      docker_cleanup: true,
+      delete_connected_networks: true,
+    },
+  });
 
 export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });
 
