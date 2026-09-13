@@ -26,7 +26,8 @@ import {
   setRefreshCookie,
   clearRefreshCookie,
 } from "./lib/cookies.js";
-import {
+import { logLogin, listLoginEvents } from "./lib/login-events.js";
+import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as admin from "./lib/admin.js";
 import * as mfa from "./lib/mfa.js";
@@ -94,6 +95,36 @@ app.use((req, res, next) => {
   next();
 });
 
+// Eski uçların bir kısmı hata nesnesini `error`/`stack` alanına ekliyor.
+// Üretim yanıtında PostgreSQL/Coolify/Redis ayrıntısı istemciye çıkmasın;
+// ayrıntıyı yalnız sunucu günlüğünde tut ve 5xx metnini tek, zararsız
+// biçime indir.
+//
+// TEK sarmalayıcı: aynı işi yapan iki ayrı res.json sarmalayıcısı zincir-
+// lenirse SONRA kaydedilen dıştan çalışır ve `error`/`stack` alanını içteki
+// (burada, loglayan) sarmalayıcı hiç görmeden siler — loglama sessizce
+// devre dışı kalır. Bu yüzden bu davranış tek bir middleware'de toplanıyor.
+app.use((req, res, next) => {
+  const sendJson = res.json.bind(res);
+  res.json = (body) => {
+    const detail = body?.error ?? body?.stack;
+    if (res.statusCode >= 400 && body && typeof body === "object" && !Array.isArray(body) && detail) {
+      console.error(`[api] ${req.method} ${req.originalUrl} (${res.statusCode}):`, detail);
+      const { error: _privateError, stack: _stack, ...safe } = body;
+      if (res.statusCode >= 500) {
+        return sendJson({
+          ...safe,
+          status: "Internal server error",
+          code: safe.code || "INTERNAL_ERROR",
+        });
+      }
+      return sendJson(safe);
+    }
+    return sendJson(body);
+  };
+  next();
+});
+
 /**
  * CORS.
  *
@@ -155,6 +186,7 @@ app.use((req, res, next) => {
 
   return next();
 });
+app.use(express.json({ limit: "64kb" }));
 
 app.use("/api", router);
 const port = process.env.PORT || 3000;
@@ -277,16 +309,16 @@ router.get("/health", (req, res) => {
 
 
 
-  try {
+
 
     }
-
-
-
 
   } catch (error) {
   }
 });
+
+
+
 
 
 
@@ -521,6 +553,15 @@ router.get("/sessions", requireAuth, async (req, res) => {
   }
 });
 
+router.get("/login-events", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", events: await listLoginEvents(req.user.id, 25) });
+  } catch (error) {
+    console.error("[auth] giriş geçmişi okunamadı", error);
+    res.status(500).json({ status: "Error", code: "LOGIN_EVENTS_UNAVAILABLE" });
+  }
+});
+
 /** Bir cihazı uzaktan düşürür. */
 router.delete("/sessions/:id", requireAuth, async (req, res) => {
   try {
@@ -542,11 +583,26 @@ router.delete("/sessions/:id", requireAuth, async (req, res) => {
 async function completeLogin(req, res, account, remember) {
   // Tek giriş noktası: /login, /login/mfa ve /login/change-password
   // buraya düşüyor — üçü için de ayrı ayrı loglamaya gerek kalmıyor.
+  const device = deviceInfoFrom(req);
+  void logLogin(account.id, account.email, { success: true, ...device })
     .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
 
   const { token, expiresInSeconds } = issueToken(account);
   const remembered = Boolean(remember);
+  const session = await startSession(account.id, { remembered, ...device });
   setRefreshCookie(res, session.token, { remembered, ttlSeconds: session.ttlSeconds });
+
+  // Bildirim SMTP arızasında girişi bloke etmez. Yalnız gerçek başarılı
+  // girişte çalışır; refresh-token yenilemeleri yeni e-posta üretmez.
+  void sendLoginAlertMail({
+    to: account.email,
+    name: [account.name, account.surname].filter(Boolean).join(" ") || null,
+    signedInAt: new Date(),
+    ...device,
+    theme: req.body.theme,
+  }).catch((error) => {
+    console.warn(`[mail] giriş uyarısı gönderilemedi: ${error.message}`);
+  });
 
   const policy = await passwordPolicy(account.id);
 
@@ -719,11 +775,8 @@ router.post(
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
-  },
-);
+      }
 
-  try {
-    });
   } catch (error) {
   }
 
@@ -884,6 +937,31 @@ router.get("/services/:id", requireAuth, async (req, res) => {
  * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
  * gelir, tutar plandan okunur.
  */
+const serviceOrderLimiter = rateLimit({
+  name: "service-order", max: 6, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+
+/**
+ * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
+ * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
+ * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
+ */
+async function requirePrivilegedAccountUnlock(req, res, next) {
+  try {
+    if (role !== "admin") return next();
+    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
+    return res.status(403).json({
+      status: "Admin account must unlock the management area first",
+      code: "ADMIN_UNLOCK_REQUIRED",
+    });
+  } catch (error) {
+    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
+  }
+}
+
+router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
   const { planId, billingCycle, label } = req.body;
 
   try {
@@ -967,7 +1045,23 @@ router.get("/services/:id", requireAuth, async (req, res) => {
  * `paymentPageUrl` dönülür; fatura yalnızca sağlayıcının sonucu callback/
  * webhook'ta doğrulandıktan sonra PAID olur (bkz. lib/invoices.js).
  */
+const paymentStartLimiter = rateLimit({
+  name: "payment-start", max: 6, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
+});
+const paymentCallbackLimiter = rateLimit({
+  name: "payment-callback", max: 60, windowSeconds: 3600,
+  keyFrom: clientIp,
+});
+const paymentWebhookLimiter = rateLimit({
+  name: "payment-webhook", max: 120, windowSeconds: 60,
+  keyFrom: clientIp,
+});
+
   try {
+      ip: clientIp(req),
+      agreementsAccepted: req.body.agreementsAccepted === true,
+    });
 
     if (result.free) {
       void notifyInvoice(req.user.email, result.invoice, {
@@ -978,7 +1072,9 @@ router.get("/services/:id", requireAuth, async (req, res) => {
     }
 
   } catch (error) {
-    }
+    if (error instanceof InvoiceError) {
+        ? 503
+        : 400;
       console.error("[iyzico] ödeme başlatılamadı:", error.message);
     }
   }
@@ -986,33 +1082,6 @@ router.get("/services/:id", requireAuth, async (req, res) => {
 
 
 
-
-/**
- * Iyzico'nun SUNUCUDAN sunucuya gönderdiği kimlik doğrulamasız bildirim.
- *
- * Callback'le AYNI tamamlama fonksiyonunu çağırıyor — ikisi de aynı ödemeyi
- * bildirebilir, payment_attempt_complete idempotent olduğu için sorun
- * değil (bkz. db/021_payment_attempts.sql). Webhook gövdesi tutar
- * taşımıyor; tutar/para birimi doğrulaması completeIyzicoCheckout içinde
- * Iyzico'dan yeniden sorgulanarak yapılıyor.
- *
- * İmza geçersizse ya da bilmediğimiz bir olay tipiyse 200 dönüp yok
- * sayıyoruz — Iyzico 2xx alana kadar 15 dakikada bir 3 kez tekrar dener,
- * gerçek bir hata olmayan durumda o döngüye sokmanın anlamı yok.
- */
-  const body = req.body || {};
-  const signatureOk = verifyWebhookSignature({
-    iyziEventType: body.iyziEventType,
-    iyziPaymentId: body.iyziPaymentId,
-    token: body.token,
-    paymentConversationId: body.paymentConversationId,
-    status: body.status,
-    signature: req.headers["x-iyz-signature-v3"],
-  });
-
-  if (!signatureOk) {
-    console.warn("[iyzico] webhook imzası doğrulanamadı");
-    return res.sendStatus(200);
   }
 
   if (body.iyziEventType !== "CHECKOUT_FORM_AUTH" || !body.token) {
@@ -1023,6 +1092,9 @@ router.get("/services/:id", requireAuth, async (req, res) => {
     await completeIyzicoCheckout(body.token, {});
   } catch (error) {
     console.error("[iyzico] webhook işlenemedi:", error.message);
+    // Geçici sağlayıcı/veritabanı arızasında 5xx dönmeliyiz ki iyzico
+    // bildirimi tekrar denesin. İmzasız/bilinmeyen olaylar yukarıda 200'dür.
+    return res.status(503).json({ status: "Webhook processing deferred", code: "WEBHOOK_RETRY" });
   }
   return res.sendStatus(200);
 });
@@ -1070,24 +1142,39 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
-  } catch (error) {
-  }
+/** Dönem sonunda kapanmak üzere iptal. */
+const serviceMutationLimiter = rateLimit({
+  name: "service-mutation", max: 6, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
 });
-
-/**
- */
-  }
-
   try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
-    }
+    res.json({ status: "Service cancelled", service });
+  } catch (error) {
+    res.status(500).json({ status: "Error cancelling service", error: error.message });
+  }
+});
 
+/**
+ * İptal edilmiş hizmetin Coolify kaynaklarını kalıcı siler. Fatura ve
+ * hizmet satırı yasal/ticari kayıt için korunur; yalnız kaynaklar kaldırılır.
+ * Her kaynak silinmeden hizmet TERMINATED'a geçirilmez; kullanıcı işlemi
+ * tekrar deneyebilir ve kayıt yönetim panelinde saklanır.
+ */
+  if (req.body?.confirmation !== "DELETE") {
+    return res.status(400).json({ status: "Deletion confirmation required", code: "DELETE_CONFIRMATION_REQUIRED" });
+  }
+  try {
+    if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    if (service.status !== "CANCELLED") {
+      return res.status(409).json({ status: "Cancel service before deleting resources", code: "SERVICE_NOT_CANCELLED" });
     }
     if (!terminated) {
       throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
     }
+    res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1146,6 +1233,7 @@ router.get("/github/status", requireAuth, async (req, res) => {
   }
 });
 
+router.post("/github/connect", requireAuth, requirePrivilegedAccountUnlock, githubConnectLimiter, async (req, res) => {
   try {
     res.json({ status: "ok", url: await github.startOAuth(req.user.id) });
   } catch (error) {
@@ -1177,51 +1265,101 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   }
 });
 
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
+/** Dağıtım motoru bağlı mı — panel "yakında" yerine gerçek durumu göstersin. */
+router.get("/deployments/status", requireAuth, (req, res) => {
+  res.json({
+    status: "ok",
+    available: coolifyConfigured(),
+    githubAvailable: github.isConfigured() && coolifyGitHubConfigured(),
+  });
 });
 
 /**
+ * Yeni dağıtım: müşterinin git deposundan konteyner.
  *
+ * Kaynak limitleri hizmetin planından geliyor; istemci bunları belirleyemez.
+ */
+const deploymentCreateLimiter = rateLimit({
+  keyFrom: (req) => req.user.id,
+});
+const deploymentMutationLimiter = rateLimit({
+  keyFrom: (req) => req.user.id,
+});
+const environmentMutationLimiter = rateLimit({
+  keyFrom: (req) => req.user.id,
+});
+const deploymentProviderReadLimiter = rateLimit({
+  name: "deployment-provider-read", max: 120, windowSeconds: 60,
+  keyFrom: (req) => req.user.id,
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Tek derlemenin kaydı — asıl kayıt metni burada. */
+  try {
+    res.json({
+      status: "ok",
+    });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
+ * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
+ */
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
+ *
+ * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
+ * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
  */
   try {
   } catch (error) {
@@ -1257,6 +1395,8 @@ router.get("/tickets", requireAuth, async (req, res) => {
   try {
     res.json({ status: "ok", tickets: await listTickets(req.user.id) });
   } catch (error) {
+    console.error("[tickets] listeleme başarısız", error);
+    res.status(500).json({ status: "Error", code: "TICKETS_UNAVAILABLE" });
   }
 });
 
@@ -1272,6 +1412,8 @@ router.post(
       if (error instanceof TicketError) {
         return res.status(400).json({ status: error.message, code: error.code });
       }
+      console.error("[tickets] oluşturma başarısız", error);
+      res.status(500).json({ status: "Error", code: "TICKET_CREATE_FAILED" });
     }
   },
 );
@@ -1282,6 +1424,8 @@ router.get("/tickets/:id", requireAuth, async (req, res) => {
     if (!ticket) return res.status(404).json({ status: "Ticket not found", code: "TICKET_NOT_FOUND" });
     res.json({ status: "ok", ticket });
   } catch (error) {
+    console.error("[tickets] detay okunamadı", error);
+    res.status(500).json({ status: "Error", code: "TICKET_UNAVAILABLE" });
   }
 });
 

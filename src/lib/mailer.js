@@ -231,6 +231,60 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
   return { delivered: true };
 }
 
+/** Başarılı yeni oturum bildirimi: hesap ele geçirmeyi erken fark ettirir. */
+  const copy = lang === "zh"
+    ? {
+        title: "账户登录提醒",
+        time: "登录时间",
+        ip: "IP 地址",
+        device: "浏览器 / 设备",
+        button: "检查账户安全",
+      }
+      ? {
+          title: "New sign-in to your account",
+          hello: `Hello${name ? ` ${name}` : ""},`,
+          time: "Sign-in time",
+          ip: "IP address",
+          device: "Browser / device",
+          safe: "If this was you, no action is needed.",
+          warn: "If this wasn't you, change your password and end other sessions immediately.",
+          button: "Review account security",
+        }
+      : {
+          title: "Hesabınıza yeni giriş",
+          lead: "DeployVera hesabınıza az önce yeni bir giriş yapıldı.",
+          time: "Giriş zamanı",
+          ip: "IP adresi",
+          device: "Tarayıcı / cihaz",
+          button: "Hesap güvenliğini incele",
+  const parsedDate = new Date(signedInAt);
+  const time = Number.isNaN(parsedDate.getTime())
+    ? "—"
+    : parsedDate.toLocaleString(locale, { timeZone: "Europe/Istanbul", dateStyle: "medium", timeStyle: "medium" });
+  const resolvedIp = ip || "—";
+  const resolvedDevice = userAgent || "—";
+  const text = `${copy.title}\n\n${copy.hello}\n${copy.lead}\n\n${copy.time}: ${time}\n${copy.ip}: ${resolvedIp}\n${copy.device}: ${resolvedDevice}\n\n${copy.safe}\n${copy.warn}\n${securityUrl}\n`;
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+      <p class="nb-text" style="margin:0 0 8px;font-size:14px;color:${c.text};">${escapeHtml(copy.hello)}</p>
+      </table>
+      <p class="nb-muted" style="margin:0 0 8px;font-size:13px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.safe)}</p>
+      <p class="nb-text" style="margin:0 0 20px;font-size:13px;font-weight:600;line-height:1.6;color:${c.text};">${escapeHtml(copy.warn)}</p>
+  });
+  return { subject: copy.title, text, html };
+}
+
+  const securityUrl = `${PANEL}/clientarea/settings`;
+    name, signedInAt, ip, userAgent, lang, theme, securityUrl,
+  });
+    return { delivered: false };
+  }
+  });
+  return { delivered: true, messageId: info.messageId };
+}
+
 /**
  * Yönetici bildirimleri yalnız operasyon için gerekli en az bilgiyi taşır.
  * TC kimlik, telefon ve adres gibi hassas profil alanları bilerek e-postaya
@@ -318,15 +372,8 @@ export const sendAdminTrialStartedMail = (options) =>
 }
 
 
-${panelUrl}
-`;
-
   const html = layout({
-    theme,
-    lang,
     body: (c) => `
-  });
-
 }
 
 /** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
@@ -378,6 +425,23 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   const panelUrl = `${PANEL}/clientarea/support/${ticket.id}`;
     return { delivered: false };
   }
+  });
+  return { delivered: true };
+}
+
+/** Hesap gerektirmeyen iletişim formu. Yanıt düğmesi doğrudan ziyaretçiye gider. */
+  const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
+  const text = `Gönderen: ${name} <${email}>\nDil: ${lang}\n\n${message}`;
+  const html = layout({
+    theme: "auto",
+    lang: "tr",
+    body: (c) => `
+  });
+    from: { name: FROM_NAME, address: FROM },
+    replyTo: { name: String(name).slice(0, 100), address: email },
+    subject: `[İletişim] ${safeSubject}`,
+    text,
+    html,
   });
   return { delivered: true };
 }

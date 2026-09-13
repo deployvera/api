@@ -85,6 +85,18 @@ export function deleteProject(uuid) {
  */
 const memoryLimit = (megabytes) => (megabytes ? `${megabytes}M` : undefined);
 const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
+      : []),
+  ].join(" ");
+  return {
+    ...(cpuLimit(cpus) ? { limits_cpus: cpuLimit(cpus) } : {}),
+    ...(memory ? { limits_memory: memory, limits_memory_swap: memory } : {}),
+    // Müşteri uygulaması Coolify'ın ortak/predefined ağına bağlanmamalı.
+    connect_to_docker_network: false,
+    is_raw_compose_deployment_enabled: false,
+    inject_build_args_to_dockerfile: false,
+    use_build_secrets: true,
+  };
+}
 
 /**
  * Herkese açık bir git deposundan uygulama oluşturur.
@@ -101,6 +113,7 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
   domain,
   cpus,
   memoryMb,
+  diskGb,
 }) {
     method: "POST",
     body: {
@@ -125,6 +138,7 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
   domain,
   cpus,
   memoryMb,
+  diskGb,
 }) {
   const repository = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
     method: "POST",
@@ -154,7 +168,21 @@ export const deleteApplication = (uuid) =>
     },
   });
 
-export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });
+
+
+/**
+ * İçe aktarılan eski/müşteriye özel Coolify Compose servisleri ile normal
+ * DeployVera uygulamalarını aynı sahiplik katmanından güvenle yönetir.
+ */
+export const getResource = (kind, uuid) => request(resourcePath(kind, uuid));
+export const deleteResource = (kind, uuid) =>
+  request(resourcePath(kind, uuid), { method: "DELETE" });
+export const startResource = (kind, uuid) =>
+  request(`${resourcePath(kind, uuid)}/start`, { method: "POST" });
+export const stopResource = (kind, uuid) =>
+  request(`${resourcePath(kind, uuid)}/stop`, { method: "POST" });
+export const restartResource = (kind, uuid) =>
+  request(`${resourcePath(kind, uuid)}/restart`, { method: "POST" });
 
 /**
  * Konteyner günlükleri.
@@ -171,13 +199,67 @@ export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, {
  */
 const ANSI_ORPHAN = /\[?\d*(?:;\d+){2,}m/g;
 
+/**
+ * Nginx'in Coolify şablonu satırın başına proxy IP'sini, sonuna ise
+ * Traefik'in doğruladığı X-Forwarded-For değerini yazar. Tek bir IP olan
+ * satırlarda gerçek ziyaretçiyi görünür etiketle; virgüllü zincirlere
+ * dokunma (başlığı yorumlamak için ayrıca trusted-proxy politikası gerekir).
+ */
+export function annotateVisitorIp(raw) {
+  return String(raw).replace(
+    /^(10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2}) (.*) "([0-9a-fA-F:.]+)"$/gm,
+    (_line, proxyIp, body, visitorIp) =>
+      `[client_ip=${visitorIp}] ${proxyIp} ${body} "${visitorIp}"`,
+  );
+}
+
+function cleanContainerLog(raw) {
+    .replace(ANSI_ORPHAN, "")
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 export async function getApplicationLogs(uuid, lines = 200) {
   const result = await request(`/applications/${uuid}/logs`, { query: { lines } });
   const raw = typeof result === "string" ? result : result?.logs;
   if (typeof raw !== "string") return result;
 
+  const clean = cleanContainerLog(raw);
 
   return { ...(typeof result === "object" && result ? result : {}), logs: clean };
+}
+
+export async function getResourceLogs(kind, uuid, lines = 200) {
+  // `/services/:uuid/logs` ayrıca bir alt-servis adı bekliyor. Compose
+  // servisinin uygulamalarını önce sahiplikli Coolify kaydından bulup her
+  // konteynerin resmî alt-kaynak log uç noktasını çağırıyoruz.
+  const applications = await request(`/services/${uuid}/applications`);
+  const targets = Array.isArray(applications) ? applications : [];
+  // allSettled: bir alt-konteynerin log isteği başarısız olsa bile (silinmiş
+  // konteyner, geçici 404) diğerlerinin günlüğünü kaybetmeyelim — Promise.all
+  // tek reddedilende bütün çağrıyı düşürüp müşteriye "günlük yok" gösterirdi.
+  const results = await Promise.allSettled(
+    targets.map(async (application) => {
+      const result = await request(`/services/${uuid}/applications/${application.uuid}/logs`, {
+        query: { lines },
+      });
+      const raw = typeof result === "string" ? result : result?.logs;
+      if (typeof raw !== "string") return "";
+      const name = application.human_name || application.name || "application";
+      return targets.length > 1 ? `--- ${name} ---\n${raw}` : raw;
+    }),
+  );
+  const chunks = results.map((outcome, index) => {
+    if (outcome.status === "fulfilled") return outcome.value;
+    const application = targets[index];
+    const name = application?.human_name || application?.name || "application";
+    console.warn(`[coolify] ${name} günlüğü okunamadı: ${outcome.reason?.message ?? outcome.reason}`);
+    return targets.length > 1 ? `--- ${name} ---\n(günlük okunamadı)` : "";
+  });
+  const raw = chunks.filter(Boolean).join("\n\n");
+  return {
+    logs: cleanContainerLog(raw),
+  };
 }
 
 /**
@@ -195,3 +277,5 @@ export const getDeployment = (uuid) => request(`/deployments/${uuid}`);
 export const listEnvs = (uuid) => request(`/applications/${uuid}/envs`);
 
 export const deleteEnv = (uuid, envUuid) =>
+
+export const listResourceEnvs = (kind, uuid) => request(`${resourcePath(kind, uuid)}/envs`);

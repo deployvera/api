@@ -12,6 +12,7 @@ const {
   verifyWebhookSignature,
   isConfigured,
   isSuccessfulPaymentResult,
+  paymentResultStatus,
 } = await import("./iyzico.js");
 
 assert.equal(isConfigured(), true);
@@ -49,14 +50,21 @@ console.log("✓ webhook imzası doğru üretilince geçiyor, herhangi bir alan 
 // API sorgusunun başarıyla tamamlanması, kartın başarılı tahsil edildiği
 // anlamına gelmez. İki alan birlikte doğrulanmalı.
 assert.equal(
+  isSuccessfulPaymentResult({ status: "success", paymentStatus: "SUCCESS", fraudStatus: 1 }),
   true,
 );
 assert.equal(
+  isSuccessfulPaymentResult({ status: "success", paymentStatus: "FAILURE", fraudStatus: 1 }),
   false,
 );
 assert.equal(
+  isSuccessfulPaymentResult({ status: "failure", paymentStatus: "SUCCESS", fraudStatus: 1 }),
   false,
 );
 assert.equal(isSuccessfulPaymentResult({ status: "success" }), false);
+assert.equal(paymentResultStatus({ status: "success", paymentStatus: "SUCCESS", fraudStatus: 0 }), "REVIEW");
+assert.equal(paymentResultStatus({ status: "success", paymentStatus: "SUCCESS", fraudStatus: -1 }), "FAILED");
+assert.equal(paymentResultStatus({ status: "success", paymentStatus: "SUCCESS" }), "REVIEW");
+console.log("✓ yalnız SUCCESS + fraudStatus=1 tahsilat; fraudStatus=0 inceleme kabul ediliyor");
 
 console.log("✓ iyzico.js birim testleri tamam");

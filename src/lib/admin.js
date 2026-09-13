@@ -144,6 +144,21 @@ export async function cancelInvoice(invoiceId) {
   return invoice;
 }
 
+export async function markInvoicePaid(adminId, invoiceId, reference) {
+  const [invoice] = await sql`
+    SELECT * FROM admin_mark_invoice_paid(${adminId}, ${invoiceId}, ${reference})
+  `;
+  return invoice;
+}
+
+export async function grantComplimentaryService(adminId, userId, input) {
+  const [service] = await sql`
+    SELECT * FROM admin_grant_complimentary_service(
+    )
+  `;
+  return service;
+}
+
 /**
  * Ödenmiş bir faturayı iade eder.
  *

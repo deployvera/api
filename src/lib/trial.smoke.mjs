@@ -22,6 +22,7 @@ const owner = postgres({
 
 const marker = `trial-smoke-${Date.now()}`;
 const TRIAL_PLAN = "container-basic";
+const INELIGIBLE_TRIAL_PLAN = "container-standard";
 
 const makeUser = async (emailLocal) => {
   const email = `${marker}-${emailLocal}@example.invalid`;
@@ -58,6 +59,12 @@ try {
     (error) => error instanceof TrialError && error.code === "TRIAL_ALREADY_USED",
   );
   console.log("✓ aynı hesap ikinci kez deneme alamıyor");
+
+  const ineligible = await makeUser("ineligible");
+  await assert.rejects(
+    (error) => error instanceof TrialError && error.code === "PLAN_NOT_TRIAL_ELIGIBLE",
+  );
+  console.log("✓ deneme yalnızca Konteyner Başlangıç paketinde açılıyor");
 
   // Farklı hesap ama Gmail nokta/+etiket varyasyonuyla AYNI kanonik e-posta.
   const localPart = first.email.split("@")[0];

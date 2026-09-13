@@ -1,6 +1,10 @@
 import { withUser } from "./db-context.js";
 import { findPlan } from "./services.js";
 
+// DB'deki trial_days katalog sunumu için kullanılır; bu sabit, bir yönetici
+// yanlışlıkla başka plana süre yazsa bile API'nin deneme açmamasını sağlar.
+export const TRIAL_PLAN_ID = "container-basic";
+
 /**
  * 14 günlük ücretsiz deneme.
  *
@@ -65,6 +69,10 @@ export function isDisposableEmail(rawEmail) {
  */
   const plan = await findPlan(planId);
   if (!plan) throw new TrialError("PLAN_NOT_FOUND", "Plan bulunamadı");
+  if (plan.id !== TRIAL_PLAN_ID || Number(plan.trial_days) !== 14) {
+    throw new TrialError(
+      "PLAN_NOT_TRIAL_ELIGIBLE",
+    );
   }
   if (isDisposableEmail(userEmail)) {
     throw new TrialError(

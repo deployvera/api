@@ -39,6 +39,9 @@ export function listServices(userId) {
   return withUser(userId, (tx) => tx`
     FROM services s
     JOIN plans p ON p.id = s.plan_id
+    -- Kaynakları silinmiş/kalıcı kapatılmış abonelikler ticari ve denetim
+    -- kayıtlarında kalır; müşteri panelindeki aktif hizmet listesine dönmez.
+    WHERE s.status <> 'TERMINATED'
     ORDER BY s.created_at DESC
   `);
 }
@@ -47,6 +50,7 @@ export async function findService(userId, serviceId) {
   const rows = await withUser(userId, (tx) => tx`
     FROM services s
     JOIN plans p ON p.id = s.plan_id
+    WHERE s.id = ${serviceId} AND s.status <> 'TERMINATED'
   `);
   return rows[0];
 }
@@ -81,13 +85,30 @@ export async function createService(
   const plan = await findPlan(planId);
   if (!plan) throw new OrderError("PLAN_NOT_FOUND", "Plan bulunamadı");
 
+  // `complimentary` bir HTTP alanı değil fakat bu fonksiyon ileride başka bir
+  // route/job tarafından çağrılırsa boolean'a güvenmek bedava hizmet açabilir.
+  // Ücretsizliği tam kullanım noktasında veritabanındaki güncel rol belirler.
+  if (complimentary) {
+    const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${userId})`;
+    if (role !== "admin") {
+      throw new OrderError("COMPLIMENTARY_FORBIDDEN", "Ücretsiz hizmet yalnızca yönetici hesabına açıktır");
+    }
+  }
+
   // `yearly_price` katalogda yıllık taahhüdün AYLIK eşdeğeridir. Hizmet ve
   // fatura satırında ise dönemin tamamı tutulur; aksi hâlde yıllık sipariş
   // yanlışlıkla yalnızca tek aylık tutarla açılır.
   const now = new Date();
 
   /*
+   * Ücretsiz yönetici hizmeti de seçilen paketin CPU/RAM/disk tavanını
+   * taşır. NULL bırakmak arayüzde kaynakları gizlediği gibi Docker'da
+   * limitsiz tüketim anlamına geliyordu. Yöneticiye özel yüksek dağıtım
+   * adedi korunur; tek bir dağıtımın makineyi tüketmesine izin verilmez.
    */
+  const cpuLimit = plan.cpu_limit;
+  const memoryMb = plan.memory_mb;
+  const diskGb = plan.disk_gb;
   const appQuota = complimentary ? 999999 : plan.app_quota;
 
   /*
@@ -133,14 +154,19 @@ export async function createService(
   return rows[0];
 }
 
+/** Kaynaklar silindikten sonra ticari kaydı koruyarak hizmeti kapatır. */
 export async function terminateService(userId, serviceId) {
   const rows = await withUser(userId, (tx) => tx`
     UPDATE services
+    SET status = 'TERMINATED', cancelled_at = COALESCE(cancelled_at, NOW()),
+        period_ends_at = NULL, updated_at = NOW()
+    WHERE id = ${serviceId} AND status = 'CANCELLED'
     RETURNING *
   `);
   return rows[0];
 }
 
+/** Bir hizmete bağlı dağıtımlar; hizmet durumu panelin eylem kilidi için eklenir. */
     serviceId
       ? tx`
         FROM deployments d JOIN services s ON s.id = d.service_id

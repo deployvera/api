@@ -1,119 +1,35 @@
-import crypto from "crypto";
-import { withUser } from "./db-context.js";
-import { findService, listDeployments } from "./services.js";
-import * as coolify from "./coolify.js";
-import * as github from "./github.js";
-
-/**
- * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
- *
- * Akış bilinçli olarak "önce bizde kayıt, sonra Coolify" değil, tersi:
- * Coolify'da uygulama oluşturulur, dönen kimlikle bizim satır yazılır.
- * Tersini yapsaydık Coolify çağrısı patladığında bizde karşılığı olmayan
- * bir dağıtım satırı kalırdı; bu sırada ise en kötü ihtimalle Coolify'da
- * sahipsiz bir uygulama kalır ve onu temizlemek mümkün (aşağıda yapılıyor).
- */
-
-
-export class DeployError extends Error {
-    super(message);
-    this.code = code;
-  }
-}
-
-/**
- */
-export function normalizeRepoUrl(input) {
-
-  }
-
-  }
-}
-
-/** DNS etiketi olarak güvenli, çakışmayan bir ad üretir. */
-export function buildSlug(name) {
-  const base =
-    String(name || "app")
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[̀-ͯ]/g, "")
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 24) || "app";
-
-  // Rastgele son ek: aynı adı iki müşteri de kullanabilsin ve adres
-  // tahmin edilemesin.
-  return `${base}-${crypto.randomBytes(3).toString("hex")}`;
-}
-
-    throw new DeployError(
-    );
-  }
-}
-
-
-  const project = await coolify.createProject(
-    `deployvera-${service.id.slice(0, 8)}`,
-    `DeployVera hizmeti ${service.id}`,
-  );
-  const uuid = project?.uuid;
-
-  await withUser(userId, (tx) => tx`
-    WHERE id = ${service.id}
-  `);
-
-}
-
-  const service = await findService(userId, serviceId);
-  if (!service) throw new DeployError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
-  if (service.plan_kind !== "CONTAINER") {
-    throw new DeployError("PLAN_NOT_DEPLOYABLE", "Bu paket konteyner dağıtımını desteklemiyor");
-  }
-    throw new DeployError("SERVICE_INACTIVE", "Hizmet etkin değil");
-  }
-
-  if (githubSource) {
-    if (!coolify.isGitHubConfigured()) {
-      throw new DeployError("GITHUB_NOT_CONFIGURED", "Coolify GitHub App kaynağı yapılandırılmamış");
-    }
-    try {
-      const repository = await github.assertRepositoryAccess(userId, repoUrl);
-    } catch (error) {
-      if (error instanceof DeployError) throw error;
-      throw error;
-    }
-  }
-
-
-
-
-
-
-  }
-}
-
-
-  }
-}
-
-/**
- */
-    }
-  });
-}
-
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  }
-
     });
+  }
 
+  // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
+    await releaseBuildSlot(userId, deploymentId);
+      UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
+      WHERE id = (
+        SELECT id FROM deployment_events
+        WHERE deployment_id = ${deploymentId} AND status = 'QUEUED'
+        ORDER BY created_at DESC LIMIT 1
+      )
+    `);
+  }
+}
 
+const MAX_PARALLEL_SYNC = 5;
 
+      syncStatus(userId, row.id).catch((error) => {
+        console.warn(`[deploy] ${row.id} senkronize edilemedi: ${error.message}`);
+      }),
+  return listDeployments(userId);
 }
 
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+      throw new DeployError(
+        "RESOURCE_DELETE_FAILED",
+        "Kaynaklar kaldırılamadı. Dağıtımları kontrol edip tekrar deneyin.",
+      );
+    }
+
 }
 
 export async function logs(userId, deploymentId, lines = 200) {
@@ -170,6 +86,25 @@ function cleanBuildLog(raw) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+  if (deployment.coolify_resource_kind === "SERVICE") {
+    const events = await withUser(userId, (tx) => tx`
+      SELECT * FROM deployment_events
+      WHERE deployment_id = ${deploymentId}
+    `);
+    return events.map((event) => ({
+      id: `event:${event.id}`,
+      status: event.status === "FAILED" ? "failed" : event.status === "QUEUED" ? "queued" : "finished",
+      commit: null,
+      commitMessage: event.action,
+      startedAt: event.created_at?.toISOString?.() ?? event.created_at,
+      finishedAt: event.finished_at?.toISOString?.() ?? event.finished_at,
+      durationSeconds: event.finished_at
+        ? Math.max(0, Math.round((new Date(event.finished_at) - new Date(event.created_at)) / 1000))
+        : null,
+      trigger: "MANUAL",
+      forceRebuild: false,
+    }));
+  }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
 }
 
@@ -177,6 +112,21 @@ function cleanBuildLog(raw) {
 export async function getBuild(userId, deploymentId, buildId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+  if (deployment.coolify_resource_kind === "SERVICE") {
+    const eventId = String(buildId).startsWith("event:") ? String(buildId).slice(6) : "";
+    // Biçimi bozuk bir kimlik veritabanına gitmeden reddedilir; aksi hâlde
+    // `uuid` sütununa geçersiz bir metin geçince Postgres tip hatası fırlatır
+    // ve bu, 404 yerine 500 olarak dışarı sızar.
+    if (!UUID.test(eventId)) {
+      throw new DeployError("BUILD_NOT_FOUND", "İşlem kaydı bulunamadı");
+    }
+    const [event] = await withUser(userId, (tx) => tx`
+      SELECT * FROM deployment_events
+      WHERE id = ${eventId} AND deployment_id = ${deploymentId}
+    `);
+    if (!event) throw new DeployError("BUILD_NOT_FOUND", "İşlem kaydı bulunamadı");
+  }
 
 
     throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
@@ -202,6 +152,10 @@ export async function listEnv(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+  const all = await coolify.listResourceEnvs(
+    deployment.coolify_resource_kind,
+    deployment.coolify_app_uuid,
+  );
   if (!Array.isArray(all)) return [];
 
   // Coolify her değişkeni iki kez döndürüyor: biri normal, biri önizleme
@@ -233,6 +187,11 @@ export async function removeEnvVar(userId, deploymentId, envUuid) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
   try {
+    return await coolify.deleteResourceEnv(
+      deployment.coolify_resource_kind,
+      deployment.coolify_app_uuid,
+      envUuid,
+    );
   } catch (error) {
     // Olmayan değişkeni silmek altyapı arızası değil. Ham CoolifyError
     // bırakılırsa panel "altyapıya ulaşılamıyor" diye korkutucu bir mesaj
@@ -274,6 +233,12 @@ export async function setEnvBulk(userId, deploymentId, vars) {
 
     try {
       // Değer sır olabilir; hata mesajına bile konmuyor.
+      await coolify.setResourceEnv(
+        deployment.coolify_resource_kind,
+        deployment.coolify_app_uuid,
+        key,
+        String(entry.value ?? ""),
+      );
       saved.push(key);
     } catch (error) {
       console.warn(`[deploy] ${key} yazılamadı: ${error.message}`);
