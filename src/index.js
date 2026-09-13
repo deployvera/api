@@ -777,6 +777,7 @@ router.post(
 
       }
 
+    });
   } catch (error) {
   }
 
@@ -1082,6 +1083,17 @@ const paymentWebhookLimiter = rateLimit({
 
 
 
+
+    iyziPaymentId: body.iyziPaymentId,
+    token: body.token,
+    paymentConversationId: body.paymentConversationId,
+    status: body.status,
+    signature: req.headers["x-iyz-signature-v3"],
+  });
+
+  if (!signatureOk) {
+    console.warn("[iyzico] webhook imzası doğrulanamadı");
+    return res.sendStatus(200);
   }
 
   if (body.iyziEventType !== "CHECKOUT_FORM_AUTH" || !body.token) {
@@ -1265,91 +1277,47 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   }
 });
 
-/** Dağıtım motoru bağlı mı — panel "yakında" yerine gerçek durumu göstersin. */
-router.get("/deployments/status", requireAuth, (req, res) => {
-  res.json({
-    status: "ok",
-    available: coolifyConfigured(),
-    githubAvailable: github.isConfigured() && coolifyGitHubConfigured(),
-  });
-});
-
-/**
- * Yeni dağıtım: müşterinin git deposundan konteyner.
- *
- * Kaynak limitleri hizmetin planından geliyor; istemci bunları belirleyemez.
- */
-const deploymentCreateLimiter = rateLimit({
-  keyFrom: (req) => req.user.id,
-});
-const deploymentMutationLimiter = rateLimit({
-  keyFrom: (req) => req.user.id,
-});
-const environmentMutationLimiter = rateLimit({
-  keyFrom: (req) => req.user.id,
-});
-const deploymentProviderReadLimiter = rateLimit({
-  name: "deployment-provider-read", max: 120, windowSeconds: 60,
-  keyFrom: (req) => req.user.id,
-});
-
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
+  }
+});
+
+  try {
   }
 });
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
+
 });
 
-/** Tek derlemenin kaydı — asıl kayıt metni burada. */
-  try {
-    res.json({
-      status: "ok",
-    });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
- * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
- */
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
-    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
+  try {
   } catch (error) {
     deployErrorResponse(res, error);
   }

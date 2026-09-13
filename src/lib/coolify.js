@@ -155,6 +155,10 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 }
 
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
+/** Git push tetikleyicisini Coolify'da açar/kapatır. */
+  request(`/applications/${uuid}`, {
+    method: "PATCH",
+  });
 export const deleteApplication = (uuid) =>
   // Coolify varsayılanında bağlı volume/ağ/yapılandırmalar kalabilir. Bir
   // müşterinin "kalıcı sil" isteği bu kaynakları da kapsamalı; aksi halde
