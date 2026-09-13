@@ -53,6 +53,7 @@ async function renewDueServices() {
     try {
       const name = await planName(service.plan_id);
       const invoice = await invoiceForService(service, {
+        planName: service.is_trial ? `${name} — deneme süresi sona eriyor` : name,
         periodStart: service.period_ends_at,
         renewal: true,
       });
@@ -108,12 +109,38 @@ async function suspendOverdueServices() {
   return suspended;
 }
 
+async function suspendExpiredTrials() {
+  let suspended = 0;
+
+  for (const row of targets) {
+    try {
+
+      const [invoice] = await withUser(
+        row.user_id,
+        (tx) => tx`SELECT * FROM invoices WHERE id = ${row.invoice_id}`,
+      );
+
+      suspended += 1;
+    } catch (error) {
+      console.error(`[billing] deneme askıya alınamadı (hizmet ${row.id}): ${error.message}`);
+    }
+  }
+  return suspended;
+}
+
+/** Tek bir döngü: yenile → hatırlat → askıya al (normal + deneme). Sıra
+ * bilinçli: önce bugünün faturası kesilir, sonra dünden kalan hatırlatılır,
+ * en son ödenmeyenler askıya alınır. */
   const startedAt = Date.now();
   const locked = await withBillingCycleLock(async () => {
     const renewed = await renewDueServices();
     const suspended = await suspendOverdueServices();
+    const trialsSuspended = await suspendExpiredTrials();
   });
   if (!locked.acquired) {
+    const summary = {
+      skipped: true, ms: Date.now() - startedAt,
+    };
     console.log(`[billing] başka bir döngü çalışıyor, bu tetikleme atlandı`);
     return summary;
   }

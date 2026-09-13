@@ -278,13 +278,31 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
   return { delivered: true, messageId: info.messageId };
 }
 
+
+export const sendAdminServiceOrderMail = (options) =>
+
+/** Deneme başlangıcı — faturasız olduğu için ayrı, daha sade bir şablon. */
+export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt }) {
+  const title = "Yeni deneme üyeliği";
+  const resolvedPlan = planName || service.plan_id;
+  const parsedEnd = trialEndsAt ? new Date(trialEndsAt) : null;
+  const endsLabel = parsedEnd && !Number.isNaN(parsedEnd.getTime())
+    ? parsedEnd.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })
+    : "Bilinmiyor";
+  const text = `${title}\n\nMüşteri: ${user.email}\nPaket: ${resolvedPlan}\nDeneme bitiş: ${endsLabel}\n`;
+  const html = layout({
+    lang: "tr",
+    body: (c) => `
+      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+      </table>`,
+  });
+}
+
+export const sendAdminTrialStartedMail = (options) =>
+
 };
 
 
-  const html = layout({
-    body: (c) => `
-  });
-}
 
 
   const html = layout({
@@ -294,13 +312,44 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
 
 
 
-
-
-}
-
   const html = layout({
     body: (c) => `
   });
+}
+
+
+${panelUrl}
+`;
+
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+  });
+
+}
+
+/** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
+  const tr = lang !== "en";
+    ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
+
+  const text = `${title}
+
+${lead}
+
+${panelUrl}
+`;
+
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+  });
+
+  return {
+    text,
+    html,
+  };
 }
 
 const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://localhost:5173").replace(/\/+$/, "");
@@ -320,6 +369,8 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 
 
   const html = layout({
+    theme,
+    lang,
     body: (c) => `
   });
 }
