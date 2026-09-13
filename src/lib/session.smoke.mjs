@@ -4,6 +4,12 @@ process.env.SESSION_SECRET = "session-smoke-secret-that-is-long-enough";
 process.env.NODE_ENV = "production";
 process.env.COOKIE_PATH = "/backend/api";
 
+const {
+  issueToken,
+  requireAuth,
+  setAccessTokenRevocationLookup,
+  verifyToken,
+} = await import("./session.js");
 const { setRefreshCookie, clearRefreshCookie } = await import("./cookies.js");
 
 // Express, length === 4 olan middleware'i error handler sayıp normal isteklerde
@@ -19,11 +25,29 @@ const { token } = issueToken(account);
 
 let nextCalled = false;
 const request = { headers: { authorization: `Bearer ${token}` } };
+await requireAuth(request, {}, () => {
   nextCalled = true;
 });
 
 assert.equal(nextCalled, true);
 assert.deepEqual(request.user, account);
+
+// Çıkışta Redis kara listesine alınan erişim jetonu, imzası ve süresi
+// geçerli olsa bile middleware tarafından anında reddedilmeli.
+const issuedPayload = verifyToken(token);
+let revokedStatus;
+let revokedBody;
+await requireAuth(
+  { headers: { authorization: `Bearer ${token}` } },
+  {
+    status(value) { revokedStatus = value; return this; },
+    json(value) { revokedBody = value; return this; },
+  },
+  () => { throw new Error("İptal edilmiş jeton next çağırmamalı"); },
+);
+assert.equal(revokedStatus, 401);
+assert.equal(revokedBody.code, "SESSION_REVOKED");
+setAccessTokenRevocationLookup(null);
 
 let responseStatus;
 let responseBody;
@@ -38,6 +62,7 @@ const response = {
   },
 };
 
+await requireAuth({ headers: {} }, response, () => {
   throw new Error("Kimliksiz istekte next çağrılmamalı");
 });
 

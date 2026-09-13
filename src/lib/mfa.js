@@ -205,3 +205,4 @@ export async function checkReauth(userId, token) {
   const b = Buffer.from(String(token));
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
+

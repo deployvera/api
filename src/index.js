@@ -14,6 +14,15 @@ import {
   normalizePhone,
 } from "./config/crypto.js";
 import {
+  issueToken,
+  requireAuth,
+  setAccessTokenRevocationLookup,
+} from "./lib/session.js";
+import {
+  isAccessTokenRevoked,
+  revokeAccessToken,
+} from "./lib/access-token-revocation.js";
+import {
   startSession,
   rotateSession,
   endSession,
@@ -26,6 +35,7 @@ import {
   setRefreshCookie,
   clearRefreshCookie,
 } from "./lib/cookies.js";
+
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
@@ -62,9 +72,11 @@ import {
   ProfileError,
 } from "./lib/profile.js";
 import {
-import {
 
 dotenv.config();
+
+// Çıkışta erişim tokenını da anında kapatan Redis denetimi. Bağımlılık
+// burada bağlanır ki `session.js` tek başına kripto testlerinde kullanılabilsin.
 
 const app = express();
 
@@ -310,7 +322,6 @@ router.get("/health", (req, res) => {
 
 
 
-
     }
 
   } catch (error) {
@@ -325,6 +336,7 @@ router.get("/health", (req, res) => {
   }
 
   try {
+
 
 
 
@@ -531,12 +543,26 @@ router.get("/health", (req, res) => {
  * Çıkış. Yalnızca bu cihazın refresh token'ı düşer; kullanıcının diğer
  * cihazlardaki oturumları etkilenmez.
  *
+ * Refresh token ile beraber erişim tokenı da Redis'te kalan ömrü kadar
+ * kara listeye alınır. Böylece çalınmış erişim jetonu çıkıştan sonra
+ * beklemeden kullanılamaz.
  */
 router.post("/logout", async (req, res) => {
   try {
   } catch (error) {
     // Çıkış hiçbir koşulda hata dönmemeli: istemci zaten oturumu atıyor.
     console.warn(`[auth] çıkışta hata: ${error.message}`);
+  }
+
+  try {
+    const header = req.headers.authorization || "";
+    const accessToken = header.startsWith("Bearer ") ? header.slice(7) : null;
+    const payload = await revokeAccessToken(accessToken);
+    }
+  } catch (error) {
+    // Çıkış yine de tamamlanır: refresh token ve çerez yukarıda zaten
+    // temizlenmiştir. Operasyon ekibi için hata görünür kalır.
+    console.warn(`[auth] erişim tokenı çıkışta iptal edilemedi: ${error.message}`);
   }
 
   clearRefreshCookie(res);
@@ -767,7 +793,7 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
 });
 
-  }
+
 
 router.post(
   async (req, res) => {
@@ -775,10 +801,15 @@ router.post(
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
+    } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
       }
+      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
+    }
+  },
+);
 
-    });
-  } catch (error) {
+  try {
   }
 
 
@@ -1081,9 +1112,60 @@ const paymentWebhookLimiter = rateLimit({
   }
 });
 
+/**
+ * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
+ *
+ * Form-urlencoded `token` gönderiyor — bu tek route için dar limitli ayrı
+ * bir gövde ayrıştırıcı ekliyoruz, genel `express.json()` diğer uçları
+ * etkilemez (Content-Type application/json olmayan isteklerde zaten
+ * devreye girmiyor). Sonuç ne olursa olsun tarayıcı panele geri
+ * yönlendiriliyor; asıl doğrulama/tamamlama sunucu tarafında (aşağıda).
+ */
+router.post(
+  "/payments/iyzico/callback",
+  paymentCallbackLimiter,
+  express.urlencoded({ extended: false, limit: "4kb" }),
+  async (req, res) => {
+    const panelUrl = (process.env.PANEL_URL || CORS_ORIGINS[0] || "").replace(/\/+$/, "");
+    const token = req.body?.token;
 
+    if (!token) {
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
+    }
 
+    try {
+      const { succeeded, review, invoice } = await completeIyzicoCheckout(token, { ip: clientIp(req) });
+      const outcome = succeeded ? "success" : review ? "review" : "failed";
+      // /pay sayfasına dönüyoruz (fatura detayına değil): sonuç ekranı —
+      // başarı ya da "tekrar dene" formu — orada (bkz. invoice-pay.tsx).
+      const target = invoice
+        ? `${panelUrl}/clientarea/invoices/${invoice.id}/pay?payment=${outcome}`
+        : `${panelUrl}/clientarea/invoices?payment=${outcome}`;
+      return res.redirect(302, target);
+    } catch (error) {
+      console.error("[iyzico] callback işlenemedi:", error.message);
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
+    }
+  },
+);
 
+/**
+ * Iyzico'nun SUNUCUDAN sunucuya gönderdiği kimlik doğrulamasız bildirim.
+ *
+ * Callback'le AYNI tamamlama fonksiyonunu çağırıyor — ikisi de aynı ödemeyi
+ * bildirebilir, payment_attempt_complete idempotent olduğu için sorun
+ * değil (bkz. db/021_payment_attempts.sql). Webhook gövdesi tutar
+ * taşımıyor; tutar/para birimi doğrulaması completeIyzicoCheckout içinde
+ * Iyzico'dan yeniden sorgulanarak yapılıyor.
+ *
+ * İmza geçersizse ya da bilmediğimiz bir olay tipiyse 200 dönüp yok
+ * sayıyoruz — Iyzico 2xx alana kadar 15 dakikada bir 3 kez tekrar dener,
+ * gerçek bir hata olmayan durumda o döngüye sokmanın anlamı yok.
+ */
+router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) => {
+  const body = req.body || {};
+  const signatureOk = verifyWebhookSignature({
+    iyziEventType: body.iyziEventType,
     iyziPaymentId: body.iyziPaymentId,
     token: body.token,
     paymentConversationId: body.paymentConversationId,
@@ -1111,10 +1193,7 @@ const paymentWebhookLimiter = rateLimit({
   return res.sendStatus(200);
 });
 
-/** Kullanıcının bir hizmete bağlı "veritabanlarım" listesi. */
-router.get("/services/:id/database-connections", requireAuth, async (req, res) => {
   try {
-    res.json({
       status: "ok",
       connections: await listConnectionsForUser(req.user.id, req.params.id),
     });
@@ -1277,7 +1356,44 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   }
 });
 
+/** Dağıtım motoru bağlı mı — panel "yakında" yerine gerçek durumu göstersin. */
+router.get("/deployments/status", requireAuth, (req, res) => {
+  res.json({
+    status: "ok",
+    available: coolifyConfigured(),
+    githubAvailable: github.isConfigured() && coolifyGitHubConfigured(),
+  });
+});
+
+/**
+ * Yeni dağıtım: müşterinin git deposundan konteyner.
+ *
+ * Kaynak limitleri hizmetin planından geliyor; istemci bunları belirleyemez.
+ */
+const deploymentCreateLimiter = rateLimit({
+  keyFrom: (req) => req.user.id,
+});
+const deploymentMutationLimiter = rateLimit({
+  keyFrom: (req) => req.user.id,
+});
+const environmentMutationLimiter = rateLimit({
+  keyFrom: (req) => req.user.id,
+});
+const deploymentProviderReadLimiter = rateLimit({
+  name: "deployment-provider-read", max: 120, windowSeconds: 60,
+  keyFrom: (req) => req.user.id,
+});
+
   try {
+  } catch (error) {
+  }
+});
+
+  try {
+});
+
+  try {
+    });
   } catch (error) {
   }
 });
@@ -1287,37 +1403,41 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   }
 });
 
-  try {
-  } catch (error) {
-  }
-});
 
   try {
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
-  }
-});
-
-  try {
+    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
+    deployErrorResponse(res, error);
   }
-
 });
 
+  try {
+    });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+ */
   try {
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
   try {
+    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
   } catch (error) {
     deployErrorResponse(res, error);
   }

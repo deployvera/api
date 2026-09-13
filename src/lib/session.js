@@ -12,6 +12,8 @@ dotenv.config();
  * sırasında sunucu imzalı bir jeton üretiyor; panel bunu `Authorization:
  * Bearer ...` başlığında geri gönderiyor.
  *
+ * Jeton normalde durum tutmaz; ancak çıkışta tekil kimliği (`jti`) kalan
+ * ömrü kadar Redis kara listesine alınır ve bir sonraki istekte reddedilir.
  */
 
 const ACCESS_TOKEN_TTL_SECONDS = Number(process.env.ACCESS_TOKEN_TTL_SECONDS || 60 * 15); // 15 minutes by default
@@ -30,6 +32,15 @@ function loadSecret() {
 
 const SECRET = loadSecret();
 
+// Redis bağımlılığını bu temel modüle doğrudan bağlamıyoruz: imza/çerez
+// testleri ağ bağlantısı açmadan da çalışabilsin. Üretimde uygulama bu
+// denetleyiciyi Redis tabanlı uygulamayla en başta kaydeder.
+let accessTokenRevocationLookup = async () => false;
+
+export function setAccessTokenRevocationLookup(lookup) {
+  accessTokenRevocationLookup = typeof lookup === "function" ? lookup : async () => false;
+}
+
 const b64url = (buffer) => Buffer.from(buffer).toString("base64url");
 
 function sign(payloadB64) {
@@ -40,6 +51,7 @@ function sign(payloadB64) {
     sub: user.id,
     email: user.email,
     role: user.role,
+    jti: crypto.randomUUID(),
     exp: Math.floor(Date.now() / 1000) + ACCESS_TOKEN_TTL_SECONDS,
   };
   const payloadB64 = b64url(JSON.stringify(payload));
@@ -82,6 +94,18 @@ export function verifyToken(token) {
   const payload = token ? verifyToken(token) : null;
 
   if (!payload) {
+  }
+
+  try {
+    // Eski sürümden kalmış jti'siz jetonlar yalnız kendi kısa ömürleri
+    // boyunca kabul edilir; yeni jetonların tümü anında iptal edilebilir.
+      return res.status(401).json({ status: "Session has ended", code: "SESSION_REVOKED" });
+    }
+  } catch (error) {
+    // Kara liste kontrol edilemiyorsa hassas oturumları "açık" varsaymak
+    // yerine kapalı tutarız. Redis zaten oturum/MFA altyapısının parçası.
+    console.error("[auth] erişim jetonu iptal denetimi başarısız:", error.message);
+    return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
   }
 
   req.user = { id: payload.sub, email: payload.email, role: payload.role };
