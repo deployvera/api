@@ -60,6 +60,7 @@ import {
   ProfileError,
 } from "./lib/profile.js";
 import {
+import {
 
 dotenv.config();
 
@@ -717,6 +718,10 @@ router.post(
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
+    }
+  },
+);
+
   try {
     });
   } catch (error) {
@@ -979,41 +984,9 @@ router.get("/services/:id", requireAuth, async (req, res) => {
   }
 });
 
-/**
- * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
- *
- * Form-urlencoded `token` gönderiyor — bu tek route için dar limitli ayrı
- * bir gövde ayrıştırıcı ekliyoruz, genel `express.json()` diğer uçları
- * etkilemez (Content-Type application/json olmayan isteklerde zaten
- * devreye girmiyor). Sonuç ne olursa olsun tarayıcı panele geri
- * yönlendiriliyor; asıl doğrulama/tamamlama sunucu tarafında (aşağıda).
- */
-router.post(
-  "/payments/iyzico/callback",
-  express.urlencoded({ extended: false, limit: "4kb" }),
-  async (req, res) => {
-    const panelUrl = (process.env.PANEL_URL || CORS_ORIGINS[0] || "").replace(/\/+$/, "");
-    const token = req.body?.token;
 
-    if (!token) {
-      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
-    }
 
-    try {
-      // /pay sayfasına dönüyoruz (fatura detayına değil): sonuç ekranı —
-      // başarı ya da "tekrar dene" formu — orada (bkz. invoice-pay.tsx).
-      const target = invoice
-        ? `${panelUrl}/clientarea/invoices/${invoice.id}/pay?payment=${outcome}`
-        : `${panelUrl}/clientarea/invoices?payment=${outcome}`;
-      return res.redirect(302, target);
-    } catch (error) {
-      console.error("[iyzico] callback işlenemedi:", error.message);
-      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
-    }
-  },
-);
 
-/**
  * Iyzico'nun SUNUCUDAN sunucuya gönderdiği kimlik doğrulamasız bildirim.
  *
  * Callback'le AYNI tamamlama fonksiyonunu çağırıyor — ikisi de aynı ödemeyi
@@ -1053,11 +1026,62 @@ router.post(
   return res.sendStatus(200);
 });
 
+/** Kullanıcının bir hizmete bağlı "veritabanlarım" listesi. */
+router.get("/services/:id/database-connections", requireAuth, async (req, res) => {
   try {
+    res.json({
+      status: "ok",
+      connections: await listConnectionsForUser(req.user.id, req.params.id),
+    });
   } catch (error) {
+    console.error("[db-admin] liste yüklenemedi:", error);
+    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+/**
+ * Adminer'a otomatik giriş bileti üretir.
+ *
+ * Sunucu adresi/kullanıcı adı/şifre yanıtta ASLA dönmez — yalnızca bir
+ * `ticket` ve panelin açacağı `url`. Gerçek bağlantı bilgisi Redis'te çok
+ * kısa ömürlü durur, Adminer tarafı onu çözüp otomatik giriş yapar (bkz.
+ * adminer/README.md).
+ */
+  try {
+    if (!base) {
+      return res.status(503).json({
+        status: "Database admin panel not configured",
+        code: "ADMINER_NOT_CONFIGURED",
+      });
+    }
+    res.json({
+      status: "ok",
+      url: `${base}/launch.php?ticket=${encodeURIComponent(ticket)}`,
+      expiresInSeconds,
+    });
+  } catch (error) {
+    if (error instanceof DatabaseConnectionError) {
+      const status = ["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code) ? 402 : 400;
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    console.error("[db-admin] oturum bileti üretilemedi:", error);
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
+    res.json({ status: "Service cancelled", service });
+  } catch (error) {
+    res.status(500).json({ status: "Error cancelling service", error: error.message });
+  }
+});
+
+/**
+ * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
+ * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
  */
 function deployErrorResponse(res, error) {
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
@@ -1139,86 +1163,50 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   }
 });
 
-/** Dağıtım motoru bağlı mı — panel "yakında" yerine gerçek durumu göstersin. */
-router.get("/deployments/status", requireAuth, (req, res) => {
-  res.json({
-    status: "ok",
-    available: coolifyConfigured(),
-    githubAvailable: github.isConfigured() && coolifyGitHubConfigured(),
-  });
-});
-
-/**
- * Yeni dağıtım: müşterinin git deposundan konteyner.
- *
- * Kaynak limitleri hizmetin planından geliyor; istemci bunları belirleyemez.
- */
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-  } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Tek derlemenin kaydı — asıl kayıt metni burada. */
-  try {
-    res.json({
-      status: "ok",
-    });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
- * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
- */
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
-    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
-  } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
-/**
- * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
- *
- * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
- * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
  */
   try {
   } catch (error) {

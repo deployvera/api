@@ -1,0 +1,47 @@
+<?php
+/**
+ * auto_prepend_file — Adminer'ın (ve yalnızca Adminer'ın) her isteğinden
+ * ÖNCE, koşulsuz çalışır. Tek görevi: bu paylaşımlı Adminer'a girecek her
+ * bağlantı hedefini (host/port/kullanıcı/şifre/db) tarayıcıdan gelen
+ * girdiden değil, launch.php'nin PHP oturumuna yazdığı, sunucu tarafında
+ * doğrulanmış değerden zorla belirlemek.
+ *
+ * Neden bu kadar sert: bu Adminer TÜM müşteriler arasında PAYLAŞILIYOR.
+ * Adminer'ın kendi giriş formu serbest bırakılsaydı, bir müşteri başka bir
+ * müşterinin (aynı iç ağdaki) veritabanı sunucusunun adresini tahmin edip
+ * doğrudan bağlanmayı deneyebilirdi — bkz. host-api DATA_ADDONS_DESIGN.md
+ * "Veritabanı yönetim erişimi". Bu dosya o riski, Adminer'ın kendi (sık
+ * değişebilen, minified) iç koduna hiç dokunmadan kapatıyor: hangi form
+ * alanı gönderilirse gönderilsin, gerçek bağlantı HER ZAMAN sunucudaki
+ * oturuma yazılmış tek değerle kurulur.
+ */
+
+    return;
+}
+
+session_start();
+
+$target = $_SESSION['db_admin_target'] ?? null;
+$expiresAt = $_SESSION['db_admin_expires_at'] ?? 0;
+
+if (!is_array($target) || time() > (int) $expiresAt) {
+    unset($_SESSION['db_admin_target'], $_SESSION['db_admin_expires_at']);
+    http_response_code(403);
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<p>Bu sayfaya doğrudan erişilemez. Panelden “Veritabanını yönet” düğmesine tekrar tıklayın.</p>'
+        . '</body>';
+    exit;
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    $_POST['auth'] = [
+        'driver' => $target['engine'],
+        'server' => $target['host'] . ':' . $target['port'],
+        'username' => $target['username'],
+        'password' => $target['password'],
+        'db' => $target['database'],
+        // Oturum kapanınca tarayıcıda kalıcı bir Adminer çerezi bırakmayalım.
+        'permanent' => '',
+    ];
+}

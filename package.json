@@ -8,6 +8,7 @@
     "test:pricing": "node src/lib/pricing.smoke.mjs",
     "test:profile": "node src/lib/profile.smoke.mjs",
     "test:trial": "node src/lib/trial.smoke.mjs",
+    "test:db-admin": "node src/lib/database-connections.smoke.mjs",
     "db:migrate": "sh scripts/migrate.sh",
   },
   "keywords": [],
