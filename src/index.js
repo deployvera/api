@@ -1201,6 +1201,8 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
   return res.sendStatus(200);
 });
 
+/** Kullanıcının bir hizmete bağlı "veritabanlarım" listesi. */
+router.get("/services/:id/database-connections", requireAuth, async (req, res) => {
   try {
     res.json({
       status: "ok",
@@ -1398,32 +1400,21 @@ const deploymentProviderReadLimiter = rateLimit({
   }
 });
 
-router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
   try {
-    if (!deployment) {
-      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
-    }
-    res.json({ status: "ok", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
 });
 
-/** Derlemeyi tetikler (yeniden dağıt). */
   try {
-      force: req.body?.force === true,
     });
-    res.json({ status: "Deployment triggered", deployment });
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
-/** Seçili dalda yapılan push'ların otomatik olarak yayınlanmasını aç/kapat. */
-router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["enabled"]), async (req, res) => {
-  if (typeof req.body.enabled !== "boolean") {
-    return res.status(400).json({ status: "enabled must be boolean", code: "AUTO_DEPLOY_INVALID" });
+  try {
+  } catch (error) {
   }
+});
+
+
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1436,35 +1427,19 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Derleme geçmişi. Panel bunu hem "hangi commit yayında" hem de
- * "ne kadar sürdü" bilgisi için kullanıyor.
- */
-router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-/** Tek derlemenin kaydı — asıl kayıt metni burada. */
   try {
-    res.json({
-      status: "ok",
     });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-/**
- * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
- * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
  */
   try {
   } catch (error) {
