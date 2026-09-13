@@ -55,6 +55,7 @@ export class CoolifyError extends Error {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
     throw new CoolifyError(0, `Coolify'a ulaşılamadı: ${error.message}`);
