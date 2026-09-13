@@ -52,10 +52,16 @@ async function renewDueServices() {
   for (const service of due) {
     try {
       const name = await planName(service.plan_id);
+      // Ücretsiz (admin/complimentary) hizmetin İLK faturası createService'te
+      // autoPay:true ile anında ödenmiş sayılıyordu — ama YENİLEME faturası
+      // bu yoldan geçmiyor. ₺0 tutarlı bir yenileme faturası ödenmeden
+      // müşteriymiş gibi askıya alınır (yaşanan buydu). Tutar zaten sıfırsa
+      // otomatik ödemek risksiz: tahsil edilecek gerçek bir bedel yok.
       const invoice = await invoiceForService(service, {
         planName: service.is_trial ? `${name} — deneme süresi sona eriyor` : name,
         periodStart: service.period_ends_at,
         renewal: true,
+        autoPay: Number(service.unit_price) === 0 ? true : undefined,
       });
       await notifyInvoice(service.user_email, invoice, { paid: invoice.paid });
       issued += 1;
