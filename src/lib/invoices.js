@@ -47,6 +47,7 @@ const cyclePeriod = (cycle, from = new Date()) => {
  */
 export async function invoiceForService(
   service,
+  { planName, autoPay, periodStart = new Date(), renewal = false, dueDays } = {},
 ) {
   // `undefined` geçilirse genel ayar geçerli; ücretsiz hizmetler açıkça
   // true geçip ödeme sağlayıcısını beklemiyor.
@@ -62,6 +63,7 @@ export async function invoiceForService(
   const [invoice] = await sql`
     SELECT * FROM invoice_create_for_service(
       ${service.id}, ${description}, ${service.unit_price},
+      ${TAX_RATE}, ${dueDays ?? DUE_DAYS}, ${period.start}, ${period.end}
     )
   `;
 

@@ -134,5 +134,13 @@ export async function createService(
 }
 
     serviceId
+      ? tx`
+        FROM deployments d JOIN services s ON s.id = d.service_id
+        WHERE d.service_id = ${serviceId} ORDER BY d.created_at DESC
+      `
+      : tx`
+        FROM deployments d JOIN services s ON s.id = d.service_id
+        ORDER BY d.created_at DESC
+      `,
   );
 }

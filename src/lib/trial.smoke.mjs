@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import postgres from "postgres";
+import sql from "../config/db.js";
+import redisClient from "../config/redis.js";
+import {
+  canonicalizeEmail,
+  isDisposableEmail,
+  createTrialService,
+  hasClaimedTrial,
+  TrialError,
+} from "./trial.js";
+import { invoiceForService } from "./invoices.js";
+import { control as controlDeployment, DeployError } from "./deployments.js";
+
+const owner = postgres({
+  host: process.env.DB_HOST || "127.0.0.1",
+  port: Number(process.env.DB_PORT || 5432),
+  database: process.env.DB_NAME || "hosting",
+  username: process.env.DB_OWNER || "tiramisu",
+  password: process.env.POSTGRES_PASSWORD || "ci_owner_password",
+});
+
+const marker = `trial-smoke-${Date.now()}`;
+const TRIAL_PLAN = "container-basic";
+
+const makeUser = async (emailLocal) => {
+  const email = `${marker}-${emailLocal}@example.invalid`;
+  const [{ id }] = await owner`
+    RETURNING id
+  `;
+  return { id, email };
+};
+
+try {
+  // --- kanonikleştirme -----------------------------------------------------
+  assert.equal(canonicalizeEmail("Ada.Lovelace+trial@GMAIL.com"), "adalovelace@gmail.com");
+  assert.equal(canonicalizeEmail("ada.lovelace@googlemail.com"), "adalovelace@gmail.com");
+  assert.equal(canonicalizeEmail("ada+trial@example.com"), "ada@example.com");
+  // Gmail dışında nokta anlamlı olabilir; yalnızca +etiket atılmalı.
+  assert.equal(canonicalizeEmail("a.da@example.com"), "a.da@example.com");
+  console.log("✓ e-posta kanonikleştirme (Gmail nokta/+etiket, genel +etiket)");
+
+  assert.equal(isDisposableEmail("test@mailinator.com"), true);
+  assert.equal(isDisposableEmail("test@mail.mailinator.com"), true, "alt alan adı da yakalanmalı");
+  assert.equal(isDisposableEmail("test@ornek-sirket.com"), false);
+  console.log("✓ bilinen geçici e-posta alan adları tanınıyor");
+
+  // --- deneme hakkı: bir kez, kalıcı ----------------------------------------
+  const first = await makeUser("first");
+  assert.equal(service.status, "ACTIVE");
+  assert.equal(service.is_trial, true);
+  const daysLeft = (new Date(service.period_ends_at) - Date.now()) / 86_400_000;
+  assert.ok(daysLeft > 13.9 && daysLeft <= 14, `deneme 14 gün olmalı, ölçülen: ${daysLeft}`);
+  assert.equal(await hasClaimedTrial(first.id), true);
+  console.log("✓ deneme hizmeti doğrudan ACTIVE ve is_trial=true açılıyor");
+
+  await assert.rejects(
+    (error) => error instanceof TrialError && error.code === "TRIAL_ALREADY_USED",
+  );
+  console.log("✓ aynı hesap ikinci kez deneme alamıyor");
+
+  // Farklı hesap ama Gmail nokta/+etiket varyasyonuyla AYNI kanonik e-posta.
+  const localPart = first.email.split("@")[0];
+  const variantEmail = `${localPart}+another@example.invalid`;
+  const second = await makeUser("second");
+  await assert.rejects(
+    (error) => error instanceof TrialError && error.code === "TRIAL_ALREADY_USED",
+  );
+  console.log("✓ +etiket varyasyonuyla farklı hesaptan ikinci deneme engelleniyor");
+
+  // Geçici e-posta domaini: DB'ye hiç dokunmadan reddedilmeli.
+  const third = await makeUser("third");
+  await assert.rejects(
+    (error) => error instanceof TrialError && error.code === "EMAIL_DISPOSABLE",
+  );
+  assert.equal(await hasClaimedTrial(third.id), false, "reddedilen deneme hak yakmamalı");
+  console.log("✓ geçici e-posta adresiyle deneme başlatılamıyor");
+
+  // --- API katmanı: askıya alınan/deneme dolmuş hizmette start/restart -----
+  const [deployment] = await owner`
+    INSERT INTO deployments (service_id, user_id, name, repo_url, coolify_app_uuid, status)
+    VALUES (${service.id}, ${first.id}, 'smoke-app', 'https://github.com/example/app', ${`smoke-${marker}`}, 'STOPPED')
+    RETURNING id
+  `;
+
+  // Coolify bu ortamda yapılandırılmamış: ACTIVE hizmette engellenmeden
+  await assert.rejects(
+    () => controlDeployment(first.id, deployment.id, "start"),
+    "ACTIVE hizmette start, durum kontrolünü aşıp Coolify'a ulaşmalı",
+  );
+
+  await owner`UPDATE services SET status = 'SUSPENDED' WHERE id = ${service.id}`;
+
+  await assert.rejects(
+    () => controlDeployment(first.id, deployment.id, "start"),
+    (error) => error instanceof DeployError && error.code === "TRIAL_PAYMENT_REQUIRED",
+    "askıdaki deneme hizmetinde start TRIAL_PAYMENT_REQUIRED ile reddedilmeli",
+  );
+  await assert.rejects(
+    () => controlDeployment(first.id, deployment.id, "restart"),
+    (error) => error instanceof DeployError && error.code === "TRIAL_PAYMENT_REQUIRED",
+  );
+  // `stop` hiçbir zaman durum koşuluna takılmamalı — Coolify'a ulaşmaya
+  await assert.rejects(
+    () => controlDeployment(first.id, deployment.id, "stop"),
+    "stop durum koşuluna takılmamalı",
+  );
+  console.log("✓ askıya alınmış denemede start/restart TRIAL_PAYMENT_REQUIRED ile durduruluyor, stop serbest");
+
+  await owner`UPDATE services SET status = 'ACTIVE' WHERE id = ${service.id}`;
+
+  // --- cron: deneme vadesi normal vadeden AYRI ve kısa tolerans kullanmalı --
+  const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+  const invoice = await invoiceForService(service, {
+    planName: "Konteyner Başlangıç — deneme",
+    periodStart: twoDaysAgo,
+    renewal: true,
+    dueDays: 0, // vade = fatura kesim anı = twoDaysAgo demek değil (NOW() baz alınır) ama testte tek ihtiyacımız "geçmişte" olması.
+  });
+  assert.equal(invoice.status, "UNPAID");
+
+  const trialTargets = await sql`SELECT * FROM trial_services_to_suspend(0)`;
+  assert.ok(
+    trialTargets.some((row) => row.id === service.id),
+    "0 gün toleransla dahi vadesi geçmiş deneme faturası askı listesine düşmeli",
+  );
+
+  const normalTargets = await sql`SELECT * FROM billing_services_to_suspend(0)`;
+  assert.ok(
+    !normalTargets.some((row) => row.id === service.id),
+    "deneme hizmeti normal (deneme dışı) askı sorgusuna karışmamalı",
+  );
+  console.log("✓ deneme hizmeti yalnızca trial_services_to_suspend içinden geçiyor");
+
+  // --- ödeme: deneme bayrağını temizlemeli -----------------------------------
+  const [{ invoice_mark_paid: paid }] = await sql`
+    SELECT invoice_mark_paid(${invoice.id}, ${"MANUAL"}, ${null}, ${null})
+  `;
+  assert.equal(paid, true);
+  const [paidService] = await owner`SELECT status, is_trial FROM services WHERE id = ${service.id}`;
+  assert.equal(paidService.status, "ACTIVE");
+  assert.equal(paidService.is_trial, false, "ödeme sonrası artık deneme sayılmamalı");
+  console.log("✓ deneme faturası ödenince is_trial=false'a düşüyor");
+} finally {
+  // Faturalar/ödemeler kullanıcıya RESTRICT ile bağlı (bkz. db/011_invoices.sql)
+  // — bilinçli bir güvenlik: mali kayıtlar hesap silinince sessizce kaybolmaz.
+  // Test temizliği bu yüzden önce ödeme/fatura, sonra kullanıcı sırasıyla gider.
+  await owner`
+    DELETE FROM payments WHERE user_id IN (
+      SELECT id FROM users WHERE email LIKE ${`${marker}-%`}
+    )
+  `;
+  await owner`
+    DELETE FROM invoices WHERE user_id IN (
+      SELECT id FROM users WHERE email LIKE ${`${marker}-%`}
+    )
+  `;
+  await owner`DELETE FROM users WHERE email LIKE ${`${marker}-%`}`;
+  await Promise.all([owner.end(), sql.end(), redisClient.quit()]);
+}

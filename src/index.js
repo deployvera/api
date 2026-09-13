@@ -295,6 +295,7 @@ router.get("/health", (req, res) => {
 
 
 
+
     });
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -806,6 +807,64 @@ router.get("/services", requireAuth, async (req, res) => {
   }
 });
 
+  max: 5,
+  windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+
+/**
+ * Panelde "ücretsiz deneme başlat" düğmesini göstermeden önceki kontrol.
+ *
+ * BİLİNÇLİ OLARAK `/services/:id`'DEN ÖNCE TANIMLI: Express ilk eşleşen
+ * rotayı kullanır; bu satır aşağıdaki `/services/:id`'den sonra gelseydi
+ * "trial" bir UUID olmadığı için `:id` parametresine düşer ve veritabanı
+ * "invalid input syntax for type uuid" hatası verirdi.
+ */
+router.get("/services/trial", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", claimed: await hasClaimedTrial(req.user.id) });
+  } catch (error) {
+    console.error("[trial] durum okunamadı:", error);
+    res.status(500).json({ status: "Error loading trial status", code: "TRIAL_STATUS_FAILED" });
+  }
+});
+
+/**
+ * 14 günlük ücretsiz deneme açar.
+ *
+ */
+  try {
+    assertPurchaseProfileComplete(purchaseProfile);
+    const service = await createTrialService(req.user.id, req.user.email, {
+      planId: req.body.planId,
+      label: req.body.label ?? null,
+    });
+    const plan = await findPlan(service.plan_id);
+    void sendAdminTrialStartedMail({
+      user: req.user,
+      service,
+      planName: plan?.name?.tr ?? service.plan_id,
+      trialEndsAt: service.period_ends_at,
+    }).catch((error) => {
+      console.warn(`[mail] deneme başlangıcı yönetici bildirimi gönderilemedi: ${error.message}`);
+    });
+    res.status(201).json({ status: "Trial started", service });
+  } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({
+        status: error.message,
+        code: error.code,
+        missingFields: error.missingFields,
+      });
+    }
+    if (error instanceof TrialError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[trial] başlatılamadı:", error);
+    res.status(500).json({ status: "Error starting trial", error: error.message });
+  }
+});
+
 router.get("/services/:id", requireAuth, async (req, res) => {
   try {
     if (!service) {
@@ -920,27 +979,90 @@ router.get("/services/:id", requireAuth, async (req, res) => {
   }
 });
 
+/**
+ * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
+ *
+ * Form-urlencoded `token` gönderiyor — bu tek route için dar limitli ayrı
+ * bir gövde ayrıştırıcı ekliyoruz, genel `express.json()` diğer uçları
+ * etkilemez (Content-Type application/json olmayan isteklerde zaten
+ * devreye girmiyor). Sonuç ne olursa olsun tarayıcı panele geri
+ * yönlendiriliyor; asıl doğrulama/tamamlama sunucu tarafında (aşağıda).
+ */
+router.post(
+  "/payments/iyzico/callback",
+  express.urlencoded({ extended: false, limit: "4kb" }),
+  async (req, res) => {
+    const panelUrl = (process.env.PANEL_URL || CORS_ORIGINS[0] || "").replace(/\/+$/, "");
+    const token = req.body?.token;
 
-
-  }
-  }
-
-});
-  try {
-    if (!service) {
-      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    if (!token) {
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
     }
-    res.json({ status: "Service cancelled", service });
-  } catch (error) {
-    res.status(500).json({ status: "Error cancelling service", error: error.message });
-  }
-});
+
+    try {
+      // /pay sayfasına dönüyoruz (fatura detayına değil): sonuç ekranı —
+      // başarı ya da "tekrar dene" formu — orada (bkz. invoice-pay.tsx).
+      const target = invoice
+        ? `${panelUrl}/clientarea/invoices/${invoice.id}/pay?payment=${outcome}`
+        : `${panelUrl}/clientarea/invoices?payment=${outcome}`;
+      return res.redirect(302, target);
+    } catch (error) {
+      console.error("[iyzico] callback işlenemedi:", error.message);
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
+    }
+  },
+);
 
 /**
- * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
- * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
+ * Iyzico'nun SUNUCUDAN sunucuya gönderdiği kimlik doğrulamasız bildirim.
+ *
+ * Callback'le AYNI tamamlama fonksiyonunu çağırıyor — ikisi de aynı ödemeyi
+ * bildirebilir, payment_attempt_complete idempotent olduğu için sorun
+ * değil (bkz. db/021_payment_attempts.sql). Webhook gövdesi tutar
+ * taşımıyor; tutar/para birimi doğrulaması completeIyzicoCheckout içinde
+ * Iyzico'dan yeniden sorgulanarak yapılıyor.
+ *
+ * İmza geçersizse ya da bilmediğimiz bir olay tipiyse 200 dönüp yok
+ * sayıyoruz — Iyzico 2xx alana kadar 15 dakikada bir 3 kez tekrar dener,
+ * gerçek bir hata olmayan durumda o döngüye sokmanın anlamı yok.
+ */
+  const body = req.body || {};
+  const signatureOk = verifyWebhookSignature({
+    iyziEventType: body.iyziEventType,
+    iyziPaymentId: body.iyziPaymentId,
+    token: body.token,
+    paymentConversationId: body.paymentConversationId,
+    status: body.status,
+    signature: req.headers["x-iyz-signature-v3"],
+  });
+
+  if (!signatureOk) {
+    console.warn("[iyzico] webhook imzası doğrulanamadı");
+    return res.sendStatus(200);
+  }
+
+  if (body.iyziEventType !== "CHECKOUT_FORM_AUTH" || !body.token) {
+    return res.sendStatus(200);
+  }
+
+  try {
+    await completeIyzicoCheckout(body.token, {});
+  } catch (error) {
+    console.error("[iyzico] webhook işlenemedi:", error.message);
+  }
+  return res.sendStatus(200);
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
  */
 function deployErrorResponse(res, error) {
+    // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
+    // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
+    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
   }
   if (error.name === "CoolifyError") {
     console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
