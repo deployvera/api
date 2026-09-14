@@ -342,6 +342,17 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
  *
  * Coolify bu uç noktada gövde değil sorgu dizesi bekliyor.
  */
+  if (!["MANUAL", "PUSH"].includes(source)) throw new TypeError("Invalid build trigger source");
+  // A queued deployment must not be reported as failed if metadata storage fails:
+  // retrying could queue a duplicate. The UI falls back to the neutral API label.
+  try {
+    const { recordBuildTrigger } = await import("./build-trigger-store.js");
+    await recordBuildTrigger(uuid, result, source);
+  } catch (error) {
+    console.warn(`[deploy] trigger source could not be recorded: ${error.message}`);
+  }
+  return result;
+}
 
 
 /** Tek bir derleme kaydı — kayıt metni bunda geliyor. */

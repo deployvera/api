@@ -1,0 +1,10 @@
+import assert from "node:assert/strict";
+import { buildTrigger } from "./build-trigger.js";
+assert.equal(buildTrigger({ is_api: true }, "PUSH"), "PUSH");
+assert.equal(buildTrigger({ is_api: true }, "MANUAL"), "MANUAL");
+assert.equal(buildTrigger({ is_webhook: true }), "PUSH");
+assert.equal(buildTrigger({ is_webhook: "false", is_api: "true" }), "API");
+assert.equal(buildTrigger({ is_webhook: "1", is_api: true }), "PUSH");
+assert.equal(buildTrigger({ is_api: true }), "API");
+assert.equal(buildTrigger({ is_api: false, is_webhook: false }), "MANUAL");
+console.log("✓ Build trigger provenance tests passed");

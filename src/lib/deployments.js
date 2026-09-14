@@ -53,6 +53,7 @@ export async function logs(userId, deploymentId, lines = 200) {
  *
  * sunucudan saniye başı veri çekmenin anlamı yok.
  */
+function toBuild(raw, { withLog = false, source } = {}) {
 
   return {
     id: raw.deployment_uuid,
@@ -62,6 +63,7 @@ export async function logs(userId, deploymentId, lines = 200) {
     finishedAt: finishedAt?.toISOString() ?? null,
     durationSeconds:
     /** Elle mi tetiklendi yoksa git push mu — panelde ayırt edilebilsin. */
+    trigger: buildTrigger(raw, source),
     forceRebuild: Boolean(raw.force_rebuild),
     ...(withLog ? { log: cleanBuildLog(raw.logs) } : {}),
   };
@@ -117,6 +119,7 @@ function cleanBuildLog(raw) {
     }));
   }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
+  const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
 }
 
 /** Tek derlemenin kaydı. */
@@ -143,6 +146,8 @@ export async function getBuild(userId, deploymentId, buildId) {
     throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   }
 
+  const sources = await buildTriggerSources(deployment.coolify_app_uuid, [buildId]);
+  return toBuild(raw, { withLog: true, source: sources.get(buildId) });
 }
 
 // ------------------------------------------------------- ortam değişkeni ---
