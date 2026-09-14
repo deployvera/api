@@ -30,6 +30,15 @@ const GITHUB_APP_UUID = process.env.COOLIFY_GITHUB_APP_UUID || "";
 export const isConfigured = () => Boolean(BASE_URL && TOKEN && SERVER_UUID);
 export const isGitHubConfigured = () =>
 
+/**
+ * Coolify'nin yönettiği müşteri alan adları her zaman TLS ile başlar.
+ * `http://` üretmek yalnız yönlendirmeye güvenmek değil, sertifika/vekil
+ * kurulumu geciktiğinde uygulamayı şifresiz erişime açık bırakmaktı.
+ */
+export const managedDomainFor = (slug, baseDomain = BASE_DOMAIN) => {
+  const base = String(baseDomain || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+};
+
 export class CoolifyError extends Error {
     super(message);
     this.name = "CoolifyError";

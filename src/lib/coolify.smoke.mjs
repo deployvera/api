@@ -65,7 +65,17 @@ const invalidLimits = client.buildResourceLimits(1, 512, "10.5");
   process.exit(1);
 }
 
-    process.exit(1);
+if (client.managedDomainFor("example-app", "apps.deployvera.com") !== "https://example-app.apps.deployvera.com") {
+  console.error("✗ yönetilen müşteri alan adı HTTPS olarak üretilmedi");
+  process.exit(1);
+}
+if (client.managedDomainFor("example-app", "") !== null) {
+  console.error("✗ taban alan adı yokken müşteri alan adı üretildi");
+  process.exit(1);
+}
+if (previousDiskQuotaFlag === undefined) delete process.env.CUSTOMER_DISK_QUOTA_ENABLED;
+else process.env.CUSTOMER_DISK_QUOTA_ENABLED = previousDiskQuotaFlag;
+
   }
 }
 
