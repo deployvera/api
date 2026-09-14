@@ -373,6 +373,23 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
 });
 
 
+
+  return res.status(202).json({ status: "Subscribed" });
+});
+
+router.post(
+  "/contact",
+  publicContactLimiter,
+  reqBody(["name", "email", "subject", "message"]),
+  async (req, res) => {
+    const name = String(req.body.name || "").trim();
+    const email = String(req.body.email || "").trim().toLowerCase();
+    const subject = String(req.body.subject || "").trim();
+    const message = String(req.body.message || "").trim();
+
+    // Görünmez alanı bot doldurursa posta üretmeden başarılı görünür.
+    if (String(req.body.website || "").trim()) {
+      return res.status(202).json({ status: "Message received" });
     }
     if (
       name.length < 2 || name.length > 100 ||
@@ -435,6 +452,8 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
 
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
     // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
+
+
     });
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -899,7 +918,6 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 });
 
 
-
 router.post(
   async (req, res) => {
     try {
@@ -954,6 +972,10 @@ router.post(
   } catch (error) {
   }
 });
+
+
+
+
 
 });
 
@@ -1346,7 +1368,7 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 
   keyFrom: (req) => req.user.id,
 });
-    }
+  try {
     res.json({ status: "Service cancelled", service });
   } catch (error) {
     res.status(500).json({ status: "Error cancelling service", error: error.message });
