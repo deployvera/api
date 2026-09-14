@@ -201,6 +201,9 @@ app.use((req, res, next) => {
 
   return next();
 });
+// GitHub HMAC doğrulaması, JSON ayrıştırma gövdeyi değiştirmeden önce ham
+// byte dizisini görmelidir. Bu tek endpoint dışında genel JSON limiti geçerli.
+app.use("/api/webhooks/github/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use(express.json({ limit: "64kb" }));
 
 app.use("/api", router);
@@ -322,28 +325,114 @@ router.get("/health", (req, res) => {
   res.json({ status: "API is working", timestamp: new Date().toISOString() });
 });
 
+const githubDeployWebhookLimiter = rateLimit({
+  name: "github-deploy-webhook", max: 60, windowSeconds: 60, keyFrom: clientIp,
+});
+
+router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, res) => {
+  const secret = process.env.GITHUB_DEPLOY_WEBHOOK_SECRET || "";
+  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const signature = req.get("X-Hub-Signature-256");
+
+  if (!verifyGitHubWebhookSignature(rawBody, signature, secret)) {
+    return res.status(401).json({ status: "Invalid webhook signature", code: "WEBHOOK_SIGNATURE_INVALID" });
+  }
+  if (req.get("X-GitHub-Event") !== "push") return res.status(202).json({ status: "Ignored event" });
+
+  let payload;
+  try {
+    payload = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return res.status(400).json({ status: "Invalid webhook payload", code: "WEBHOOK_PAYLOAD_INVALID" });
+  }
 
 
+  const deliveryId = req.get("X-GitHub-Delivery");
+  if (!deliveryId || !/^[a-f0-9-]{16,}$/i.test(deliveryId)) {
+    return res.status(400).json({ status: "Invalid delivery id", code: "WEBHOOK_DELIVERY_INVALID" });
+  }
 
-    }
-
+  try {
   } catch (error) {
+    console.error(`[github-webhook] deployment queue failed: ${error.message}`);
+    return res.status(503).json({ status: "Deployment infrastructure unavailable", code: "DEPLOYMENT_BACKEND_UNAVAILABLE" });
   }
 });
 
 
 
-
-
-
-  }
-
   try {
 
 
+    }
+  } catch (error) {
+  }
+});
+
+});
 
 
+    if (
+      name.length < 2 || name.length > 100 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 ||
+      subject.length < 3 || subject.length > 160 ||
+      message.length < 10 || message.length > 5000
+    ) {
+      return res.status(400).json({ status: "Invalid contact form", code: "CONTACT_INVALID" });
+    }
 
+    try {
+      await sendPublicContactMail({ name, email, subject, message, lang });
+      return res.status(202).json({ status: "Message received" });
+    } catch (error) {
+      console.error("[contact] mesaj gönderilemedi", error);
+      return res.status(503).json({ status: "Contact unavailable", code: "CONTACT_UNAVAILABLE" });
+    }
+  },
+);
+
+  const {
+    password,
+    name = null,
+    surname = null,
+    phone = null,
+    address = null,
+    city = null,
+    country = null,
+    zip = null,
+    birthdate = null,
+    gender = null,
+    socialSecurityNumber = null,
+  } = req.body;
+
+  if (typeof password !== "string" || password.length < MIN_LENGTH) {
+    return res.status(400).json({
+      status: `Şifre en az ${MIN_LENGTH} karakter olmalı`,
+      code: "PASSWORD_TOO_SHORT",
+      minLength: MIN_LENGTH,
+    });
+  }
+
+  try {
+    // Şifreli sütunlarda eşitlik sorgusu çalışmaz; çakışmayı kör indeks
+    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
+    const phoneHash = phoneIndex(phone);
+    const nationalIdHash = nationalIdIndex(socialSecurityNumber);
+
+    const [{ auth_identity_exists: exists }] = await sql`
+      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
+    `;
+
+    if (exists) {
+      return res.status(400).json({
+        status: "User already exists",
+        code: "IDENTITY_TAKEN",
+      });
+    }
+
+
+    // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
+    // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
     });
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -805,39 +894,52 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
   }
 });
 
-/** Şifre politikası durumu ve kullanıcı tercihi. */
-router.get("/password-policy", requireAuth, async (req, res) => {
+});
+
+
+
+router.post(
+  async (req, res) => {
+    try {
+        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
+      }
+
+    } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
+    }
+  },
+);
+
   try {
-    const policy = await passwordPolicy(req.user.id);
-    res.json({
-      status: "ok",
-      ...policy,
-      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
-      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
-      minLength: await minLengthForUser(req.user.id),
     });
+  } catch (error) {
+  }
+
+
+
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-router.post("/password-policy", requireAuth, async (req, res) => {
   try {
-    res.json({ status: "ok" });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
   try {
-    res.json({
     });
   }
 });
 
-
+/**
+ */
   }
 
+});
 });
 
   try {
@@ -855,7 +957,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 
 
-});
 
   try {
 });
@@ -1244,13 +1345,8 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
-/** Dönem sonunda kapanmak üzere iptal. */
-const serviceMutationLimiter = rateLimit({
-  name: "service-mutation", max: 6, windowSeconds: 3600,
   keyFrom: (req) => req.user.id,
 });
-  try {
-    if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
     res.json({ status: "Service cancelled", service });
@@ -1400,46 +1496,58 @@ const deploymentProviderReadLimiter = rateLimit({
   }
 });
 
+router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
   try {
+    if (!deployment) {
+      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Tek derlemenin kaydı — asıl kayıt metni burada. */
+  try {
+    res.json({
+      status: "ok",
     });
   } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-  try {
-  } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-    });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
+/**
+ * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
+ * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
  */
   try {
   } catch (error) {
@@ -1447,7 +1555,6 @@ const deploymentProviderReadLimiter = rateLimit({
   }
 });
 
-  try {
     // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
   } catch (error) {
     deployErrorResponse(res, error);
