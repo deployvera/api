@@ -11,6 +11,7 @@
       )
     `);
   }
+  return findDeployment(userId, deploymentId);
 }
 
 const MAX_PARALLEL_SYNC = 5;

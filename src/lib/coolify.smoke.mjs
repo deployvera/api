@@ -65,6 +65,46 @@ const invalidLimits = client.buildResourceLimits(1, 512, "10.5");
   process.exit(1);
 }
 
+const dynamicMode = client.buildApplicationMode({ buildPack: "nixpacks", port: 3000 });
+if (dynamicMode.ports_exposes !== "3000" || dynamicMode.is_static !== undefined) {
+  console.error("✗ dinamik Nixpacks uygulaması statik moda çevrildi");
+  process.exit(1);
+}
+const staticSpaMode = client.buildApplicationMode({
+  buildPack: "nixpacks",
+  port: 3000,
+  isStatic: true,
+  isSpa: true,
+  publishDirectory: "/dist",
+});
+if (
+  staticSpaMode.ports_exposes !== "80" ||
+  staticSpaMode.is_static !== true ||
+  staticSpaMode.is_spa !== true ||
+  staticSpaMode.publish_directory !== "/dist" ||
+  staticSpaMode.static_image !== "nginx:alpine"
+) {
+  console.error("✗ statik SPA için Coolify ayarları eksik üretildi");
+  process.exit(1);
+}
+
+const metadata = client.applicationMetadata({
+  fqdn: "https://demo.deployvera.com/, not-a-url",
+  settings: { is_auto_deploy_enabled: true },
+});
+if (metadata.domain !== "https://demo.deployvera.com" || metadata.autoDeploy !== true) {
+  console.error("✗ Coolify uygulama metadatası normalize edilemedi");
+  process.exit(1);
+}
+const invalidMetadata = client.applicationMetadata({
+  fqdn: "javascript:alert(1)",
+  settings: { is_auto_deploy_enabled: "true" },
+});
+if (invalidMetadata.domain !== undefined || invalidMetadata.autoDeploy !== undefined) {
+  console.error("✗ geçersiz Coolify uygulama metadatası kabul edildi");
+  process.exit(1);
+}
+
 if (client.managedDomainFor("example-app", "apps.deployvera.com") !== "https://example-app.apps.deployvera.com") {
   console.error("✗ yönetilen müşteri alan adı HTTPS olarak üretilmedi");
   process.exit(1);

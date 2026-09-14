@@ -109,6 +109,62 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 }
 
 /**
+ * Coolify, Nixpacks ile derlenen frontend'i ancak statik mod açıkken
+ * derleme çıktısından üretir. Yalnız publish_directory göndermek yetmez:
+ * is_static kapalıysa Nixpacks'in kendi Caddy başlangıcı kaynak index.html'i
+ * sunabilir ve başarılı build'e rağmen tarayıcı beyaz kalır.
+ */
+export function buildApplicationMode({
+  port = 3000,
+  isStatic = false,
+  isSpa = false,
+  publishDirectory,
+}) {
+
+  return {
+    ports_exposes: "80",
+    is_static: true,
+    is_spa: Boolean(isSpa),
+    publish_directory: publishDirectory,
+    static_image: "nginx:alpine",
+  };
+}
+
+/**
+ * Coolify tarafında elle değiştirilebilen alanları panel kaydına güvenli
+ * biçimde geri taşır. `fqdn` virgülle ayrılmış birden fazla adres olabilir;
+ * panel şimdilik birincil (ilk geçerli) adresi gösteriyor.
+ */
+export function applicationMetadata(application) {
+  const candidates = String(application?.fqdn || "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+
+  let domain;
+  for (const candidate of candidates) {
+    try {
+      const url = new URL(candidate);
+      if (
+        ["http:", "https:"].includes(url.protocol) &&
+        !url.username &&
+        !url.password &&
+        candidate.length <= 500
+      ) {
+      }
+    } catch {
+      // Geçersiz sağlayıcı verisi paneldeki son bilinen alan adını ezmesin.
+    }
+  }
+
+  const autoDeploy = application?.settings?.is_auto_deploy_enabled;
+  return {
+    ...(domain ? { domain } : {}),
+    ...(typeof autoDeploy === "boolean" ? { autoDeploy } : {}),
+  };
+}
+
+/**
  * Herkese açık bir git deposundan uygulama oluşturur.
  *
  * `instant_deploy` false: kaydı önce kendi veritabanımıza yazıp sonra
@@ -120,6 +176,9 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
   repoUrl,
   branch = "main",
   port = 3000,
+  isStatic = false,
+  isSpa = false,
+  publishDirectory,
   domain,
   cpus,
   memoryMb,
@@ -145,6 +204,9 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
   repoUrl,
   branch = "main",
   port = 3000,
+  isStatic = false,
+  isSpa = false,
+  publishDirectory,
   domain,
   cpus,
   memoryMb,
