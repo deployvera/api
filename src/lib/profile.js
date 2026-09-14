@@ -35,6 +35,7 @@ const optional = (value, max) => {
   status: user.status,
   email_verified: user.email_verified,
   phone_verified: user.phone_verified,
+  build_failure_notifications: user.build_failure_notifications,
   created_at: user.created_at,
 });
 
@@ -125,6 +126,12 @@ export async function updateProfile(userId, input) {
 
       const oldPhoneDigits = normalizePhone(decrypt(current.phone, "users.phone"));
       const phoneChanged = own(input, "phone") && phoneDigits !== oldPhoneDigits;
+      const buildFailureNotifications = own(input, "buildFailureNotifications")
+        ? input.buildFailureNotifications
+        : current.build_failure_notifications;
+      if (typeof buildFailureNotifications !== "boolean") {
+        throw new ProfileError("PROFILE_INVALID");
+      }
 
       const [updated] = await tx`
         UPDATE users SET
@@ -140,9 +147,12 @@ export async function updateProfile(userId, input) {
           national_id_hash = ${own(input, "socialSecurityNumber")
             ? nationalIdIndex(nationalIdPlain)
             : current.national_id_hash},
+          build_failure_notifications = ${buildFailureNotifications},
           updated_at = NOW()
         RETURNING id, email, name, surname, phone, address, city, country, zip,
                   role, status, birthdate, gender, social_security_number,
+                  email_verified, phone_verified, created_at,
+                  build_failure_notifications
       `;
     });
   } catch (error) {

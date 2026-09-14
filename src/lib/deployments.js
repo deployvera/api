@@ -22,6 +22,14 @@ const MAX_PARALLEL_SYNC = 5;
   return listDeployments(userId);
 }
 
+  // Coolify'ı ani paralel isteklerle boğmamak için kullanıcıları sırayla işleriz.
+  for (const owner of owners) {
+      console.warn(`[deploy] arka plan senkronizasyonu başarısız (${owner.user_id}): ${error.message}`);
+    });
+  }
+  return owners.length;
+}
+
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 

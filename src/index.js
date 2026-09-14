@@ -373,6 +373,7 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
 });
 
 
+  }
 
   return res.status(202).json({ status: "Subscribed" });
 });
@@ -1368,11 +1369,6 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 
   keyFrom: (req) => req.user.id,
 });
-  try {
-    res.json({ status: "Service cancelled", service });
-  } catch (error) {
-    res.status(500).json({ status: "Error cancelling service", error: error.message });
-  }
 });
 
 /**
@@ -1503,23 +1499,15 @@ const deploymentCreateLimiter = rateLimit({
 const deploymentMutationLimiter = rateLimit({
   keyFrom: (req) => req.user.id,
 });
-const environmentMutationLimiter = rateLimit({
-  keyFrom: (req) => req.user.id,
-});
-const deploymentProviderReadLimiter = rateLimit({
-  name: "deployment-provider-read", max: 120, windowSeconds: 60,
-  keyFrom: (req) => req.user.id,
 });
 
   try {
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
-router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
   try {
-    if (!deployment) {
-      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1575,6 +1563,7 @@ router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, asyn
   }
 });
 
+  try {
     // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1754,6 +1743,32 @@ function scheduleBillingCron() {
   setInterval(run, BILLING_CRON_INTERVAL_MS);
 }
 
+const DEPLOYMENT_MONITOR_ENABLED = process.env.DEPLOYMENT_MONITOR_ENABLED !== "false";
+const deploymentMonitorInterval = Number(process.env.DEPLOYMENT_MONITOR_INTERVAL_MS || 30_000);
+const DEPLOYMENT_MONITOR_INTERVAL_MS = Number.isFinite(deploymentMonitorInterval)
+  ? Math.max(5_000, deploymentMonitorInterval)
+  : 30_000;
+
+function scheduleDeploymentMonitor() {
+  if (!DEPLOYMENT_MONITOR_ENABLED) {
+    console.log("[deploy] arka plan izleyicisi kapalı (DEPLOYMENT_MONITOR_ENABLED=false)");
+    return;
+  }
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+    } catch (error) {
+      console.error(`[deploy] arka plan izleyicisi başarısız: ${error.message}`);
+    } finally {
+      running = false;
+    }
+  };
+  void run();
+  setInterval(() => void run(), DEPLOYMENT_MONITOR_INTERVAL_MS);
+}
+
 // Tüm arayüzlerde dinliyoruz ki panele başka bir cihazdan (Tailscale, yerel
 // ağ) bakılabilsin. Dışarı açılma kararı ağ katmanının işi, uygulamanın değil.
   console.log(`Server is running on port ${port}`);
@@ -1761,4 +1776,5 @@ function scheduleBillingCron() {
   // üretimde kaydın çalışmayacağı yüksek sesle söyleniyor.
   void verifyConnection();
   scheduleBillingCron();
+  scheduleDeploymentMonitor();
 });

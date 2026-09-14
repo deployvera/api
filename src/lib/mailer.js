@@ -429,6 +429,22 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   return { delivered: true };
 }
 
+/** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
+  const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
+  const html = layout({
+    theme,
+    body: (c) => `
+  });
+  return { subject, text, html };
+}
+
+  const panelUrl = `${PANEL}/clientarea/deployments/${deployment.id}`;
+    return { delivered: false };
+  }
+  });
+  return { delivered: true };
+}
+
 /** Hesap gerektirmeyen iletişim formu. Yanıt düğmesi doğrudan ziyaretçiye gider. */
   const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
   const text = `Gönderen: ${name} <${email}>\nDil: ${lang}\n\n${message}`;

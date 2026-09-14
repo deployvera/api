@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 const {
   adminServiceOrderTemplate,
+  deploymentFailureTemplate,
   loginAlertTemplate,
 } = await import("./mailer.js");
 
@@ -46,5 +47,14 @@ assert.match(login.text, /203\.0\.113\.4/);
 assert.match(login.html, /Ada &lt;script&gt;/);
 assert.match(login.html, /Example Browser &lt;unsafe&gt;/);
 assert.doesNotMatch(login.html, /Example Browser <unsafe>/);
+
+const buildFailure = deploymentFailureTemplate({
+  deployment: { id: "deployment-1", name: "site <unsafe>" },
+  panelUrl: "https://deployvera.com/clientarea/deployments/deployment-1",
+  theme: "dark",
+});
+assert.match(buildFailure.text, /clientarea\/deployments\/deployment-1/);
+assert.match(buildFailure.html, /site &lt;unsafe&gt;/);
+assert.doesNotMatch(buildFailure.html, /site <unsafe>/);
 
 console.log("mailer notification smoke: ok");
