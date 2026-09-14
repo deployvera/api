@@ -66,6 +66,7 @@ import {
 } from "./lib/invoices.js";
 import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
+import {
 import * as github from "./lib/github.js";
 import {
   assertPurchaseProfileComplete,
@@ -372,6 +373,7 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
 });
 
 
+    }
     if (
       name.length < 2 || name.length > 100 ||
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 ||
@@ -953,10 +955,7 @@ router.post(
   }
 });
 
-
-
-
-
+});
 
   try {
 });
@@ -1347,7 +1346,6 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 
   keyFrom: (req) => req.user.id,
 });
-      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
     res.json({ status: "Service cancelled", service });
   } catch (error) {
