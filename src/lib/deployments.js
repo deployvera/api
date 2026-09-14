@@ -74,12 +74,14 @@ function cleanBuildLog(raw) {
     lines = [String(raw)];
   }
 
+  return sanitizeBuildLog(lines
     .join("\n")
     // Coolify ANSI kaçışlarını yarım temizliyor; kalan öksüz parçalar
     // (bkz. coolify.js) burada da düşürülüyor.
     .replace(/\[?\d*(?:;\d+){2,}m/g, "")
     .replace(/[ \t]+$/gm, "")
     .replace(/\n{3,}/g, "\n\n")
+    .trim());
 }
 
 /** Bir dağıtımın derleme geçmişi. Kayıt metinleri listede taşınmıyor. */
