@@ -1009,16 +1009,12 @@ router.post(
 
 /**
  */
-  }
-});
 
-  try {
   } catch (error) {
   }
 });
 
   try {
-    });
   } catch (error) {
   }
 });
@@ -1423,16 +1419,51 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   keyFrom: (req) => req.user.id,
 });
   try {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
+    res.json({ status: "Service cancelled", service });
   } catch (error) {
+    res.status(500).json({ status: "Error cancelling service", error: error.message });
   }
 });
 
+/**
+ * İptal edilmiş hizmetin Coolify kaynaklarını kalıcı siler. Fatura ve
+ * hizmet satırı yasal/ticari kayıt için korunur; yalnız kaynaklar kaldırılır.
+ * Her kaynak silinmeden hizmet TERMINATED'a geçirilmez; kullanıcı işlemi
+ * tekrar deneyebilir ve kayıt yönetim panelinde saklanır.
+ */
+  if (req.body?.confirmation !== "DELETE") {
+    return res.status(400).json({ status: "Deletion confirmation required", code: "DELETE_CONFIRMATION_REQUIRED" });
+  }
   try {
+    if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    if (service.status !== "CANCELLED") {
+      return res.status(409).json({ status: "Cancel service before deleting resources", code: "SERVICE_NOT_CANCELLED" });
+    }
+    if (!terminated) {
+      throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
+    }
+    res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
-    });
+/**
+ * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
+ * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
+ */
+function deployErrorResponse(res, error) {
+  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
+    // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
+    // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
+    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
+    let status = 400;
+    if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
+  }
+  if (error.name === "CoolifyError") {
+    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
   }
   console.error("[deploy]", error);
   return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
@@ -1702,18 +1733,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   try {
 });
 
-  requireAuth,
-  ticketCreateLimiter,
-  reqBody(["department", "priority", "subject", "message"]),
-  async (req, res) => {
-    try {
-      res.status(201).json({ status: "Ticket created", ticket });
-    } catch (error) {
-      if (error instanceof TicketError) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
-      console.error("[tickets] oluşturma başarısız", error);
-      res.status(500).json({ status: "Error", code: "TICKET_CREATE_FAILED" });
     }
   },
 );

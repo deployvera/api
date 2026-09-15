@@ -98,6 +98,19 @@ export const counts = async () => {
   };
 }
 
+export async function getUserWorkspace(userId) {
+  const [row] = await sql`SELECT admin_user_workspace(${userId}) AS workspace`;
+  return row?.workspace ?? {
+    services: [], deployments: [], invoices: [], payments: [],
+    payment_attempts: [], logins: [], tickets: [],
+  };
+}
+
+export async function getDeploymentOwner(deploymentId) {
+  const [row] = await sql`SELECT admin_get_deployment_owner(${deploymentId}) AS user_id`;
+  return row?.user_id;
+}
+
 export async function setUserStatus(userId, status) {
   const [{ admin_set_user_status: ok }] = await sql`
     SELECT admin_set_user_status(${userId}, ${status})
