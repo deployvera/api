@@ -1101,7 +1101,6 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 });
 
 
-
 router.post(
   async (req, res) => {
     try {
@@ -1143,10 +1142,6 @@ router.post(
  */
   }
 
-});
-});
-
-  try {
   } catch (error) {
   }
 });
@@ -1157,6 +1152,9 @@ router.post(
   }
 });
 
+
+
+
 });
 
   try {
@@ -1166,42 +1164,23 @@ router.post(
 });
 
   try {
-});
-
   }
 });
 
-// ------------------------------------------------------ katalog ve hizmetler ---
-
-/**
- * Ürün kataloğu. Herkese açık — fiyatlar zaten pazarlama sayfasında.
- * Panelin satın alma ekranı tutarları BURADAN okumalı ki gösterilen fiyatla
- * kesilen fatura aynı olsun.
- */
-router.get("/plans", async (req, res) => {
   try {
-    const publicCategories = new Set(["shared", "container", "vps", "vds", "domain"]);
-    const category = req.query.category ? String(req.query.category).toLowerCase() : null;
-    if (category && !publicCategories.has(category)) {
-      return res.status(400).json({ status: "Invalid plan category", code: "INVALID_CATEGORY" });
-    }
-    // Pasif paketler yalnızca belirli bir kategori vitrini istendiğinde
-    // gösterilebilir. Sipariş ucu yine `active=true` şartıyla plan bulur;
-    // yani vitrindeki “Yakında” kartı API çağrısı değiştirilerek satın alınamaz.
-    const includeUnavailable = Boolean(category && req.query.includeUnavailable === "true");
-      listPlans({
-        category,
-        includeUnavailable,
-      }),
-      founderOfferStatus(),
-    ]);
-    res.json({ status: "ok", plans, founderOffer });
   } catch (error) {
-    res.status(500).json({ status: "Error listing plans", error: error.message });
   }
 });
 
-/** Kullanıcının hizmetleri. Satırları RLS sınırlıyor. */
+
+
+});
+});
+});
+});
+});
+});
+
 router.get("/services", requireAuth, async (req, res) => {
   try {
   } catch (error) {
@@ -1563,11 +1542,48 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 
 
 
+  max: 10,
+  windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+const githubCallbackLimiter = rateLimit({
+  name: "github-callback",
+  max: 30,
+  windowSeconds: 3600,
+  keyFrom: clientIp,
+});
+const gitlabConnectLimiter = rateLimit({
+  name: "gitlab-connect", max: 10, windowSeconds: 3600, keyFrom: (req) => req.user.id,
+});
+const gitlabCallbackLimiter = rateLimit({
+  name: "gitlab-callback", max: 30, windowSeconds: 3600, keyFrom: clientIp,
+});
 
+const githubPanelRedirect = (result, code) => {
+  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
+  const url = new URL("/clientarea/deployments/new", base);
+  url.searchParams.set("github", result);
+  if (code) url.searchParams.set("code", code);
+  return url.toString();
+};
 
+const gitlabPanelRedirect = (result, code) => {
+  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
+  const url = new URL("/clientarea/deployments/new", base);
+  url.searchParams.set("gitlab", result);
+  if (code) url.searchParams.set("code", code);
+  return url.toString();
+};
 
+router.get("/github/status", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", github: await github.status(req.user.id) });
+  } catch (error) {
+    githubErrorResponse(res, error);
+  }
+});
 
-
+router.post("/github/connect", requireAuth, requirePrivilegedAccountUnlock, githubConnectLimiter, async (req, res) => {
   try {
     res.json({ status: "ok", url: await github.startOAuth(req.user.id) });
   } catch (error) {

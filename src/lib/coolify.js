@@ -303,6 +303,7 @@ export function applicationMetadata(application) {
       name,
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
+      instant_deploy: false,
     },
 }
 
@@ -434,9 +435,15 @@ export function annotateVisitorIp(raw) {
 }
 
 function cleanContainerLog(raw) {
+  const cleaned = annotateVisitorIp(raw)
     .replace(ANSI_ORPHAN, "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/[\u202a-\u202e\u2066-\u2069]/g, "")
     .replace(/[ \t]+$/gm, "")
     .replace(/\n{3,}/g, "\n\n");
+  return cleaned.length > 500_000
+    ? `[...log truncated...]\n${cleaned.slice(-500_000)}`
+    : cleaned;
 }
 
 export async function getApplicationLogs(uuid, lines = 200) {

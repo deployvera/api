@@ -31,6 +31,9 @@ import {
 const STATIC_BUILD_PACKS = new Set(["nixpacks", "railpack"]);
 const BUILD_SLOT_TTL_SECONDS = 2 * 60 * 60;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Coolify deployment_uuid değerleri nanoid benzeri güvenli kimliklerdir.
+// Route parametresini doğrudan Coolify API yoluna eklemeden önce daraltırız.
+const COOLIFY_BUILD_ID = /^[a-z0-9_-]{6,100}$/i;
 
 const buildSlotKey = (userId) => `deploy:build-slot:${userId}`;
 
@@ -274,8 +277,6 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
   }
 
-    }
-  } else if (provider === "GITLAB") {
     if (repoChanged) {
       // Coolify'ın application PATCH şeması private_key_uuid kabul etmiyor.
       // Eski repoya özel anahtarı yeni repoya bağlamak çalışmayan kayıt üretir.
@@ -288,35 +289,138 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu kaynak türünde depo değiştirilemiyor");
   }
 
+    await coolify.setApplicationSource(deployment.coolify_app_uuid, {
+      repoUrl: repoChanged ? coolifyRepo : undefined,
+      branch,
+    });
+  }
 
+  await withUser(userId, (tx) => tx`
+    UPDATE deployments
+    WHERE id = ${deploymentId}
+  `);
+  return findDeployment(userId, deploymentId);
 }
 
+async function setStatus(userId, deploymentId, status, extra = {}) {
+  const notify = await withUser(userId, async (tx) => {
+    const [before] = await tx`
+      FROM deployments d JOIN users u ON u.id = d.user_id
+      WHERE d.id = ${deploymentId}
+      FOR UPDATE OF d
+    `;
+    await tx`
+      UPDATE deployments
+      SET status = ${status},
+          last_error = ${extra.lastError ?? null},
+          -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
+          -- gerçekten yayına çıkıldığında güncellenmeli.
+          last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
+      WHERE id = ${deploymentId}
+    `;
+      : null;
+  });
+
+  }
+  // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
+  // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
+  return findDeployment(userId, deploymentId);
 }
 
-    }
+async function syncApplicationMetadata(userId, deployment, application) {
+  const metadata = coolify.applicationMetadata(application);
   }
 
   try {
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments
+          custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
+          updated_at = NOW()
+      WHERE id = ${deployment.id}
+    `);
   } catch (error) {
+    // Coolify'da elle aynı alan adı birden fazla kaynağa yazılmışsa benzersiz
+    // sahiplik kısıtını gevşetme; diğer metadata yine eşitlensin.
+    if (error?.code !== "23505") throw error;
+    console.warn(`[deploy] özel alan adı içe aktarılamadı (${deployment.id}): alan adı kullanımda`);
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments
+          updated_at = NOW()
+      WHERE id = ${deployment.id}
+    `);
   }
 }
 
+/**
+ * Hizmet ACTIVE değilken (ödeme gecikmesi ya da deneme süresi bitimi
+ * yüzünden askıda) yeni bir derleme ya da başlatma/yeniden başlatma
+ * başlatılamaz — aksi hâlde askıya alma anlamsız kalır, kullanıcı kaynağı
+ * kullanmaya devam eder. `createDeployment` bu kontrolü zaten yapıyordu
+ * (bkz. yukarısı); burada `deploy`/`control` için de aynı kural uygulanıyor.
+ * `stop` bilerek dışarıda: her zaman durdurulabilmeli.
+ *
+ * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
+ * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
+  // Yönetici hesabının geçmişte ücretli açılmış kendi hizmeti ödeme cron'u
+  // tarafından askıya alınmış olabilir. Bu hesaplar zaten MFA yönetim
+  // kilidinden geçiyor; yalnızca böyle bir SUSPENDED hizmet için istisna
+  // tanıyoruz. Deneme, iptal ve kalıcı kapatma asla bu yolla açılamaz.
+  const adminSuspensionOverride =
+    deployment.user_is_admin === true &&
+    deployment.service_status === "SUSPENDED" &&
+    deployment.service_is_trial !== true;
+
+    throw new DeployError(
+      deployment.service_is_trial ? "TRIAL_PAYMENT_REQUIRED" : "SERVICE_SUSPENDED",
+      deployment.service_is_trial
+        ? "Deneme süreniz sona erdi; devam etmek için ödeme yapmanız gerekiyor"
+        : "Hizmet askıya alınmış; devam etmek için ödeme yapmanız gerekiyor",
+    );
+  }
+}
+
+async function recordEvent(userId, deploymentId, action, status = "QUEUED", detail = null) {
+  const [event] = await withUser(userId, (tx) => tx`
+    INSERT INTO deployment_events (deployment_id, user_id, action, status, detail, finished_at)
+    VALUES (${deploymentId}, ${userId}, ${action}, ${status}, ${detail}, ${status === "FINISHED" ? new Date() : null})
+    RETURNING *
+  `);
+  return event;
+}
+
+/** Derlemeyi tetikler. */
+export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
+
   try {
+    throw error;
   }
 }
 
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+/**
+ */
+}
 
+function assertCustomDomainTarget(deployment) {
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() === "SERVICE") {
+    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Bu kaynak türünde özel alan adı desteklenmiyor");
+  }
+  if (!deployment.domain || !deployment.coolify_app_uuid) {
+    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Dağıtımın yönetilen alan adı bulunamadı");
+  }
+}
 
+function assertCustomDomainEligible(deployment) {
+  assertCustomDomainTarget(deployment);
+    throw new DeployError(
+      "CUSTOM_DOMAIN_TRIAL_FORBIDDEN",
+      "Özel alan adı 14 günlük deneme paketinde kullanılamaz",
+    );
   }
-  }
-
-  }
+  assertServiceOperable(deployment);
 }
 
 /** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */
@@ -479,8 +583,6 @@ export async function syncStatus(userId, deploymentId) {
 
   if (build === "in_progress" || build === "running") {
   }
-
-    await releaseBuildSlot(userId, deploymentId);
     });
   }
 
@@ -627,9 +729,20 @@ export async function getBuild(userId, deploymentId, buildId) {
     if (!event) throw new DeployError("BUILD_NOT_FOUND", "İşlem kaydı bulunamadı");
   }
 
-
+  if (!COOLIFY_BUILD_ID.test(String(buildId || ""))) {
     throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   }
+
+  // Kimliği bilinen başka bir müşterinin build kaydı doğrudan Coolify'dan
+  // okunamasın. Önce build'in gerçekten bu uygulamanın listesinde olduğunu
+  // kanıtlıyoruz; uygulama adı kullanıcı tarafından değiştirilebildiği için
+  // yalnız `application_name` karşılaştırması güvenilir bir sahiplik sınırı
+  // değildir.
+  const listed = Array.isArray(listedRaw) ? listedRaw : (listedRaw?.deployments ?? []);
+  if (!listed.some((entry) => entry.deployment_uuid === buildId)) {
+    throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
+  }
+
 
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, [buildId]);
   return toBuild(raw, { withLog: true, source: sources.get(buildId) });

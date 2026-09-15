@@ -9,6 +9,14 @@ function redactEnvironmentAssignment(whole, prefix, key) {
 
   let text = String(value || "");
 
+  // Loglar React tarafında yalnız text node olarak çizilir; yine de terminal
+  // kontrol/bidi karakterlerini burada atarak görünmez yön değiştirme,
+  // sahte satır ve kopyala-yapıştır yanıltmalarını engelliyoruz. Satır sonu
+  // ve tab teşhis için korunur.
+  text = text
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/[\u202a-\u202e\u2066-\u2069]/g, "");
+
   // Docker/Compose shell argümanları. Değer tek tırnak, çift tırnak veya
   // Coolify'nin kaçırdığı `''\\''` dizisi olsa da boşluğa kadar tek argüman
   // olduğu için tamamını maskeleriz.
@@ -27,5 +35,7 @@ function redactEnvironmentAssignment(whole, prefix, key) {
 
   // Shell/JSON env dökümlerindeki hassas anahtarların değerlerini de kapat.
 
-  return text;
+  // Sağlayıcının beklenmedik büyüklükte yanıtıyla admin tarayıcısının
+  // kilitlenmesini önle. Son kısım genellikle gerçek hata sebebini taşır.
+  return text.length > 500_000 ? `[...log truncated...]\n${text.slice(-500_000)}` : text;
 }
