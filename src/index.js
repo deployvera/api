@@ -560,6 +560,7 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
+});
 
 router.post(
   "/contact",
@@ -1102,6 +1103,7 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 });
 
 
+
 router.post(
   async (req, res) => {
     try {
@@ -1141,8 +1143,10 @@ router.post(
 
 /**
  */
-  }
 
+});
+
+  try {
   } catch (error) {
   }
 });
@@ -1162,24 +1166,44 @@ router.post(
 });
 
   try {
-  }
 });
-
 
   try {
-  } catch (error) {
   }
 });
 
 
+// ------------------------------------------------------ katalog ve hizmetler ---
 
-});
-});
-});
-});
-});
+/**
+ * Ürün kataloğu. Herkese açık — fiyatlar zaten pazarlama sayfasında.
+ * Panelin satın alma ekranı tutarları BURADAN okumalı ki gösterilen fiyatla
+ * kesilen fatura aynı olsun.
+ */
+router.get("/plans", async (req, res) => {
+  try {
+    const publicCategories = new Set(["shared", "container", "vps", "vds", "domain"]);
+    const category = req.query.category ? String(req.query.category).toLowerCase() : null;
+    if (category && !publicCategories.has(category)) {
+      return res.status(400).json({ status: "Invalid plan category", code: "INVALID_CATEGORY" });
+    }
+    // Pasif paketler yalnızca belirli bir kategori vitrini istendiğinde
+    // gösterilebilir. Sipariş ucu yine `active=true` şartıyla plan bulur;
+    // yani vitrindeki “Yakında” kartı API çağrısı değiştirilerek satın alınamaz.
+    const includeUnavailable = Boolean(category && req.query.includeUnavailable === "true");
+      listPlans({
+        category,
+        includeUnavailable,
+      }),
+      founderOfferStatus(),
+    ]);
+    res.json({ status: "ok", plans, founderOffer });
+  } catch (error) {
+    res.status(500).json({ status: "Error listing plans", error: error.message });
+  }
 });
 
+/** Kullanıcının hizmetleri. Satırları RLS sınırlıyor. */
 router.get("/services", requireAuth, async (req, res) => {
   try {
   } catch (error) {
@@ -1215,7 +1239,6 @@ router.get("/services/trial", requireAuth, async (req, res) => {
  *
  */
   try {
-    assertPurchaseProfileComplete(purchaseProfile);
     const service = await createTrialService(req.user.id, req.user.email, {
       planId: req.body.planId,
       label: req.body.label ?? null,
@@ -1231,13 +1254,6 @@ router.get("/services/trial", requireAuth, async (req, res) => {
     });
     res.status(201).json({ status: "Trial started", service });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({
-        status: error.message,
-        code: error.code,
-        missingFields: error.missingFields,
-      });
-    }
     if (error instanceof TrialError) {
       return res.status(400).json({ status: error.message, code: error.code });
     }
@@ -1539,7 +1555,6 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
-    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
     let status = 400;
     if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
   }
@@ -1802,6 +1817,7 @@ const deploymentProviderReadLimiter = rateLimit({
   try {
 });
 
+router.post(
   "/tickets",
   requireAuth,
   ticketCreateLimiter,

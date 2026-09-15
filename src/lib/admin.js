@@ -88,6 +88,12 @@ export const counts = async () => {
 };
 
 
+/**
+ * Tek kullanıcı. Kimlik/vergi numarası rutin yönetici yanıtına eklenmez.
+ * Yalnız hukuki talep açıklaması alan, ayrıca denetlenen disclosure ucunun
+ * açıkça istemesi hâlinde çözülür.
+ */
+export async function getUser(userId, { includeSensitiveIdentity = false } = {}) {
   const [user] = await sql`SELECT * FROM admin_get_user(${userId})`;
   if (!user) return undefined;
 
@@ -95,6 +101,10 @@ export const counts = async () => {
     ...user,
     phone: decrypt(user.phone, "users.phone"),
     address: decrypt(user.address, "users.address"),
+    social_security_number: includeSensitiveIdentity
+      ? decrypt(user.social_security_number, "users.social_security_number")
+      : null,
+    has_identity_record: Boolean(user.social_security_number),
   };
 }
 
