@@ -560,6 +560,7 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
+
 router.post(
   "/contact",
   publicContactLimiter,
@@ -1161,11 +1162,9 @@ router.post(
 });
 
   try {
-});
-
-  try {
   }
 });
+
 
   try {
   } catch (error) {
@@ -1540,8 +1539,38 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
+    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
+    let status = 400;
+    if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
+  }
+  if (error.name === "CoolifyError") {
+    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
+  }
+  console.error("[deploy]", error);
+  return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
+}
 
+function githubErrorResponse(res, error) {
+  if (error instanceof github.GitHubError) {
+    const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
+  }
+  console.error("[github]", error);
+  return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
+}
 
+function gitlabErrorResponse(res, error) {
+  if (error instanceof gitlab.GitLabError) {
+    const status = error.code === "GITLAB_NOT_CONFIGURED" ? 503
+      : error.code === "GITLAB_UNAVAILABLE" ? 502
+          : 400;
+    return res.status(status).json({ status: "GitLab operation failed", code: error.code });
+  }
+  console.error("[gitlab]", error);
+  return res.status(500).json({ status: "GitLab operation failed", code: "GITLAB_FAILED" });
+}
+
+const githubConnectLimiter = rateLimit({
+  name: "github-connect",
   max: 10,
   windowSeconds: 3600,
   keyFrom: (req) => req.user.id,
@@ -1689,100 +1718,24 @@ const deploymentProviderReadLimiter = rateLimit({
   }
 });
 
-router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
-  try {
-    if (!deployment) {
-      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
-    }
-    res.json({ status: "ok", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Görünen proje adı ile git deposu/dalını güvenli biçimde günceller. */
-router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["name", "repoUrl"]), async (req, res) => {
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
 });
 
   try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
 });
 
   try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Tek derlemenin kaydı — asıl kayıt metni burada. */
-  try {
-    res.json({
-      status: "ok",
     });
   } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
- * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
- */
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
   try {
-    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
-/**
- * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
- *
- * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
- * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
- */
+});
+
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1796,33 +1749,59 @@ router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, de
 });
 
   try {
-    res.json({ status: "Deployment removed" });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-// --------------------------------------------------------------- destek ---
-
-const ticketCreateLimiter = rateLimit({
-  name: "ticket-create", max: 10, windowSeconds: 3600,
-  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
-});
-const ticketReplyLimiter = rateLimit({
-  name: "ticket-reply", max: 30, windowSeconds: 600,
-  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
-});
-
-router.get("/tickets", requireAuth, async (req, res) => {
   try {
-    res.json({ status: "ok", tickets: await listTickets(req.user.id) });
   } catch (error) {
-    console.error("[tickets] listeleme başarısız", error);
-    res.status(500).json({ status: "Error", code: "TICKETS_UNAVAILABLE" });
+    deployErrorResponse(res, error);
   }
 });
 
-router.post(
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+
+});
+
+  try {
+});
+
   "/tickets",
   requireAuth,
   ticketCreateLimiter,

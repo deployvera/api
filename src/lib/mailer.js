@@ -465,6 +465,25 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   return { delivered: true };
 }
 
+/** Yönetici dağıtım detayından müşteriye gönderilen teknik destek mesajı. */
+  const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
+  const safeMessage = String(message).trim().slice(0, 4000);
+  const panelUrl = `${PANEL}/clientarea/deployments/${deployment.id}`;
+  const html = layout({
+    theme,
+    body: (c) => `
+  });
+
+    return { delivered: false };
+  }
+    to,
+    subject: safeSubject,
+    text,
+    html,
+  });
+  return { delivered: true, messageId: info.messageId };
+}
+
 /** Hesap gerektirmeyen iletişim formu. Yanıt düğmesi doğrudan ziyaretçiye gider. */
   const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
   const text = `Gönderen: ${name} <${email}>\nDil: ${lang}\n\n${message}`;
