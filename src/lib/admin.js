@@ -60,10 +60,14 @@ export function requireAdminUnlocked(req, res, next) {
 }
 
 /**
+ * Kilidin ÜSTÜNE, hassas veri erişimleri ve yazımlar için ayrıca
+ * tazelenmiş bir onay ister.
  *
  * Kilit 30 dakika açık kalıyor; o pencerede tarayıcı sekmesi başkasının
  * eline geçerse fiyat değiştirebilir, hizmet kapatabilir, fatura iade
  * edebilirdi. Bu yüzden fiyat/durum/fatura gibi geri dönüşü zor
+ * işlemlerde ve kişisel/teknik ayrıntı okumalarında şifre + TOTP ayrıca
+ * isteniyor (bkz. /admin/reauth) —
  * 404 değil 401 dönüyor çünkü buraya yalnızca zaten kilidi açmış bir
  * yönetici düşer, gizlenecek bir şey yok, panelin "kod iste" ekranını
  * gösterebilmesi gerekiyor.

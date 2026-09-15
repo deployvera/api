@@ -1100,87 +1100,70 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
   }
 });
 
+/** Şifre politikası durumu ve kullanıcı tercihi. */
+router.get("/password-policy", requireAuth, async (req, res) => {
+  try {
+    const policy = await passwordPolicy(req.user.id);
+    res.json({
+      status: "ok",
+      ...policy,
+      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
+      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
+      minLength: await minLengthForUser(req.user.id),
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+router.post("/password-policy", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok" });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
 });
 
 
 
-router.post(
-  async (req, res) => {
-    try {
-        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
-      }
+/**
+ */
 
-    } catch (error) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
-      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
     }
-  },
-);
-
-  try {
-    });
-  } catch (error) {
-  }
-
-
-
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-  try {
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
+
+
+
+
 });
 
   try {
-    });
+});
+
+  try {
+});
+
+  try {
+});
+
+/** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
   }
 });
+
+
 
 /**
  */
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-    });
-  } catch (error) {
-  }
-});
-
-
-
-
-});
-
-  try {
-});
-
-  try {
-});
-
-  try {
-  }
-});
-
-
-// ------------------------------------------------------ katalog ve hizmetler ---
-
-/**
- * Ürün kataloğu. Herkese açık — fiyatlar zaten pazarlama sayfasında.
- * Panelin satın alma ekranı tutarları BURADAN okumalı ki gösterilen fiyatla
- * kesilen fatura aynı olsun.
- */
-router.get("/plans", async (req, res) => {
   try {
     const publicCategories = new Set(["shared", "container", "vps", "vds", "domain"]);
     const category = req.query.category ? String(req.query.category).toLowerCase() : null;
@@ -1551,10 +1534,27 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 });
 
   try {
+    if (service.status !== "CANCELLED") {
+      return res.status(409).json({ status: "Cancel service before deleting resources", code: "SERVICE_NOT_CANCELLED" });
+    }
+    if (!terminated) {
+      throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
+    }
+    res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
+/**
+ * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
+ * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
+ */
+function deployErrorResponse(res, error) {
+  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
+    // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
+    // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
+    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
     let status = 400;
     if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
   }
@@ -1780,87 +1780,29 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
+});
+
+  try {
+});
+
+});
+
+  }
+});
+
+  try {
+});
+
+  try {
+  }
+});
+
   try {
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-/**
- * Başlat / durdur / yeniden başlat.
- *
- * Express 5 yol tanımında satır içi düzenli ifadeyi (`:action(a|b)`)
- * desteklemiyor; üç ayrı yol hem çalışıyor hem daha okunur.
- */
-for (const action of ["start", "stop", "restart"]) {
-  router.post(`/deployments/:id/${action}`, requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
-    try {
-      res.json({ status: `Deployment ${action}`, deployment });
-    } catch (error) {
-      deployErrorResponse(res, error);
-    }
-  });
-}
-
-/** Coolify'daki gerçek durumu okuyup kaydı tazeler. */
-router.post("/deployments/:id/sync", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-    const lines = Math.min(Number(req.query.lines) || 200, 1000);
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Derleme geçmişi. Panel bunu hem "hangi commit yayında" hem de
- * "ne kadar sürdü" bilgisi için kullanıyor.
- */
-router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Tek derlemenin kaydı — asıl kayıt metni burada. */
-  try {
-    res.json({
-      status: "ok",
-    });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
- * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
- */
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
- *
- * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
- * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
- */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1874,38 +1816,18 @@ router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnloc
 });
 
   try {
-    res.json({ status: "Deployment removed" });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-// --------------------------------------------------------------- destek ---
 
-const ticketCreateLimiter = rateLimit({
-  name: "ticket-create", max: 10, windowSeconds: 3600,
-  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
-const ticketReplyLimiter = rateLimit({
-  name: "ticket-reply", max: 30, windowSeconds: 600,
-  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
 });
 
-router.get("/tickets", requireAuth, async (req, res) => {
   try {
-    res.json({ status: "ok", tickets: await listTickets(req.user.id) });
-  } catch (error) {
-    console.error("[tickets] listeleme başarısız", error);
-    res.status(500).json({ status: "Error", code: "TICKETS_UNAVAILABLE" });
-  }
 });
 
-router.post(
-  "/tickets",
-  requireAuth,
-  ticketCreateLimiter,
-  reqBody(["department", "priority", "subject", "message"]),
-  async (req, res) => {
     try {
       const ticket = await createTicket(req.user.id, req.body, { customerEmail: req.user.email });
       res.status(201).json({ status: "Ticket created", ticket });
