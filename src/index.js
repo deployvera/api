@@ -1060,6 +1060,10 @@ router.get("/plans", async (req, res) => {
     // gösterilebilir. Sipariş ucu yine `active=true` şartıyla plan bulur;
     // yani vitrindeki “Yakında” kartı API çağrısı değiştirilerek satın alınamaz.
     const includeUnavailable = Boolean(category && req.query.includeUnavailable === "true");
+      listPlans({
+        category,
+        includeUnavailable,
+      }),
       founderOfferStatus(),
     ]);
     res.json({ status: "ok", plans, founderOffer });
@@ -1428,8 +1432,7 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
-  if (error.name === "CoolifyError") {
-    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
+    });
   }
   console.error("[deploy]", error);
   return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
@@ -1699,8 +1702,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   try {
 });
 
-router.post(
-  "/tickets",
   requireAuth,
   ticketCreateLimiter,
   reqBody(["department", "priority", "subject", "message"]),

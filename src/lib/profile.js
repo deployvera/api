@@ -97,7 +97,12 @@ export async function updateProfile(userId, input) {
       if (phoneDigits && (phoneDigits.length < 10 || phoneDigits.length > 15)) {
         throw new ProfileError("PROFILE_PHONE_INVALID");
       }
+      const identityDocument = own(input, "socialSecurityNumber")
+        ? (isTurkeyCountry(country) ? normalizeNationalId(nationalIdPlain) : normalizeIdentityDocument(nationalIdPlain))
         : null;
+      if (own(input, "socialSecurityNumber") && nationalIdPlain && (
+      )) {
+        throw new ProfileError(isTurkeyCountry(country) ? "PROFILE_NATIONAL_ID_INVALID" : "PROFILE_IDENTITY_DOCUMENT_INVALID");
       }
 
       let birthdate = current.birthdate;

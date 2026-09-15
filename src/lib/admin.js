@@ -127,6 +127,8 @@ export const listPlansAll = () => sql`SELECT * FROM admin_list_plans()`;
 
 export async function updatePlan(planId, input) {
     SELECT * FROM admin_update_plan(
+      ${planId}, ${input.monthlyPrice}, ${input.yearlyPrice},
+      ${input.monthlyPriceUsd}, ${input.yearlyPriceUsd}, ${input.active},
       ${input.cpuLimit ?? null}, ${input.memoryMb ?? null}, ${input.diskGb ?? null},
       ${input.appQuota ?? null}
     )

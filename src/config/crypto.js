@@ -135,4 +135,6 @@ export function phoneIndex(value) {
 
 /** TC kimlik için normalize + kör indeks. */
 export function nationalIdIndex(value) {
+  const normalized = String(value || "").trim().toUpperCase().replace(/[\s-]+/g, "");
+  return blindIndex(normalized || null);
 }

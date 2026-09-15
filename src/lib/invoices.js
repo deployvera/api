@@ -3,6 +3,7 @@ import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 import { sendInvoiceMail, sendPaymentMail, sendOverdueMail, sendSuspendedMail } from "./mailer.js";
 import * as iyzico from "./iyzico.js";
+import { isTurkeyCountry, normalizeIdentityDocument } from "./billing-region.js";
 
 /**
  * Faturalar ve ödemeler.
@@ -174,6 +175,8 @@ function iyzicoGsmNumber(phone) {
  * ve kullanıcı profiline yönlendirilir (bkz. index.js /invoices/:id/pay).
  */
 function iyzicoParty(profile, ip) {
+  const identityNumber = isTurkeyCountry(profile.country)
+    : normalizeIdentityDocument(profile.social_security_number);
   const phone = normalizePhone(profile.phone);
 
   if (

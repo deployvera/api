@@ -1,5 +1,6 @@
 import { withUser } from "./db-context.js";
 import { findPlan } from "./services.js";
+import { currencyForCountry } from "./billing-region.js";
 
 // DB'deki trial_days katalog sunumu için kullanılır; bu sabit, bir yönetici
 // yanlışlıkla başka plana süre yazsa bile API'nin deneme açmamasını sağlar.
@@ -86,6 +87,12 @@ export function isDisposableEmail(rawEmail) {
   const trialEndsAt = new Date(now.getTime() + Number(plan.trial_days) * 24 * 60 * 60 * 1000);
 
   const rows = await withUser(userId, async (tx) => {
+    const [{ country }] = await tx`SELECT country FROM users`;
+    const currency = currencyForCountry(country);
+    const recurringPrice = currency === "USD" ? plan.monthly_price_usd : plan.monthly_price;
+    if (recurringPrice == null) {
+      throw new TrialError("PLAN_CURRENCY_UNAVAILABLE", "Bu para birimi için fiyat henüz belirlenmedi");
+    }
     `;
       throw new TrialError(
         "TRIAL_ALREADY_USED",
@@ -101,6 +108,7 @@ export function isDisposableEmail(rawEmail) {
       )
       VALUES (
         ${userId}, ${plan.id}, ${label}, 'ACTIVE', 'MONTHLY',
+        ${Number(recurringPrice)}, ${currency},
         ${plan.cpu_limit}, ${plan.memory_mb}, ${plan.disk_gb}, ${plan.app_quota},
         ${now}, ${trialEndsAt}, true
       )

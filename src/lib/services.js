@@ -12,12 +12,17 @@ import { withUser } from "./db-context.js";
 const CYCLES = new Set(["MONTHLY", "YEARLY"]);
 
 /** Katalog yıllık fiyatı aylık eşdeğer tutar; fatura dönem toplamını ister. */
+export function priceForBillingCycle(plan, cycle, currency = "TRY") {
 }
 
+export function listPlans({ category = null, includeUnavailable = false, currency = "TRY" } = {}) {
   return sql`
+    SELECT id, category, kind, name,
+           ${currency}::text AS currency,
     FROM plans
     WHERE (${includeUnavailable} OR active = true)
       AND (${category}::text IS NULL OR category = ${category})
+      AND (${currency} <> 'USD' OR (monthly_price_usd IS NOT NULL AND yearly_price_usd IS NOT NULL))
     ORDER BY sort_order
   `;
 }
@@ -98,6 +103,8 @@ export async function createService(
   // `yearly_price` katalogda yıllık taahhüdün AYLIK eşdeğeridir. Hizmet ve
   // fatura satırında ise dönemin tamamı tutulur; aksi hâlde yıllık sipariş
   // yanlışlıkla yalnızca tek aylık tutarla açılır.
+  const [{ country }] = await withUser(userId, (tx) => tx`SELECT country FROM users`);
+  const baseUnitPrice = priceForBillingCycle(plan, cycle, currency);
   const now = new Date();
 
   /*
@@ -135,6 +142,7 @@ export async function createService(
       )
       VALUES (
         ${userId}, ${plan.id}, ${label}, ${active ? "ACTIVE" : "PENDING"}, ${cycle},
+        ${unitPrice}, ${currency}, ${cpuLimit}, ${memoryMb},
         ${diskGb}, ${appQuota}, ${discountPercent},
         ${active ? now : null}, ${active ? periodEnd(cycle, now) : null}
       )
