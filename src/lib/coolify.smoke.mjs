@@ -96,6 +96,10 @@ if (metadata.domain !== "https://demo.deployvera.com" || metadata.autoDeploy !==
   console.error("✗ Coolify uygulama metadatası normalize edilemedi");
   process.exit(1);
 }
+if (metadata.domains.length !== 1 || metadata.domains[0] !== "https://demo.deployvera.com") {
+  console.error("✗ Coolify alan adı listesi normalize edilemedi");
+  process.exit(1);
+}
 const invalidMetadata = client.applicationMetadata({
   fqdn: "javascript:alert(1)",
   settings: { is_auto_deploy_enabled: "true" },

@@ -138,17 +138,23 @@ export function buildSlug(name) {
     await tx`
     `;
   });
-}
 
-  await withUser(userId, (tx) => tx`
 }
 
   }
+
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments
+          updated_at = NOW()
+    `);
+    `);
+  }
+}
+
 }
 
   `);
 }
-
 
   }
 }
@@ -186,46 +192,6 @@ export function buildSlug(name) {
     );
   }
 
-      console.warn(`[deploy] durdurulamadı (${targets[index].id}): ${result.reason?.message}`);
-    }
-  });
-  return results;
-}
-
-/**
- * Coolify'daki gerçek durumu okuyup bizim kaydı günceller.
- *
- * Yalnızca uygulama durumuna bakmak yetmiyor ve bu bir tuzak: Coolify'da
- * "start" çağrısı konteyneri başlatmakla kalmıyor, tam bir dağıtım kuyruğa
- * alıyor ("Deployment request queued"). O dağıtım sürerken uygulama hâlâ
- * `exited` görünüyor. Sadece ona bakan bir eşleme, işlem daha başlamadan
- * "durduruldu" der; panel de geçiş hali kalmadı sanıp yoklamayı bırakır ve
- * konteyner ayağa kalksa bile ekran güncellenmez.
- *
- * Bu yüzden önce son DAĞITIM kaydına bakıyoruz (sırada/sürüyor/bitti),
- * uygulama durumunu ancak dağıtım bittiğinde belirleyici sayıyoruz.
- */
-export async function syncStatus(userId, deploymentId) {
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-
-  const isService = deployment.coolify_resource_kind === "SERVICE";
-  const [app, builds] = await Promise.all([
-    coolify.getResource(deployment.coolify_resource_kind, deployment.coolify_app_uuid),
-    isService
-      ? Promise.resolve([])
-  ]);
-
-  if (!isService) {
-  }
-
-  const list = Array.isArray(builds) ? builds : (builds?.deployments ?? []);
-  // Liste en yeniden eskiye geliyor.
-  const latest = list[0];
-  const build = String(latest?.status || "").toLowerCase();
-
-  if (build === "in_progress" || build === "running") {
-  }
     });
   }
 

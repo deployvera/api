@@ -246,6 +246,7 @@ export function applicationMetadata(application) {
     .filter(Boolean);
 
   let domain;
+  const domains = [];
   for (const candidate of candidates) {
     try {
       const url = new URL(candidate);
@@ -255,6 +256,9 @@ export function applicationMetadata(application) {
         !url.password &&
         candidate.length <= 500
       ) {
+        const normalized = candidate.replace(/\/+$/, "");
+        domains.push(normalized);
+        domain ??= normalized;
       }
     } catch {
       // Geçersiz sağlayıcı verisi paneldeki son bilinen alan adını ezmesin.
@@ -264,6 +268,7 @@ export function applicationMetadata(application) {
   const autoDeploy = application?.settings?.is_auto_deploy_enabled;
   return {
     ...(domain ? { domain } : {}),
+    ...(domains.length ? { domains } : {}),
     ...(typeof autoDeploy === "boolean" ? { autoDeploy } : {}),
   };
 }
@@ -298,6 +303,7 @@ export function applicationMetadata(application) {
       name,
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
+      instant_deploy: false,
     },
 }
 
