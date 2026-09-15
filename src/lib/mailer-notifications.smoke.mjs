@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 const {
   adminServiceOrderTemplate,
+  adminTicketActivityTemplate,
   complimentaryExpiryTemplate,
   deploymentFailureTemplate,
   loginAlertTemplate,
@@ -34,6 +35,34 @@ assert.match(order.text, /customer@example\.com/);
 assert.match(order.text, /DV-2026-0003/);
 assert.match(order.text, /118,80 ₺/);
 assert.match(order.text, /Ödeme bekliyor/);
+
+const ticketCreated = adminTicketActivityTemplate({
+  ticket: {
+    id: "ticket-1",
+    number: 42,
+    subject: "Sunucu <script>alert(1)</script>\r\nBcc: attacker@example.com",
+    department: "TECHNICAL",
+    priority: "HIGH",
+  },
+  customerEmail: "customer@example.com",
+  activity: "CREATED",
+  message: "Yardım <img src=x onerror=alert(1)>",
+});
+assert.doesNotMatch(ticketCreated.subject, /\r|\n/);
+assert.match(ticketCreated.text, /customer@example\.com/);
+assert.match(ticketCreated.text, /tiramisu\/tickets\/ticket-1/);
+assert.match(ticketCreated.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+assert.match(ticketCreated.html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+assert.doesNotMatch(ticketCreated.html, /<img src=x/);
+
+const ticketReply = adminTicketActivityTemplate({
+  ticket: { id: "ticket-1", number: 42, subject: "Sunucu", department: "TECHNICAL", priority: "NORMAL" },
+  customerEmail: "customer@example.com",
+  activity: "CUSTOMER_REPLY",
+  message: "Yeni yanıt",
+});
+assert.match(ticketReply.subject, /müşteri yanıtı/);
+assert.match(ticketReply.text, /Yeni yanıt/);
 
 const login = loginAlertTemplate({
   name: "Ada <script>",

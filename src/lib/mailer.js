@@ -354,26 +354,89 @@ export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt
 
 export const sendAdminTrialStartedMail = (options) =>
 
+/** Yeni talep ve müşteri yanıtı için yönetici operasyon bildirimi. */
+export function adminTicketActivityTemplate({ ticket, customerEmail, activity, message }) {
+  const subjectLabel = String(ticket.subject || "Destek talebi")
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .slice(0, 160);
+  const created = activity === "CREATED";
+  const title = created ? "Yeni destek talebi" : "Destek talebine müşteri yanıtı";
+  const department = {
+    TECHNICAL: "Teknik",
+    SALES: "Satış",
+    BILLING: "Faturalama",
+  }[ticket.department] || ticket.department || "Belirtilmedi";
+  const priority = {
+    LOW: "Düşük",
+    NORMAL: "Normal",
+    HIGH: "Yüksek",
+  }[ticket.priority] || ticket.priority || "Normal";
+  const safeMessage = String(message || "").trim().slice(0, 2000);
+  const text = `${title}\n\nTalep: ${number}\nKonu: ${subjectLabel}\nMüşteri: ${customerEmail}\nDepartman: ${department}\nÖncelik: ${priority}\n\n${safeMessage}\n\n${adminUrl}\n`;
+  const html = layout({
+    lang: "tr",
+    body: (c) => `
+      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 20px;border-collapse:collapse;">
+      </table>
+  });
+}
+
+export const sendAdminTicketActivityMail = (options) =>
+
+/** Tutarı okunur biçime çevirir; e-postada Intl'e güvenmiyoruz. */
+const money = (amount, currency = "TRY") => {
+  const value = Number(amount).toFixed(2).replace(".", ",");
+  return currency === "TRY" ? `${value} ₺` : `${value} ${currency}`;
 };
 
+        <tr>
+      </table>`;
 
+/** Yeni fatura bildirimi. */
+export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
+  const tr = lang !== "en";
+    ? "Hizmetiniz için fatura oluşturuldu. Ayrıntıları panelinizden görüntüleyebilirsiniz."
 
 
   const html = layout({
+    theme,
+    lang,
     body: (c) => `
   });
+
 }
 
+/** Ödeme alındı bildirimi. */
+  const tr = lang !== "en";
+    ? "Ödemeniz onaylandı ve hizmetiniz etkinleştirildi. Teşekkür ederiz."
 
 
   const html = layout({
+    theme,
+    lang,
     body: (c) => `
   });
+
 }
 
+/** Vadesi geçmiş, hâlâ ödenmemiş fatura hatırlatması. */
+export function overdueTemplate({ invoice, lang, theme, panelUrl }) {
+  const tr = lang !== "en";
+
+  const text = `${title}
+
+${lead}
+
+${panelUrl}
+`;
 
   const html = layout({
+    theme,
+    lang,
     body: (c) => `
+  });
+
 }
 
 /** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
@@ -424,6 +487,8 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   return { subject: copy.title, text, html };
 }
 
+  const panelUrl = `${PANEL}/clientarea/services/${service.id}`;
+  const { subject, text, html } = complimentaryExpiryTemplate({
   });
     return { delivered: false };
   }

@@ -1,5 +1,6 @@
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
+import { sendAdminTicketActivityMail, sendTicketReplyMail } from "./mailer.js";
 
 const DEPARTMENTS = new Set(["TECHNICAL", "SALES", "BILLING"]);
 const PRIORITIES = new Set(["LOW", "NORMAL", "HIGH"]);
@@ -45,6 +46,7 @@ export async function findTicket(userId, ticketId) {
   });
 }
 
+export async function createTicket(userId, input, { customerEmail } = {}) {
   if (!DEPARTMENTS.has(department)) throw new TicketError("TICKET_DEPARTMENT_INVALID");
   if (!PRIORITIES.has(priority)) throw new TicketError("TICKET_PRIORITY_INVALID");
   if (subject.length < 3 || subject.length > 160) throw new TicketError("TICKET_SUBJECT_INVALID");
@@ -58,8 +60,17 @@ export async function findTicket(userId, ticketId) {
     `;
     return row.id;
   });
+  const ticket = await findTicket(userId, id);
+  void sendAdminTicketActivityMail({
+    ticket,
+    customerEmail,
+    activity: "CREATED",
+    message: body,
+  }).catch((error) => console.error(`[ticket] yeni talep yönetici e-postası gönderilemedi: ${error.message}`));
+  return ticket;
 }
 
+export async function addCustomerReply(userId, ticketId, value, { customerEmail } = {}) {
   if (!UUID.test(String(ticketId))) throw new TicketError("TICKET_NOT_REPLYABLE");
   const body = validateBody(value);
   const ok = await withUser(userId, async (tx) => {
@@ -67,6 +78,14 @@ export async function findTicket(userId, ticketId) {
     return row.ok;
   });
   if (!ok) throw new TicketError("TICKET_NOT_REPLYABLE");
+  const ticket = await findTicket(userId, ticketId);
+  void sendAdminTicketActivityMail({
+    ticket,
+    customerEmail,
+    activity: "CUSTOMER_REPLY",
+    message: body,
+  }).catch((error) => console.error(`[ticket] müşteri yanıtı yönetici e-postası gönderilemedi: ${error.message}`));
+  return ticket;
 }
 
 export async function adminListTickets({ status = null, limit = 100 } = {}) {

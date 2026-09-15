@@ -1733,24 +1733,134 @@ const deploymentProviderReadLimiter = rateLimit({
   }
 });
 
+router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
+  try {
+    if (!deployment) {
+      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
+    }
+    res.json({ status: "ok", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Görünen proje adı ile git deposu/dalını güvenli biçimde günceller. */
+router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["name", "repoUrl"]), async (req, res) => {
+  try {
+    res.json({ status: "Deployment updated", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Derlemeyi tetikler (yeniden dağıt). */
+  try {
+      force: req.body?.force === true,
+    });
+    res.json({ status: "Deployment triggered", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Seçili dalda yapılan push'ların otomatik olarak yayınlanmasını aç/kapat. */
+router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["enabled"]), async (req, res) => {
+  if (typeof req.body.enabled !== "boolean") {
+    return res.status(400).json({ status: "enabled must be boolean", code: "AUTO_DEPLOY_INVALID" });
+  }
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Başlat / durdur / yeniden başlat.
+ *
+ * Express 5 yol tanımında satır içi düzenli ifadeyi (`:action(a|b)`)
+ * desteklemiyor; üç ayrı yol hem çalışıyor hem daha okunur.
+ */
+for (const action of ["start", "stop", "restart"]) {
+  router.post(`/deployments/:id/${action}`, requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
+    try {
+      res.json({ status: `Deployment ${action}`, deployment });
+    } catch (error) {
+      deployErrorResponse(res, error);
+    }
+  });
+}
+
+/** Coolify'daki gerçek durumu okuyup kaydı tazeler. */
+router.post("/deployments/:id/sync", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+    const lines = Math.min(Number(req.query.lines) || 200, 1000);
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Derleme geçmişi. Panel bunu hem "hangi commit yayında" hem de
+ * "ne kadar sürdü" bilgisi için kullanıyor.
+ */
+router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Tek derlemenin kaydı — asıl kayıt metni burada. */
+  try {
+    res.json({
+      status: "ok",
     });
   } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
+ * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
+ */
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
   try {
+    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
-});
-
+/**
+ * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
+ *
+ * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
+ * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
+ */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1764,57 +1874,30 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
+    res.json({ status: "Deployment removed" });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
+// --------------------------------------------------------------- destek ---
+
+const ticketCreateLimiter = rateLimit({
+  name: "ticket-create", max: 10, windowSeconds: 3600,
+  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
+});
+const ticketReplyLimiter = rateLimit({
+  name: "ticket-reply", max: 30, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
+});
+
+router.get("/tickets", requireAuth, async (req, res) => {
   try {
+    res.json({ status: "ok", tickets: await listTickets(req.user.id) });
   } catch (error) {
-    deployErrorResponse(res, error);
+    console.error("[tickets] listeleme başarısız", error);
+    res.status(500).json({ status: "Error", code: "TICKETS_UNAVAILABLE" });
   }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-
-});
-
-  try {
 });
 
 router.post(
@@ -1824,6 +1907,7 @@ router.post(
   reqBody(["department", "priority", "subject", "message"]),
   async (req, res) => {
     try {
+      const ticket = await createTicket(req.user.id, req.body, { customerEmail: req.user.email });
       res.status(201).json({ status: "Ticket created", ticket });
     } catch (error) {
       if (error instanceof TicketError) {
@@ -1853,6 +1937,9 @@ router.post(
   reqBody(["message"]),
   async (req, res) => {
     try {
+      const ticket = await addCustomerReply(req.user.id, req.params.id, req.body.message, {
+        customerEmail: req.user.email,
+      });
       res.status(201).json({ status: "Reply sent", ticket });
     } catch (error) {
       if (error instanceof TicketError) {
