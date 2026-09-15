@@ -303,7 +303,6 @@ export function applicationMetadata(application) {
       name,
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
-      instant_deploy: false,
     },
 }
 
@@ -357,9 +356,18 @@ export const createPrivateKey = (name, privateKey) =>
 export const deletePrivateKey = (uuid) => request(`/security/keys/${uuid}`, { method: "DELETE" });
 
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
-/** Git push tetikleyicisini Coolify'da açar/kapatır. */
   request(`/applications/${uuid}`, {
     method: "PATCH",
+  });
+/** Depo/dal ayarlarını Coolify'daki uygulamayla tek istekte eşitler. */
+export const setApplicationSource = (uuid, { repoUrl, branch, githubAppUuid }) =>
+  request(`/applications/${uuid}`, {
+    method: "PATCH",
+    body: {
+      ...(repoUrl ? { git_repository: repoUrl } : {}),
+      git_branch: branch,
+      ...(repoUrl ? { is_preserve_repository_enabled: false } : {}),
+    },
   });
 /** Birincil ve alternatif alan adlarını Coolify/Traefik yapılandırmasına yazar. */
 export const setApplicationDomains = (uuid, domains) =>

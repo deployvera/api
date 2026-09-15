@@ -81,11 +81,26 @@ export class DeployError extends Error {
  * vermek Coolify worker'ını iç ağa karşı SSRF/port tarama aracına çevirirdi.
  */
 export function normalizeRepoUrl(input) {
+}
 
+function normalizeBranch(input) {
+  const branch = String(input || "main").trim().slice(0, 100);
   if (
+    !/^[a-z0-9][a-z0-9._/-]*$/i.test(branch) ||
+    branch.includes("..") || branch.includes("//") ||
+    branch.endsWith("/") || branch.endsWith(".")
   ) {
+    throw new DeployError("BRANCH_INVALID", "Git branch adı geçersiz");
   }
+  return branch;
+}
 
+function normalizeDeploymentName(input) {
+  const name = String(input || "").trim().normalize("NFC");
+  if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) {
+    throw new DeployError("DEPLOYMENT_NAME_INVALID", "Proje adı 1-80 karakter olmalı");
+  }
+  return name;
 }
 
 /** DNS etiketi olarak güvenli, çakışmayan bir ad üretir. */
@@ -170,7 +185,6 @@ async function ensureProject(userId, service) {
       throw error;
     }
   }
-  }
   const isStatic = input.isStatic === true;
   if (isStatic && !STATIC_BUILD_PACKS.has(buildPack)) {
     throw new DeployError(
@@ -240,97 +254,69 @@ export async function findDeployment(userId, deploymentId) {
   `);
 }
 
-      FOR UPDATE OF d
-    `;
-    await tx`
-      UPDATE deployments
-      SET status = ${status},
-          last_error = ${extra.lastError ?? null},
-          -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
-          -- gerçekten yayına çıkıldığında güncellenmeli.
-          last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
-      WHERE id = ${deploymentId}
-    `;
-      : null;
-  });
-
-  }
-  // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
-  // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
-  return findDeployment(userId, deploymentId);
-}
-
-async function syncApplicationMetadata(userId, deployment, application) {
-  const metadata = coolify.applicationMetadata(application);
-  }
-
-  try {
-    await withUser(userId, (tx) => tx`
-      UPDATE deployments
-          custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
-          updated_at = NOW()
-      WHERE id = ${deployment.id}
-    `);
-  } catch (error) {
-    // Coolify'da elle aynı alan adı birden fazla kaynağa yazılmışsa benzersiz
-    // sahiplik kısıtını gevşetme; diğer metadata yine eşitlensin.
-    if (error?.code !== "23505") throw error;
-    console.warn(`[deploy] özel alan adı içe aktarılamadı (${deployment.id}): alan adı kullanımda`);
-    await withUser(userId, (tx) => tx`
-      UPDATE deployments
-          updated_at = NOW()
-      WHERE id = ${deployment.id}
-    `);
-  }
-}
-
 /**
- * Hizmet ACTIVE değilken (ödeme gecikmesi ya da deneme süresi bitimi
- * yüzünden askıda) yeni bir derleme ya da başlatma/yeniden başlatma
- * başlatılamaz — aksi hâlde askıya alma anlamsız kalır, kullanıcı kaynağı
- * kullanmaya devam eder. `createDeployment` bu kontrolü zaten yapıyordu
- * (bkz. yukarısı); burada `deploy`/`control` için de aynı kural uygulanıyor.
- * `stop` bilerek dışarıda: her zaman durdurulabilmeli.
- *
- * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
- * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
+ * Görünen proje adını ve sonraki derlemenin git kaynağını günceller.
+ * Görünen ad Coolify'ın iç slug'ından ayrı tutulur; böylece yeniden adlandırma
+ * çalışan konteynerin alan adını veya ağ kimliğini değiştirmez.
  */
-  // Yönetici hesabının geçmişte ücretli açılmış kendi hizmeti ödeme cron'u
-  // tarafından askıya alınmış olabilir. Bu hesaplar zaten MFA yönetim
-  // kilidinden geçiyor; yalnızca böyle bir SUSPENDED hizmet için istisna
-  // tanıyoruz. Deneme, iptal ve kalıcı kapatma asla bu yolla açılamaz.
-  const adminSuspensionOverride =
-    deployment.user_is_admin === true &&
-    deployment.service_status === "SUSPENDED" &&
-    deployment.service_is_trial !== true;
+export async function updateDeployment(userId, deploymentId, input) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
-    throw new DeployError(
-      deployment.service_is_trial ? "TRIAL_PAYMENT_REQUIRED" : "SERVICE_SUSPENDED",
-      deployment.service_is_trial
-        ? "Deneme süreniz sona erdi; devam etmek için ödeme yapmanız gerekiyor"
-        : "Hizmet askıya alınmış; devam etmek için ödeme yapmanız gerekiyor",
-    );
+  const name = normalizeDeploymentName(input.name);
+  const repoUrl = normalizeRepoUrl(input.repoUrl);
+  const branch = normalizeBranch(input.branch);
+  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  const repoChanged = repoUrl !== deployment.repo_url;
+  const branchChanged = branch !== deployment.branch;
+
+  if ((repoChanged || branchChanged) && ["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
+    throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
   }
+
+    }
+  } else if (provider === "GITLAB") {
+    if (repoChanged) {
+      // Coolify'ın application PATCH şeması private_key_uuid kabul etmiyor.
+      // Eski repoya özel anahtarı yeni repoya bağlamak çalışmayan kayıt üretir.
+      throw new DeployError(
+        "REPOSITORY_CHANGE_UNSUPPORTED",
+        "Özel GitLab projesinde farklı repo için yeni dağıtım oluşturun",
+      );
+    }
+  } else if (provider !== "PUBLIC") {
+    throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu kaynak türünde depo değiştirilemiyor");
+  }
+
+
 }
 
 }
+
+    }
+  }
 
   try {
   } catch (error) {
-    throw error;
+  }
+}
+
+ */
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  assertServiceOperable(deployment);
+  try {
   }
 }
 
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
-}
 
   }
-}
+  }
 
   }
-  assertServiceOperable(deployment);
 }
 
 /** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */

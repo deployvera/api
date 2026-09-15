@@ -405,60 +405,13 @@ router.post("/webhooks/gitlab/deploy", gitlabDeployWebhookLimiter, async (req, r
 
 
   try {
-    const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
 
-      // Kayıt hatası girişi engellemesin diye ayrık .catch; sonucu beklemiyoruz.
-      void logLogin(user?.id, email, { success: false, reason: "INVALID_CREDENTIALS", ...deviceInfoFrom(req) })
-        .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
-      return res.status(400).json({
-        status: "Invalid email or password",
-        code: "INVALID_CREDENTIALS",
       });
     }
-
-    // Panelin "doğrulama ekranına yönlendir" ile "hesap askıda" durumlarını
-    // ayırt edebilmesi için durumu `code` alanında da veriyoruz; metne göre
-    // dallanmak kırılgan olurdu.
-    if (user.status !== "ACTIVE") {
-      return res.status(400).json({
-        status: "User is not active",
-        code: user.status,
-        email: user.email,
-      });
-    }
-
-    // İkinci faktör kuruluysa oturum HENÜZ açılmıyor. Erişim jetonunu
-    // koddan önce vermek, 2FA'yı tamamen anlamsız kılardı.
-    const mfaState = await mfa.getState(user.id);
-      return res.status(200).json({
-        status: "Second factor required",
-        code: "MFA_REQUIRED",
-        challengeToken: challenge.token,
-        expiresInSeconds: challenge.expiresInSeconds,
-      });
-    }
-
-    // Şifresinin süresi dolmuşsa oturum açılmıyor; önce değiştirmesi gerek.
-    const policy = await passwordPolicy(user.id);
-    if (policy.expired) {
-      return res.status(200).json({
-        status: "Password change required",
-        code: "PASSWORD_CHANGE_REQUIRED",
-        reason: policy.mustChange ? "ADMIN_RESET" : "EXPIRED",
-        changeToken: challenge.token,
-        expiresInSeconds: challenge.expiresInSeconds,
-      });
-    }
-
-    return completeLogin(req, res, user, remember);
   } catch (error) {
-    res.status(500).json({ status: "Error logging in", error: error.message });
   }
 });
 
-const publicContactLimiter = rateLimit({
-  name: "public-contact", max: 5, windowSeconds: 3600, keyFrom: clientIp,
-});
 const newsletterLimiter = rateLimit({
   name: "newsletter", max: 8, windowSeconds: 3600, keyFrom: clientIp,
 });
@@ -1038,7 +991,6 @@ router.post(
 
 
 
-  try {
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
@@ -1047,12 +999,20 @@ router.post(
   try {
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+    });
   }
 });
 
 /**
  */
+  }
+});
 
+  try {
   } catch (error) {
   }
 });
@@ -1062,6 +1022,7 @@ router.post(
   } catch (error) {
   }
 });
+
 
 
 
@@ -1467,10 +1428,56 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
+  if (error.name === "CoolifyError") {
+    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
+  }
+  console.error("[deploy]", error);
+  return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
+}
 
+function githubErrorResponse(res, error) {
+  if (error instanceof github.GitHubError) {
+    const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
+  }
+  console.error("[github]", error);
+  return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
+}
 
+function gitlabErrorResponse(res, error) {
+  if (error instanceof gitlab.GitLabError) {
+    const status = error.code === "GITLAB_NOT_CONFIGURED" ? 503
+      : error.code === "GITLAB_UNAVAILABLE" ? 502
+          : 400;
+    return res.status(status).json({ status: "GitLab operation failed", code: error.code });
+  }
+  console.error("[gitlab]", error);
+  return res.status(500).json({ status: "GitLab operation failed", code: "GITLAB_FAILED" });
+}
 
+const githubConnectLimiter = rateLimit({
+  name: "github-connect",
+  max: 10,
+  windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+const githubCallbackLimiter = rateLimit({
+  name: "github-callback",
+  max: 30,
+  windowSeconds: 3600,
+  keyFrom: clientIp,
+});
+const gitlabConnectLimiter = rateLimit({
+  name: "gitlab-connect", max: 10, windowSeconds: 3600, keyFrom: (req) => req.user.id,
+});
+const gitlabCallbackLimiter = rateLimit({
+  name: "gitlab-callback", max: 30, windowSeconds: 3600, keyFrom: clientIp,
+});
 
+const githubPanelRedirect = (result, code) => {
+  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
+  const url = new URL("/clientarea/deployments/new", base);
+  url.searchParams.set("github", result);
+  if (code) url.searchParams.set("code", code);
   return url.toString();
 };
 
@@ -1593,88 +1600,44 @@ const deploymentProviderReadLimiter = rateLimit({
 
   try {
   } catch (error) {
-    deployErrorResponse(res, error);
   }
+});
+
+router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
+  try {
+    if (!deployment) {
+      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
+    }
+    res.json({ status: "ok", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
+/** Görünen proje adı ile git deposu/dalını güvenli biçimde günceller. */
+router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["name", "repoUrl"]), async (req, res) => {
   try {
+    res.json({ status: "Deployment updated", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
+/** Derlemeyi tetikler (yeniden dağıt). */
   try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Tek derlemenin kaydı — asıl kayıt metni burada. */
-  try {
-    res.json({
-      status: "ok",
+      force: req.body?.force === true,
     });
+    res.json({ status: "Deployment triggered", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-/**
- * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
- * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
- */
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
+/** Seçili dalda yapılan push'ların otomatik olarak yayınlanmasını aç/kapat. */
+router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["enabled"]), async (req, res) => {
+  if (typeof req.body.enabled !== "boolean") {
+    return res.status(400).json({ status: "enabled must be boolean", code: "AUTO_DEPLOY_INVALID" });
   }
-});
-
-  try {
-    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/**
- * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
- *
- * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
- * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
- */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1688,30 +1651,52 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
-    res.json({ status: "Deployment removed" });
+});
+
+
+  }
+});
+
+  try {
+});
+
+  try {
+  }
+});
+
+});
+
+});
+
+  try {
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-// --------------------------------------------------------------- destek ---
-
-const ticketCreateLimiter = rateLimit({
-  name: "ticket-create", max: 10, windowSeconds: 3600,
-  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
-});
-const ticketReplyLimiter = rateLimit({
-  name: "ticket-reply", max: 30, windowSeconds: 600,
-  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
-});
-
-router.get("/tickets", requireAuth, async (req, res) => {
   try {
-    res.json({ status: "ok", tickets: await listTickets(req.user.id) });
   } catch (error) {
-    console.error("[tickets] listeleme başarısız", error);
-    res.status(500).json({ status: "Error", code: "TICKETS_UNAVAILABLE" });
+    deployErrorResponse(res, error);
   }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+
+});
+});
+
+  try {
 });
 
 router.post(
