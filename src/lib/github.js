@@ -3,6 +3,7 @@ import dotenv from "dotenv";
 import redisClient from "../config/redis.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import { withUser } from "./db-context.js";
+import { installationAuthorizationUrl } from "./github-installation.js";
 
 dotenv.config();
 
@@ -10,6 +11,9 @@ const CLIENT_ID = process.env.GITHUB_CLIENT_ID || "";
 const CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || "";
 const CALLBACK_URL = process.env.GITHUB_CALLBACK_URL || "";
 const APP_SLUG = process.env.GITHUB_APP_SLUG || "";
+const AUTHORIZE_ON_INSTALL = /^(1|true|yes)$/i.test(
+  String(process.env.GITHUB_AUTHORIZE_ON_INSTALL || ""),
+);
 const STATE_TTL_SECONDS = 600;
 
 export const isConfigured = () => Boolean(CLIENT_ID && CLIENT_SECRET && CALLBACK_URL && APP_SLUG);
@@ -63,6 +67,14 @@ export async function startOAuth(userId) {
   if (!isConfigured()) throw new GitHubError("GITHUB_NOT_CONFIGURED");
   const state = crypto.randomBytes(32).toString("base64url");
   await redisClient.set(`github:oauth:${state}`, String(userId), { EX: STATE_TTL_SECONDS });
+  if (AUTHORIZE_ON_INSTALL) {
+    // GitHub App'te "Request user authorization (OAuth) during installation"
+    // etkindir. Kullanıcı tek akışta hesap/organizasyon ve repo kapsamını seçer;
+    // GitHub ardından mevcut OAuth callback'imize code + state ile döner.
+    return installationAuthorizationUrl(APP_SLUG, state);
+  }
+
+  // GitHub App ayarı etkinleştirilene kadar mevcut bağlantı akışını korur.
   const url = new URL("https://github.com/login/oauth/authorize");
   url.searchParams.set("client_id", CLIENT_ID);
   url.searchParams.set("redirect_uri", CALLBACK_URL);
