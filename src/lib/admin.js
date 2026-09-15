@@ -118,6 +118,24 @@ export async function setUserStatus(userId, status) {
   return ok;
 }
 
+function normalizeAuditDetail(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  if (typeof value !== "string") return null;
+
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    // Some PostgreSQL/proxy combinations return jsonb as text. Invalid text is
+    // deliberately discarded instead of leaking a broken value to clients.
+    return null;
+  }
+}
+
+export const listAudit = async (limit = 100) => {
+  const rows = await sql`SELECT * FROM admin_list_audit(${limit})`;
+  return rows.map((row) => ({ ...row, detail: normalizeAuditDetail(row.detail) }));
+};
 
 // --- raporlar ---
 //
