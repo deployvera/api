@@ -25,10 +25,13 @@ const SERVER_UUID = process.env.COOLIFY_SERVER_UUID || "";
 
 /** Coolify projelerinde kullanılacak ortam adı. */
 const ENVIRONMENT = process.env.COOLIFY_ENVIRONMENT || "production";
+/** Yeni kullanıcı installation'larının türetileceği, Coolify'daki ana GitHub App kaynağı. */
 const GITHUB_APP_UUID = process.env.COOLIFY_GITHUB_APP_UUID || "";
+const githubSourcePromises = new Map();
 
 export const isConfigured = () => Boolean(BASE_URL && TOKEN && SERVER_UUID);
 export const isGitHubConfigured = () =>
+  isConfigured() && Boolean(GITHUB_APP_UUID);
 
 /**
  * Coolify'nin yönettiği müşteri alan adları her zaman TLS ile başlar.
@@ -70,11 +73,112 @@ export class CoolifyError extends Error {
     throw new CoolifyError(0, `Coolify'a ulaşılamadı: ${error.message}`);
   }
   let payload;
+}
+
+function normalizeInstallationId(value) {
+  const installationId = String(value ?? "").trim();
+  const numericId = Number(installationId);
+  if (
+    !/^[1-9][0-9]*$/.test(installationId) ||
+    !Number.isSafeInteger(numericId)
+  ) {
+    throw new CoolifyError(0, "Geçersiz GitHub installation kimliği");
+  }
+  return installationId;
+}
+
+export function findGitHubSource(apps, templateUuid, installationId) {
+  const target = normalizeInstallationId(installationId);
+  const list = Array.isArray(apps) ? apps : [];
+  const template = list.find((app) => app?.uuid === templateUuid);
+  if (!template) return { template: null, source: null };
+
+  const source = list.find(
+    (app) =>
+      String(app?.app_id) === String(template.app_id) &&
+      String(app?.installation_id) === target,
+  );
+  return { template, source: source ?? null };
+}
+
+export function buildGitHubSourcePayload(template, privateKeyUuid, installationId) {
+  const target = normalizeInstallationId(installationId);
+  if (
+    !template?.app_id ||
+    !template?.client_id ||
+    !template?.client_secret ||
+    !privateKeyUuid
+  ) {
+    throw new CoolifyError(0, "Coolify GitHub App şablon kimlik bilgileri eksik");
+  }
+
+  return {
+    name: `DeployVera GitHub ${target}`,
+    ...(template.organization ? { organization: template.organization } : {}),
+    api_url: template.api_url || "https://api.github.com",
+    html_url: template.html_url || "https://github.com",
+    custom_user: template.custom_user || "git",
+    custom_port: Number(template.custom_port) || 22,
+    app_id: Number(template.app_id),
+    installation_id: Number(target),
+    client_id: template.client_id,
+    client_secret: template.client_secret,
+    ...(template.webhook_secret ? { webhook_secret: template.webhook_secret } : {}),
+    private_key_uuid: privateKeyUuid,
+    is_system_wide: Boolean(template.is_system_wide),
+  };
+}
+
+async function provisionGitHubSource(installationId) {
+  const apps = await request("/github-apps");
+  let { template, source } = findGitHubSource(apps, GITHUB_APP_UUID, installationId);
+  if (!template) {
+    throw new CoolifyError(0, "COOLIFY_GITHUB_APP_UUID Coolify'da bulunamadı");
+  }
+  if (source?.uuid) return source.uuid;
+
+  const keys = await request("/security/keys");
+  const privateKey = (Array.isArray(keys) ? keys : []).find(
+    (key) => String(key?.id) === String(template.private_key_id),
+  );
+  if (!privateKey?.uuid) {
+    throw new CoolifyError(0, "Coolify GitHub App özel anahtar kaydı bulunamadı");
+  }
+
   try {
+    const created = await request("/github-apps", {
+      method: "POST",
+      body: buildGitHubSourcePayload(template, privateKey.uuid, installationId),
+    });
+    if (!created?.uuid) throw new CoolifyError(0, "Coolify GitHub App kaynak kimliği döndürmedi");
+    return created.uuid;
+  } catch (error) {
+    // İki API süreci aynı installation'ı eşzamanlı oluşturursa Coolify biri
+    // için çakışma döndürebilir. Kaynak artık varsa onu kullanmak güvenlidir.
+    const refreshed = await request("/github-apps").catch(() => []);
+    ({ source } = findGitHubSource(refreshed, GITHUB_APP_UUID, installationId));
+    if (source?.uuid) return source.uuid;
+    throw error;
+  }
+}
+
+/** Kullanıcının GitHub installation'ına bağlı Coolify kaynağını bulur veya oluşturur. */
+export async function githubAppForInstallation(installationId) {
+  if (!isGitHubConfigured()) {
+    throw new CoolifyError(0, "COOLIFY_GITHUB_APP_UUID yapılandırılmamış");
   }
 
-  }
+  const target = normalizeInstallationId(installationId);
+  const existing = githubSourcePromises.get(target);
+  if (existing) return existing;
 
+  const pending = provisionGitHubSource(target);
+  githubSourcePromises.set(target, pending);
+  try {
+    return await pending;
+  } finally {
+    if (githubSourcePromises.get(target) === pending) githubSourcePromises.delete(target);
+  }
 }
 
 // ------------------------------------------------------------- projeler ---
@@ -200,6 +304,7 @@ export function applicationMetadata(application) {
 
 /** Coolify'da tanımlı GitHub App üzerinden özel ya da genel depo oluşturur. */
   projectUuid,
+  githubAppUuid,
   name,
   repoUrl,
   branch = "main",
@@ -212,11 +317,13 @@ export function applicationMetadata(application) {
   memoryMb,
   diskGb,
 }) {
+  if (!githubAppUuid) throw new CoolifyError(0, "Coolify GitHub App kaynağı seçilmedi");
   const repository = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
     method: "POST",
     body: {
       project_uuid: projectUuid,
       environment_name: ENVIRONMENT,
+      github_app_uuid: githubAppUuid,
       git_repository: repository,
       git_branch: branch,
       build_pack: buildPack,

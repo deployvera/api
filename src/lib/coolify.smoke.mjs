@@ -116,6 +116,36 @@ if (client.managedDomainFor("example-app", "") !== null) {
 if (previousDiskQuotaFlag === undefined) delete process.env.CUSTOMER_DISK_QUOTA_ENABLED;
 else process.env.CUSTOMER_DISK_QUOTA_ENABLED = previousDiskQuotaFlag;
 
-  }
+const githubApps = [
+  { uuid: "template", app_id: 42, installation_id: 100 },
+  { uuid: "customer", app_id: 42, installation_id: 200 },
+  { uuid: "other-app", app_id: 99, installation_id: 200 },
+];
+const matchedSource = client.findGitHubSource(githubApps, "template", 200);
+if (matchedSource.template?.uuid !== "template" || matchedSource.source?.uuid !== "customer") {
+  console.error("✗ installation için doğru Coolify GitHub kaynağı seçilemedi");
+  process.exit(1);
+}
+const sourcePayload = client.buildGitHubSourcePayload(
+  {
+    app_id: 42,
+    client_id: "client-id",
+    client_secret: "client-secret",
+    webhook_secret: "webhook-secret",
+    html_url: "https://github.com",
+    api_url: "https://api.github.com",
+    private_key_id: 7,
+  },
+  "private-key-uuid",
+  200,
+);
+if (
+  sourcePayload.installation_id !== 200 ||
+  sourcePayload.app_id !== 42 ||
+  sourcePayload.private_key_uuid !== "private-key-uuid" ||
+  sourcePayload.client_secret !== "client-secret"
+) {
+  console.error("✗ installation'a özel Coolify GitHub kaynak payload'ı üretilemedi");
+  process.exit(1);
 }
 
