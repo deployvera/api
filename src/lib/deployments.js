@@ -1,3 +1,231 @@
+import { buildTrigger } from "./build-trigger.js";
+import { buildTriggerSources } from "./build-trigger-store.js";
+import crypto from "crypto";
+import { withUser } from "./db-context.js";
+import { findService, listDeployments } from "./services.js";
+import * as coolify from "./coolify.js";
+import * as github from "./github.js";
+import { sanitizeBuildLog } from "./build-log-sanitizer.js";
+import redisClient from "../config/redis.js";
+import sql from "../config/db.js";
+import {
+  CustomDomainError,
+  customDomainUrls,
+  normalizeCustomDomain,
+  verifyCustomDomainDns,
+} from "./custom-domains.js";
+
+/**
+ * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
+ *
+ * Akış bilinçli olarak "önce bizde kayıt, sonra Coolify" değil, tersi:
+ * Coolify'da uygulama oluşturulur, dönen kimlikle bizim satır yazılır.
+ * Tersini yapsaydık Coolify çağrısı patladığında bizde karşılığı olmayan
+ * bir dağıtım satırı kalırdı; bu sırada ise en kötü ihtimalle Coolify'da
+ * sahipsiz bir uygulama kalır ve onu temizlemek mümkün (aşağıda yapılıyor).
+ */
+
+// Kullanıcının sağladığı Compose dosyası host network, privileged veya host
+// bind mount tanımlayabilir. Bu çok kiracılı düğümde güvenli bir sınır değil;
+const STATIC_BUILD_PACKS = new Set(["nixpacks", "railpack"]);
+const BUILD_SLOT_TTL_SECONDS = 2 * 60 * 60;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const buildSlotKey = (userId) => `deploy:build-slot:${userId}`;
+
+async function acquireBuildSlot(userId, deploymentId) {
+  let acquired;
+  try {
+    acquired = await redisClient.set(buildSlotKey(userId), String(deploymentId), {
+      NX: true,
+      EX: BUILD_SLOT_TTL_SECONDS,
+    });
+  } catch (error) {
+    console.error("[deploy] build kilidi alınamadı:", error);
+    throw new DeployError(
+      "BUILD_GUARD_UNAVAILABLE",
+      "Dağıtım güvenlik denetimi şu anda kullanılamıyor; lütfen tekrar deneyin",
+    );
+  }
+
+  if (acquired !== "OK") {
+    throw new DeployError(
+      "BUILD_IN_PROGRESS",
+      "Hesabınızda başka bir derleme sürüyor; tamamlanınca tekrar deneyin",
+    );
+  }
+}
+
+async function releaseBuildSlot(userId, deploymentId) {
+  const script = `
+    if redis.call("GET", KEYS[1]) == ARGV[1] then
+      return redis.call("DEL", KEYS[1])
+    end
+    return 0
+  `;
+  await redisClient.eval(script, {
+    keys: [buildSlotKey(userId)],
+    arguments: [String(deploymentId)],
+  }).catch((error) => console.warn(`[deploy] build kilidi bırakılamadı: ${error.message}`));
+}
+
+export class DeployError extends Error {
+    super(message);
+    this.code = code;
+  }
+}
+
+/**
+ * Depo adresi Coolify üzerinden `git clone`'a gidiyor. Çok kiracılı mevcut
+ * vermek Coolify worker'ını iç ağa karşı SSRF/port tarama aracına çevirirdi.
+ */
+export function normalizeRepoUrl(input) {
+
+  if (
+  ) {
+  }
+
+}
+
+/** DNS etiketi olarak güvenli, çakışmayan bir ad üretir. */
+export function buildSlug(name) {
+  const base =
+    String(name || "app")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 24) || "app";
+
+  // Rastgele son ek: aynı adı iki müşteri de kullanabilsin ve adres
+  // tahmin edilemesin.
+  return `${base}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
+  const value = String(input || "/dist").trim();
+  if (
+    normalized.length > 200 ||
+    normalized.includes("..") ||
+  ) {
+    throw new DeployError(
+      "PUBLISH_DIRECTORY_INVALID",
+    );
+  }
+  return normalized;
+}
+
+
+  }
+}
+
+
+}
+
+  }
+
+  }
+
+
+  try {
+  } catch (error) {
+  }
+}
+
+}
+
+    `;
+    await tx`
+    `;
+  });
+}
+
+  await withUser(userId, (tx) => tx`
+}
+
+  }
+}
+
+  `);
+}
+
+
+  }
+}
+
+/**
+ */
+
+  await withUser(userId, (tx) => tx`
+  `);
+
+}
+
+
+  try {
+  } catch (error) {
+    throw error;
+  }
+
+  try {
+    }
+
+  } catch (error) {
+    throw error;
+  }
+}
+
+
+    throw error;
+  }
+}
+
+
+
+  }
+    );
+  }
+
+      console.warn(`[deploy] durdurulamadı (${targets[index].id}): ${result.reason?.message}`);
+    }
+  });
+  return results;
+}
+
+/**
+ * Coolify'daki gerçek durumu okuyup bizim kaydı günceller.
+ *
+ * Yalnızca uygulama durumuna bakmak yetmiyor ve bu bir tuzak: Coolify'da
+ * "start" çağrısı konteyneri başlatmakla kalmıyor, tam bir dağıtım kuyruğa
+ * alıyor ("Deployment request queued"). O dağıtım sürerken uygulama hâlâ
+ * `exited` görünüyor. Sadece ona bakan bir eşleme, işlem daha başlamadan
+ * "durduruldu" der; panel de geçiş hali kalmadı sanıp yoklamayı bırakır ve
+ * konteyner ayağa kalksa bile ekran güncellenmez.
+ *
+ * Bu yüzden önce son DAĞITIM kaydına bakıyoruz (sırada/sürüyor/bitti),
+ * uygulama durumunu ancak dağıtım bittiğinde belirleyici sayıyoruz.
+ */
+export async function syncStatus(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+  const isService = deployment.coolify_resource_kind === "SERVICE";
+  const [app, builds] = await Promise.all([
+    coolify.getResource(deployment.coolify_resource_kind, deployment.coolify_app_uuid),
+    isService
+      ? Promise.resolve([])
+  ]);
+
+  if (!isService) {
+  }
+
+  const list = Array.isArray(builds) ? builds : (builds?.deployments ?? []);
+  // Liste en yeniden eskiye geliyor.
+  const latest = list[0];
+  const build = String(latest?.status || "").toLowerCase();
+
+  if (build === "in_progress" || build === "running") {
+  }
     });
   }
 

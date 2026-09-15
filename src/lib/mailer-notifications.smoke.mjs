@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 const {
   adminServiceOrderTemplate,
+  complimentaryExpiryTemplate,
   deploymentFailureTemplate,
   loginAlertTemplate,
 } = await import("./mailer.js");
@@ -56,5 +57,18 @@ const buildFailure = deploymentFailureTemplate({
 assert.match(buildFailure.text, /clientarea\/deployments\/deployment-1/);
 assert.match(buildFailure.html, /site &lt;unsafe&gt;/);
 assert.doesNotMatch(buildFailure.html, /site <unsafe>/);
+
+const complimentary = complimentaryExpiryTemplate({
+  service: { id: "service-1", label: "Blog <unsafe>" },
+  daysRemaining: 3,
+  panelUrl: "https://deployvera.com/clientarea/services/service-1",
+});
+assert.equal(complimentary.subject, "Ücretsiz hizmetinizin süresi doluyor");
+assert.match(complimentary.text, /3 gün sonra/);
+assert.match(complimentary.html, /Blog &lt;unsafe&gt;/);
+assert.doesNotMatch(complimentary.html, /Blog <unsafe>/);
+
+  panelUrl: "https://deployvera.com/clientarea/services/service-1",
+});
 
 console.log("mailer notification smoke: ok");

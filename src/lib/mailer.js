@@ -415,6 +415,26 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 }
 
 
+  const text = `${copy.title}\n\n${copy.lead}\n\n${panelUrl}\n`;
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+  });
+  return { subject: copy.title, text, html };
+}
+
+  });
+    return { delivered: false };
+  }
+  });
+  return { delivered: true, messageId: info.messageId };
+}
+
+/** Destek ekibi yanıt verdiğinde müşteriye gönderilen bildirim. */
+  const tr = lang !== "en";
+    ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
+  const text = `${title}\n\n${lead}\n\n${reply}\n\n${panelUrl}\n`;
   const html = layout({
     theme,
     lang,

@@ -373,8 +373,9 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
 });
 
 
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
-
   return res.status(202).json({ status: "Subscribed" });
 });
 
@@ -1499,6 +1500,21 @@ const deploymentCreateLimiter = rateLimit({
 const deploymentMutationLimiter = rateLimit({
   keyFrom: (req) => req.user.id,
 });
+const environmentMutationLimiter = rateLimit({
+  keyFrom: (req) => req.user.id,
+});
+const deploymentProviderReadLimiter = rateLimit({
+  name: "deployment-provider-read", max: 120, windowSeconds: 60,
+  keyFrom: (req) => req.user.id,
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
   try {

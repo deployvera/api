@@ -298,7 +298,6 @@ export function applicationMetadata(application) {
       name,
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
-      instant_deploy: false,
     },
 }
 
@@ -334,6 +333,11 @@ export function applicationMetadata(application) {
 
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
 /** Git push tetikleyicisini Coolify'da açar/kapatır. */
+  request(`/applications/${uuid}`, {
+    method: "PATCH",
+  });
+/** Birincil ve alternatif alan adlarını Coolify/Traefik yapılandırmasına yazar. */
+export const setApplicationDomains = (uuid, domains) =>
   request(`/applications/${uuid}`, {
     method: "PATCH",
   });

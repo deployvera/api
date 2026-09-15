@@ -2,6 +2,7 @@ import sql from "../config/db.js";
 import { invoiceForService, notifyInvoice, notifyOverdue, notifySuspended } from "./invoices.js";
 import { stopAllForService } from "./deployments.js";
 import { withUser } from "./db-context.js";
+import { sendComplimentaryExpiryMail } from "./mailer.js";
 
 /**
  * Faturalama döngüsü: yenileme faturaları + vade takibi.
@@ -134,6 +135,41 @@ async function suspendExpiredTrials() {
   return suspended;
 }
 
+async function suspendExpiredComplimentaryServices() {
+  const targets = await sql`SELECT * FROM complimentary_services_expired()`;
+  let suspended = 0;
+  for (const row of targets) {
+    try {
+      await sql`SELECT admin_set_service_status(${row.id}, ${"SUSPENDED"})`;
+      suspended += 1;
+    } catch (error) {
+    }
+  }
+  return suspended;
+}
+
+async function remindExpiringComplimentaryServices() {
+  const due = await sql`SELECT * FROM complimentary_service_reminders_due()`;
+  let sent = 0;
+  for (const row of due) {
+    try {
+        to: row.user_email,
+        service: { id: row.id, label: row.label },
+        daysRemaining: row.days_remaining,
+      });
+      await sql`
+        INSERT INTO complimentary_service_reminders (service_id, reminder_key)
+        VALUES (${row.id}, ${row.reminder_key})
+        ON CONFLICT DO NOTHING
+      `;
+      sent += 1;
+    } catch (error) {
+      console.error(`[billing] ücretsiz hizmet hatırlatması gönderilemedi (hizmet ${row.id}): ${error.message}`);
+    }
+  }
+  return sent;
+}
+
 /** Tek bir döngü: yenile → hatırlat → askıya al (normal + deneme). Sıra
  * bilinçli: önce bugünün faturası kesilir, sonra dünden kalan hatırlatılır,
  * en son ödenmeyenler askıya alınır. */
@@ -142,6 +178,8 @@ async function suspendExpiredTrials() {
     const renewed = await renewDueServices();
     const suspended = await suspendOverdueServices();
     const trialsSuspended = await suspendExpiredTrials();
+    const complimentaryReminded = await remindExpiringComplimentaryServices();
+    const complimentarySuspended = await suspendExpiredComplimentaryServices();
   });
   if (!locked.acquired) {
     const summary = {
