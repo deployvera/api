@@ -128,6 +128,28 @@ export async function assertRepositoryAccess(userId, repoUrl) {
   return repo;
 }
 
+async function revokeAuthorization(accessToken) {
+  const request = grantRevocationRequest(CLIENT_ID, CLIENT_SECRET, accessToken);
+  let response;
+  try {
+    response = await fetch(request.url, request.options);
+  } catch (error) {
+    throw new GitHubError("GITHUB_UNAVAILABLE", error.message);
+  }
+
+  // 404, GitHub tarafında grant/token zaten kaldırılmışsa idempotent başarıdır.
+  if (response.status === 204 || response.status === 404) return;
+  const payload = await response.json().catch(() => ({}));
+  throw new GitHubError(
+    "GITHUB_UNAVAILABLE",
+    payload.message || `GitHub authorization revoke HTTP ${response.status}`,
+  );
+}
+
 export async function disconnect(userId) {
+  const row = await connection(userId);
+  if (!row) return;
+  const accessToken = decrypt(row.access_token, "github_connections.access_token");
+  if (accessToken) await revokeAuthorization(accessToken);
   await withUser(userId, (tx) => tx`DELETE FROM github_connections`);
 }
