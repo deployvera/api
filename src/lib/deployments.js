@@ -5,6 +5,7 @@ import { withUser } from "./db-context.js";
 import { findService, listDeployments } from "./services.js";
 import * as coolify from "./coolify.js";
 import * as github from "./github.js";
+import * as gitlab from "./gitlab.js";
 import { sanitizeBuildLog } from "./build-log-sanitizer.js";
 import redisClient from "../config/redis.js";
 import sql from "../config/db.js";
@@ -116,82 +117,384 @@ export function buildSlug(name) {
 }
 
 
+    throw new DeployError(
+    );
   }
 }
 
+async function ensureProject(userId, service) {
 
-}
+  const project = await coolify.createProject(
+    `deployvera-${service.id.slice(0, 8)}`,
+    `DeployVera hizmeti ${service.id}`,
+  );
+  const uuid = project?.uuid;
 
-  }
-
-  }
-
-
-  try {
-  } catch (error) {
-  }
-}
-
-}
-
-    `;
-    await tx`
-    `;
-  });
-
-}
-
-  }
-
-    await withUser(userId, (tx) => tx`
-      UPDATE deployments
-          updated_at = NOW()
-    `);
-    `);
-  }
-}
-
-}
-
+  await withUser(userId, (tx) => tx`
+    WHERE id = ${service.id}
   `);
+
 }
 
+  const service = await findService(userId, serviceId);
+  if (!service) throw new DeployError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
+  if (service.plan_kind !== "CONTAINER") {
+    throw new DeployError("PLAN_NOT_DEPLOYABLE", "Bu paket konteyner dağıtımını desteklemiyor");
+  }
+    throw new DeployError("SERVICE_INACTIVE", "Hizmet etkin değil");
+  }
+
+  let githubInstallationId = null;
+  let gitlabRepository = null;
+  if (githubSource) {
+    if (!coolify.isGitHubConfigured()) {
+      throw new DeployError("GITHUB_NOT_CONFIGURED", "Coolify GitHub App kaynağı yapılandırılmamış");
+    }
+    try {
+      const repository = await github.assertRepositoryAccess(userId, repoUrl);
+      githubInstallationId = repository.installationId;
+    } catch (error) {
+      if (error instanceof DeployError) throw error;
+      throw error;
+    }
+  }
+  if (gitlabSource) {
+    if (!gitlab.isConfigured()) throw new DeployError("GITLAB_NOT_CONFIGURED", "GitLab bağlantısı yapılandırılmamış");
+    if (new URL(repoUrl).hostname !== gitlab.host()) {
+      throw new DeployError("GITLAB_REPO_FORBIDDEN", "Depo bağlı GitLab sunucusuna ait değil");
+    }
+    try {
+      gitlabRepository = await gitlab.assertRepositoryAccess(userId, repoUrl);
+    } catch (error) {
+      if (error instanceof gitlab.GitLabError) throw new DeployError(error.code, error.message);
+      throw error;
+    }
+  }
+  }
+  const isStatic = input.isStatic === true;
+  if (isStatic && !STATIC_BUILD_PACKS.has(buildPack)) {
+    throw new DeployError(
+      "STATIC_BUILD_PACK_INVALID",
+      "Statik frontend modu yalnız Nixpacks veya Railpack ile kullanılabilir",
+    );
+  }
+  // Coolify statik Nixpacks imajını Nginx ile ve iç port 80'de çalıştırır.
+  const port = isStatic ? 80 : Number(input.port) || 3000;
+
+  let appUuid = null;
+  let privateKeyUuid = null;
+  let deployKeyId = null;
+  let webhookId = null;
+  let webhookSecret = null;
+  try {
+    let created;
+    if (gitlabSource) {
+      const key = gitlab.generateDeployKey();
+      const privateKey = await coolify.createPrivateKey(`DeployVera ${slug}`, key.privateKey);
+      privateKeyUuid = privateKey?.uuid;
+
+      const deployKey = await gitlab.addDeployKey(userId, gitlabRepository.id, key.publicKey, `DeployVera ${slug}`);
+      deployKeyId = deployKey?.id;
+      webhookSecret = crypto.randomBytes(32).toString("base64url");
+      const webhook = await gitlab.addWebhook(userId, gitlabRepository.id, webhookSecret);
+      webhookId = webhook?.id;
+      if (!deployKeyId || !webhookId) throw new DeployError("GITLAB_SETUP_FAILED", "GitLab erişimi kurulamadı");
+
+      created = await coolify.createPrivateDeployKeyApplication({
+      });
+    } else {
+      const createApplication = githubSource
+        ? coolify.createPrivateGitHubApplication
+        : coolify.createPublicApplication;
+      created = await createApplication({
+        projectUuid,
+        ...(githubAppUuid ? { githubAppUuid } : {}),
+      });
+    }
+
+    appUuid = created?.uuid;
+
+  } catch (error) {
+    if (appUuid) await coolify.deleteApplication(appUuid).catch(() => {});
+    if (gitlabSource && (deployKeyId || webhookId)) {
+      await gitlab.cleanupRepositoryAccess(userId, {
+        projectId: gitlabRepository.id, deployKeyId, webhookId,
+      }).catch(() => {});
+    }
+    if (privateKeyUuid) await coolify.deletePrivateKey(privateKeyUuid).catch(() => {});
+    throw error;
   }
 }
 
 /**
+ * `service_status`/`service_is_trial` bilerek ekleniyor: panel, hizmet
+ * askıya alınmışken (ödeme gecikmesi ya da deneme süresi bitimi) başlat/
+ * yeniden dağıt düğmelerini isteği hiç göndermeden kapatabilsin diye
+ * (bkz. user-panel deployment-detail.tsx).
  */
-
-  await withUser(userId, (tx) => tx`
+export async function findDeployment(userId, deploymentId) {
+  const rows = await withUser(userId, (tx) => tx`
+           (auth_user_role(${userId}) = 'admin') AS user_is_admin
+    FROM deployments d JOIN services s ON s.id = d.service_id
+    WHERE d.id = ${deploymentId}
   `);
-
 }
 
+      FOR UPDATE OF d
+    `;
+    await tx`
+      UPDATE deployments
+      SET status = ${status},
+          last_error = ${extra.lastError ?? null},
+          -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
+          -- gerçekten yayına çıkıldığında güncellenmeli.
+          last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
+      WHERE id = ${deploymentId}
+    `;
+      : null;
+  });
+
+  }
+  // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
+  // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
+  return findDeployment(userId, deploymentId);
+}
+
+async function syncApplicationMetadata(userId, deployment, application) {
+  const metadata = coolify.applicationMetadata(application);
+  }
 
   try {
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments
+          custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
+          updated_at = NOW()
+      WHERE id = ${deployment.id}
+    `);
   } catch (error) {
-    throw error;
-  }
-
-  try {
-    }
-
-  } catch (error) {
-    throw error;
+    // Coolify'da elle aynı alan adı birden fazla kaynağa yazılmışsa benzersiz
+    // sahiplik kısıtını gevşetme; diğer metadata yine eşitlensin.
+    if (error?.code !== "23505") throw error;
+    console.warn(`[deploy] özel alan adı içe aktarılamadı (${deployment.id}): alan adı kullanımda`);
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments
+          updated_at = NOW()
+      WHERE id = ${deployment.id}
+    `);
   }
 }
 
+/**
+ * Hizmet ACTIVE değilken (ödeme gecikmesi ya da deneme süresi bitimi
+ * yüzünden askıda) yeni bir derleme ya da başlatma/yeniden başlatma
+ * başlatılamaz — aksi hâlde askıya alma anlamsız kalır, kullanıcı kaynağı
+ * kullanmaya devam eder. `createDeployment` bu kontrolü zaten yapıyordu
+ * (bkz. yukarısı); burada `deploy`/`control` için de aynı kural uygulanıyor.
+ * `stop` bilerek dışarıda: her zaman durdurulabilmeli.
+ *
+ * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
+ * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
+ */
+  // Yönetici hesabının geçmişte ücretli açılmış kendi hizmeti ödeme cron'u
+  // tarafından askıya alınmış olabilir. Bu hesaplar zaten MFA yönetim
+  // kilidinden geçiyor; yalnızca böyle bir SUSPENDED hizmet için istisna
+  // tanıyoruz. Deneme, iptal ve kalıcı kapatma asla bu yolla açılamaz.
+  const adminSuspensionOverride =
+    deployment.user_is_admin === true &&
+    deployment.service_status === "SUSPENDED" &&
+    deployment.service_is_trial !== true;
 
-    throw error;
-  }
-}
-
-
-
-  }
+    throw new DeployError(
+      deployment.service_is_trial ? "TRIAL_PAYMENT_REQUIRED" : "SERVICE_SUSPENDED",
+      deployment.service_is_trial
+        ? "Deneme süreniz sona erdi; devam etmek için ödeme yapmanız gerekiyor"
+        : "Hizmet askıya alınmış; devam etmek için ödeme yapmanız gerekiyor",
     );
   }
+}
 
+}
+
+  try {
+  } catch (error) {
+    throw error;
+  }
+}
+
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+}
+
+  }
+}
+
+  }
+  assertServiceOperable(deployment);
+}
+
+/** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  assertCustomDomainEligible(deployment);
+
+  let canonical;
+  let nextDomains;
+  try {
+    canonical = normalizeCustomDomain(input);
+  } catch (error) {
+    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+
+  const previous = deployment.custom_domain || null;
+  const previousDomains = previous
+    : [String(deployment.domain).replace(/\/+$/, "")];
+
+  try {
+    await withUser(userId, (tx) => tx`
+      WHERE id = ${deploymentId}
+    `);
+  } catch (error) {
+    if (error?.code === "23505") {
+      throw new DeployError("CUSTOM_DOMAIN_IN_USE", "Bu alan adı başka bir dağıtımda kullanılıyor");
+    }
+    throw error;
+  }
+
+  try {
+  } catch (error) {
+    await withUser(userId, (tx) => tx`
+      WHERE id = ${deploymentId} AND custom_domain = ${canonical}
+    `).catch(() => {});
+    throw error;
+  }
+  return findDeployment(userId, deploymentId);
+}
+
+/** Özel alan adlarını kaldırır; otomatik DeployVera adresi çalışmaya devam eder. */
+export async function removeCustomDomain(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  // Askıdaki/deneme durumundaki bir hizmet de alan adını serbest
+  // bırakabilmeli; kaldırma kaynağı ayağa kaldıran bir işlem değildir.
+  assertCustomDomainTarget(deployment);
+  if (!deployment.custom_domain) return deployment;
+
+  const previous = deployment.custom_domain;
+  const managedDomains = [String(deployment.domain).replace(/\/+$/, "")];
+  try {
+    await withUser(userId, (tx) => tx`
+      WHERE id = ${deploymentId}
+    `);
+  } catch (error) {
+    ).catch(() => {});
+    throw error;
+  }
+  return findDeployment(userId, deploymentId);
+}
+
+const ACTIONS = {
+  start: coolify.startResource,
+  stop: coolify.stopResource,
+  restart: coolify.restartResource,
+};
+
+// `stop` her zaman izinli: askıdaki/deneme süresi dolan bir hizmette bile
+// kullanıcı kaynağı kapatabilmeli. Yalnızca yeniden AYAĞA KALDIRAN
+// eylemler ödeme durumuna bakıyor.
+const GATED_ACTIONS = new Set(["start", "restart"]);
+
+  const run = ACTIONS[action];
+
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (GATED_ACTIONS.has(action)) {
+    assertServiceOperable(deployment);
+  }
+
+  if (action !== "stop") await acquireBuildSlot(userId, deploymentId);
+  try {
+    await recordEvent(
+      userId,
+      deploymentId,
+      action.toUpperCase(),
+      action === "stop" ? "FINISHED" : "QUEUED",
+    );
+  } catch (error) {
+    if (action !== "stop") await releaseBuildSlot(userId, deploymentId);
+    throw error;
+  }
+  if (action === "stop") await releaseBuildSlot(userId, deploymentId);
+
+  // Coolify'da start/restart bir dağıtım kuyruğa alıyor, konteyneri anında
+  // ayağa kaldırmıyor. Durumu QUEUED yapıyoruz ki panel yoklamayı sürdürsün
+  // ve gerçek ilerleme syncStatus üzerinden gelsin.
+  return setStatus(userId, deploymentId, action === "stop" ? "STOPPED" : "QUEUED");
+}
+
+/**
+ * Bir hizmetin çalışan tüm dağıtımlarını en iyi çaba ile durdurur.
+ *
+ * Hizmet askıya alındığında (yönetici elle ya da ödeme gecikmesi yüzünden
+ * cron) müşteri konteynerleri kullanmaya devam edemesin diye çağrılıyor.
+ * Coolify'a ulaşılamayan bir dağıtım diğerlerini engellemesin diye
+ * `allSettled` kullanılıyor — durum değişikliği veritabanında kalıcı
+ * olmalı, dış servisin o an ayakta olmasına bağlı olmamalı.
+ */
+export async function stopAllForService(userId, serviceId) {
+  const rows = await withUser(userId, (tx) => tx`
+  `);
+  const targets = rows.filter((d) => !["STOPPED", "FAILED"].includes(d.status));
+
+  const results = await Promise.allSettled(
+    targets.map((d) => control(userId, d.id, "stop")),
+  );
+  results.forEach((result, index) => {
+    if (result.status === "rejected") {
+      console.warn(`[deploy] durdurulamadı (${targets[index].id}): ${result.reason?.message}`);
+    }
+  });
+  return results;
+}
+
+/**
+ * Coolify'daki gerçek durumu okuyup bizim kaydı günceller.
+ *
+ * Yalnızca uygulama durumuna bakmak yetmiyor ve bu bir tuzak: Coolify'da
+ * "start" çağrısı konteyneri başlatmakla kalmıyor, tam bir dağıtım kuyruğa
+ * alıyor ("Deployment request queued"). O dağıtım sürerken uygulama hâlâ
+ * `exited` görünüyor. Sadece ona bakan bir eşleme, işlem daha başlamadan
+ * "durduruldu" der; panel de geçiş hali kalmadı sanıp yoklamayı bırakır ve
+ * konteyner ayağa kalksa bile ekran güncellenmez.
+ *
+ * Bu yüzden önce son DAĞITIM kaydına bakıyoruz (sırada/sürüyor/bitti),
+ * uygulama durumunu ancak dağıtım bittiğinde belirleyici sayıyoruz.
+ */
+export async function syncStatus(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+  const isService = deployment.coolify_resource_kind === "SERVICE";
+  const [app, builds] = await Promise.all([
+    coolify.getResource(deployment.coolify_resource_kind, deployment.coolify_app_uuid),
+    isService
+      ? Promise.resolve([])
+  ]);
+
+  if (!isService) {
+    await syncApplicationMetadata(userId, deployment, app);
+  }
+
+  const list = Array.isArray(builds) ? builds : (builds?.deployments ?? []);
+  // Liste en yeniden eskiye geliyor.
+  const latest = list[0];
+  const build = String(latest?.status || "").toLowerCase();
+
+  if (build === "in_progress" || build === "running") {
+  }
+
+    await releaseBuildSlot(userId, deploymentId);
     });
   }
 
@@ -232,6 +535,8 @@ const MAX_PARALLEL_SYNC = 5;
         "Kaynaklar kaldırılamadı. Dağıtımları kontrol edip tekrar deneyin.",
       );
     }
+
+  }
 
 }
 

@@ -337,6 +337,25 @@ export function applicationMetadata(application) {
     },
 }
 
+/** Sağlayıcıdan bağımsız, tek repoya özel SSH deploy key ile uygulama. */
+}) {
+    method: "POST",
+    body: {
+      project_uuid: projectUuid,
+      environment_name: ENVIRONMENT,
+      private_key_uuid: privateKeyUuid,
+      git_repository: repoUrl,
+      git_branch: branch,
+      build_pack: buildPack,
+      name,
+      instant_deploy: false,
+    },
+}
+
+export const createPrivateKey = (name, privateKey) =>
+  request("/security/keys", { method: "POST", body: { name, private_key: privateKey } });
+export const deletePrivateKey = (uuid) => request(`/security/keys/${uuid}`, { method: "DELETE" });
+
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
 /** Git push tetikleyicisini Coolify'da açar/kapatır. */
   request(`/applications/${uuid}`, {

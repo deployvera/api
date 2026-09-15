@@ -68,6 +68,7 @@ import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
 import {
 import * as github from "./lib/github.js";
+import * as gitlab from "./lib/gitlab.js";
 import {
   assertPurchaseProfileComplete,
   getProfile,
@@ -205,6 +206,7 @@ app.use((req, res, next) => {
 // GitHub HMAC doğrulaması, JSON ayrıştırma gövdeyi değiştirmeden önce ham
 // byte dizisini görmelidir. Bu tek endpoint dışında genel JSON limiti geçerli.
 app.use("/api/webhooks/github/deploy", express.raw({ type: "application/json", limit: "1mb" }));
+app.use("/api/webhooks/gitlab/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use(express.json({ limit: "64kb" }));
 
 app.use("/api", router);
@@ -360,19 +362,113 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
   }
 });
 
+const gitlabDeployWebhookLimiter = rateLimit({
+  name: "gitlab-deploy-webhook", max: 60, windowSeconds: 60, keyFrom: clientIp,
+});
 
+router.post("/webhooks/gitlab/deploy", gitlabDeployWebhookLimiter, async (req, res) => {
+  if (req.get("X-Gitlab-Event") !== "Push Hook") {
+    return res.status(202).json({ status: "Ignored event" });
+  }
+
+  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  let payload;
+  try {
+    payload = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return res.status(400).json({ status: "Invalid webhook payload", code: "WEBHOOK_PAYLOAD_INVALID" });
+  }
+
+  const deliveryId = req.get("X-Gitlab-Event-UUID");
+  if (!deliveryId || !/^[a-f0-9-]{16,}$/i.test(deliveryId)) {
+    return res.status(400).json({ status: "Invalid delivery id", code: "WEBHOOK_DELIVERY_INVALID" });
+  }
 
   try {
-
-
+    const target = await gitlab.webhookTarget(req.get("X-Gitlab-Token"), payload);
+    if (!target) {
+      return res.status(401).json({ status: "Invalid webhook target", code: "WEBHOOK_TARGET_INVALID" });
     }
+    const accepted = await redisClient.set(
+      `gitlab:deploy-delivery:${deliveryId}`,
+      target.coolify_app_uuid,
+      { NX: true, EX: 86_400 },
+    );
+    if (accepted !== "OK") return res.status(202).json({ status: "Duplicate delivery ignored" });
+    return res.status(202).json({ status: "Deployment queued" });
   } catch (error) {
+    console.error(`[gitlab-webhook] deployment queue failed: ${error.message}`);
+    return res.status(503).json({ status: "Deployment infrastructure unavailable", code: "DEPLOYMENT_BACKEND_UNAVAILABLE" });
   }
 });
 
+
+
+  try {
+    const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
+
+      // Kayıt hatası girişi engellemesin diye ayrık .catch; sonucu beklemiyoruz.
+      void logLogin(user?.id, email, { success: false, reason: "INVALID_CREDENTIALS", ...deviceInfoFrom(req) })
+        .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
+      return res.status(400).json({
+        status: "Invalid email or password",
+        code: "INVALID_CREDENTIALS",
+      });
+    }
+
+    // Panelin "doğrulama ekranına yönlendir" ile "hesap askıda" durumlarını
+    // ayırt edebilmesi için durumu `code` alanında da veriyoruz; metne göre
+    // dallanmak kırılgan olurdu.
+    if (user.status !== "ACTIVE") {
+      return res.status(400).json({
+        status: "User is not active",
+        code: user.status,
+        email: user.email,
+      });
+    }
+
+    // İkinci faktör kuruluysa oturum HENÜZ açılmıyor. Erişim jetonunu
+    // koddan önce vermek, 2FA'yı tamamen anlamsız kılardı.
+    const mfaState = await mfa.getState(user.id);
+      return res.status(200).json({
+        status: "Second factor required",
+        code: "MFA_REQUIRED",
+        challengeToken: challenge.token,
+        expiresInSeconds: challenge.expiresInSeconds,
+      });
+    }
+
+    // Şifresinin süresi dolmuşsa oturum açılmıyor; önce değiştirmesi gerek.
+    const policy = await passwordPolicy(user.id);
+    if (policy.expired) {
+      return res.status(200).json({
+        status: "Password change required",
+        code: "PASSWORD_CHANGE_REQUIRED",
+        reason: policy.mustChange ? "ADMIN_RESET" : "EXPIRED",
+        changeToken: challenge.token,
+        expiresInSeconds: challenge.expiresInSeconds,
+      });
+    }
+
+    return completeLogin(req, res, user, remember);
+  } catch (error) {
+    res.status(500).json({ status: "Error logging in", error: error.message });
+  }
 });
 
+const publicContactLimiter = rateLimit({
+  name: "public-contact", max: 5, windowSeconds: 3600, keyFrom: clientIp,
+});
+const newsletterLimiter = rateLimit({
+  name: "newsletter", max: 8, windowSeconds: 3600, keyFrom: clientIp,
+});
 
+  const email = String(req.body.email || "").trim().toLowerCase();
+
+  // Botların doldurduğu görünmez alan gerçek kayıt üretmez.
+  if (String(req.body.website || "").trim()) {
+    return res.status(202).json({ status: "Subscribed" });
+  }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
@@ -919,6 +1015,7 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
 });
 
+  }
 
 router.post(
   async (req, res) => {
@@ -941,11 +1038,6 @@ router.post(
 
 
 
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
   try {
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
@@ -953,18 +1045,14 @@ router.post(
 });
 
   try {
-    });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
 /**
  */
-  }
 
-});
-});
-
-  try {
   } catch (error) {
   }
 });
@@ -974,7 +1062,6 @@ router.post(
   } catch (error) {
   }
 });
-
 
 
 
@@ -1370,72 +1457,27 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 
   keyFrom: (req) => req.user.id,
 });
-});
-
-/**
- * İptal edilmiş hizmetin Coolify kaynaklarını kalıcı siler. Fatura ve
- * hizmet satırı yasal/ticari kayıt için korunur; yalnız kaynaklar kaldırılır.
- * Her kaynak silinmeden hizmet TERMINATED'a geçirilmez; kullanıcı işlemi
- * tekrar deneyebilir ve kayıt yönetim panelinde saklanır.
- */
-  if (req.body?.confirmation !== "DELETE") {
-    return res.status(400).json({ status: "Deletion confirmation required", code: "DELETE_CONFIRMATION_REQUIRED" });
-  }
   try {
-    if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
-    if (service.status !== "CANCELLED") {
-      return res.status(409).json({ status: "Cancel service before deleting resources", code: "SERVICE_NOT_CANCELLED" });
-    }
-    if (!terminated) {
-      throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
-    }
-    res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
-/**
- * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
- * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
- */
-function deployErrorResponse(res, error) {
-    // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
-    // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
-    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
+  try {
+  } catch (error) {
   }
-  if (error.name === "CoolifyError") {
-    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
-  }
-  console.error("[deploy]", error);
-  return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
-}
-
-function githubErrorResponse(res, error) {
-  if (error instanceof github.GitHubError) {
-    const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
-  }
-  console.error("[github]", error);
-  return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
-}
-
-const githubConnectLimiter = rateLimit({
-  name: "github-connect",
-  max: 10,
-  windowSeconds: 3600,
-  keyFrom: (req) => req.user.id,
-});
-const githubCallbackLimiter = rateLimit({
-  name: "github-callback",
-  max: 30,
-  windowSeconds: 3600,
-  keyFrom: clientIp,
 });
 
-const githubPanelRedirect = (result, code) => {
+
+
+
+
+  return url.toString();
+};
+
+const gitlabPanelRedirect = (result, code) => {
   const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
   const url = new URL("/clientarea/deployments/new", base);
-  url.searchParams.set("github", result);
+  url.searchParams.set("gitlab", result);
   if (code) url.searchParams.set("code", code);
   return url.toString();
 };
@@ -1480,12 +1522,53 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   }
 });
 
+router.get("/gitlab/status", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", gitlab: await gitlab.status(req.user.id) });
+  } catch (error) {
+    gitlabErrorResponse(res, error);
+  }
+});
+
+router.post("/gitlab/connect", requireAuth, requirePrivilegedAccountUnlock, gitlabConnectLimiter, async (req, res) => {
+  try {
+    res.json({ status: "ok", url: await gitlab.startOAuth(req.user.id) });
+  } catch (error) {
+    gitlabErrorResponse(res, error);
+  }
+});
+
+router.get("/gitlab/callback", gitlabCallbackLimiter, async (req, res) => {
+  try {
+    res.redirect(303, gitlabPanelRedirect("connected"));
+  } catch (error) {
+    const code = error instanceof gitlab.GitLabError ? error.code : "GITLAB_FAILED";
+    console.error(`[gitlab] callback başarısız: ${code}`);
+    res.redirect(303, gitlabPanelRedirect("error", code));
+  }
+});
+
+  try {
+  } catch (error) {
+    gitlabErrorResponse(res, error);
+  }
+});
+
+  try {
+    await gitlab.disconnect(req.user.id);
+    res.json({ status: "GitLab disconnected" });
+  } catch (error) {
+    gitlabErrorResponse(res, error);
+  }
+});
+
 /** Dağıtım motoru bağlı mı — panel "yakında" yerine gerçek durumu göstersin. */
 router.get("/deployments/status", requireAuth, (req, res) => {
   res.json({
     status: "ok",
     available: coolifyConfigured(),
     githubAvailable: github.isConfigured() && coolifyGitHubConfigured(),
+    gitlabAvailable: gitlab.isConfigured(),
   });
 });
 
