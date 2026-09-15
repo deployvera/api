@@ -70,6 +70,13 @@ import {
 import * as github from "./lib/github.js";
 import * as gitlab from "./lib/gitlab.js";
 import {
+  acceptBundle as acceptConnectorBundle,
+  authenticateUpload as authenticateConnectorUpload,
+  ConnectorPilotError,
+  enroll as enrollConnector,
+  mirrorAsset as connectorMirrorAsset,
+} from "./lib/connector-pilot.js";
+import {
   assertPurchaseProfileComplete,
   getProfile,
   updateProfile,
@@ -207,6 +214,87 @@ app.use((req, res, next) => {
 // byte dizisini görmelidir. Bu tek endpoint dışında genel JSON limiti geçerli.
 app.use("/api/webhooks/github/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use("/api/webhooks/gitlab/deploy", express.raw({ type: "application/json", limit: "1mb" }));
+
+function connectorError(res, error) {
+  if (error instanceof ConnectorPilotError) {
+    return res.status(error.status).json({ status: error.message, code: error.code });
+  }
+  console.error("[connector-pilot]", error);
+  return res.status(500).json({ status: "Connector işlemi başarısız", code: "CONNECTOR_FAILED" });
+}
+
+// Connector pilotu genel router'dan önce kendi dar gövde ayrıştırıcılarını
+// kullanır. Böylece normal API'nin 64 KB JSON sınırı büyütülmez.
+const connectorEnrollmentLimiter = rateLimit({
+  name: "connector-enrollment", max: 10, windowSeconds: 3600, keyFrom: clientIp,
+});
+const connectorSyncLimiter = rateLimit({
+  name: "connector-sync", max: 20, windowSeconds: 3600,
+  keyFrom: clientIp,
+});
+const connectorBundleMb = Math.max(1, Math.min(256, Number(process.env.CONNECTOR_MAX_BUNDLE_MB) || 64));
+
+app.post(
+  "/api/connector/enroll",
+  connectorEnrollmentLimiter,
+  express.json({ limit: "8kb" }),
+  async (req, res) => {
+    try {
+      const connector = await enrollConnector(req.body || {}, clientIp(req));
+      res.status(201).json({ status: "Connector enrolled", connector });
+    } catch (error) {
+      connectorError(res, error);
+    }
+  },
+);
+
+app.post(
+  "/api/connector/sync",
+  connectorSyncLimiter,
+  express.raw({ type: "application/octet-stream", limit: `${connectorBundleMb}mb` }),
+  async (req, res) => {
+    try {
+      const connector = await authenticateConnectorUpload(req.headers, req.body, clientIp(req));
+      const sync = await acceptConnectorBundle(connector, req.body, {
+        commit: req.headers["x-connector-commit"], ip: clientIp(req),
+      });
+      res.json({ status: "Connector synchronized", sync });
+    } catch (error) {
+      connectorError(res, error);
+    }
+  },
+);
+
+// Coolify uzun tokenı HTTP Basic parolası olarak kullanıp salt okunur
+// “dumb HTTP” Git aynasını klonlar. Böylece sır URL yoluna/proxy access
+// loguna düşmez. Rota dizin listesi veya git config/hook dosyası döndürmez.
+app.get(/^\/api\/connector\/git\/repo\.git\/(.+)$/, async (req, res) => {
+  try {
+    const authorization = String(req.headers.authorization || "");
+    let token = "";
+    if (authorization.startsWith("Basic ")) {
+      const credentials = Buffer.from(authorization.slice(6), "base64").toString("utf8");
+      const separator = credentials.indexOf(":");
+      if (separator > 0 && credentials.slice(0, separator) === "deployvera") {
+        token = credentials.slice(separator + 1);
+      }
+    }
+    if (!token) {
+      throw new ConnectorPilotError("CONNECTOR_CLONE_UNAUTHORIZED", "Ayna kimliği gerekli", 401);
+    }
+    const asset = await connectorMirrorAsset(token, req.params[0]);
+    res.set("Cache-Control", asset.relative === "HEAD" || asset.relative === "info/refs"
+      ? "no-cache" : "private, max-age=31536000, immutable");
+    if (asset.relative === "info/refs" || asset.relative === "packed-refs" || asset.relative === "HEAD") {
+      res.type("text/plain");
+    } else {
+      res.type("application/octet-stream");
+    }
+    res.sendFile(asset.file);
+  } catch (error) {
+    connectorError(res, error);
+  }
+});
 app.use(express.json({ limit: "64kb" }));
 
 app.use("/api", router);
@@ -405,13 +493,60 @@ router.post("/webhooks/gitlab/deploy", gitlabDeployWebhookLimiter, async (req, r
 
 
   try {
+    const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
 
+      // Kayıt hatası girişi engellemesin diye ayrık .catch; sonucu beklemiyoruz.
+      void logLogin(user?.id, email, { success: false, reason: "INVALID_CREDENTIALS", ...deviceInfoFrom(req) })
+        .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
+      return res.status(400).json({
+        status: "Invalid email or password",
+        code: "INVALID_CREDENTIALS",
       });
     }
+
+    // Panelin "doğrulama ekranına yönlendir" ile "hesap askıda" durumlarını
+    // ayırt edebilmesi için durumu `code` alanında da veriyoruz; metne göre
+    // dallanmak kırılgan olurdu.
+    if (user.status !== "ACTIVE") {
+      return res.status(400).json({
+        status: "User is not active",
+        code: user.status,
+        email: user.email,
+      });
+    }
+
+    // İkinci faktör kuruluysa oturum HENÜZ açılmıyor. Erişim jetonunu
+    // koddan önce vermek, 2FA'yı tamamen anlamsız kılardı.
+    const mfaState = await mfa.getState(user.id);
+      return res.status(200).json({
+        status: "Second factor required",
+        code: "MFA_REQUIRED",
+        challengeToken: challenge.token,
+        expiresInSeconds: challenge.expiresInSeconds,
+      });
+    }
+
+    // Şifresinin süresi dolmuşsa oturum açılmıyor; önce değiştirmesi gerek.
+    const policy = await passwordPolicy(user.id);
+    if (policy.expired) {
+      return res.status(200).json({
+        status: "Password change required",
+        code: "PASSWORD_CHANGE_REQUIRED",
+        reason: policy.mustChange ? "ADMIN_RESET" : "EXPIRED",
+        changeToken: challenge.token,
+        expiresInSeconds: challenge.expiresInSeconds,
+      });
+    }
+
+    return completeLogin(req, res, user, remember);
   } catch (error) {
+    res.status(500).json({ status: "Error logging in", error: error.message });
   }
 });
 
+const publicContactLimiter = rateLimit({
+  name: "public-contact", max: 5, windowSeconds: 3600, keyFrom: clientIp,
+});
 const newsletterLimiter = rateLimit({
   name: "newsletter", max: 8, windowSeconds: 3600, keyFrom: clientIp,
 });
@@ -425,9 +560,6 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
-  return res.status(202).json({ status: "Subscribed" });
-});
-
 router.post(
   "/contact",
   publicContactLimiter,
@@ -968,7 +1100,7 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 
 });
 
-  }
+
 
 router.post(
   async (req, res) => {
@@ -1009,20 +1141,22 @@ router.post(
 
 /**
  */
+  }
 
+});
+});
+
+  try {
   } catch (error) {
   }
 });
 
   try {
+    });
   } catch (error) {
   }
 });
 
-
-
-
-
 });
 
   try {
@@ -1036,7 +1170,6 @@ router.post(
 
   }
 });
-
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -1419,119 +1552,22 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   keyFrom: (req) => req.user.id,
 });
   try {
-      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
-    }
-    res.json({ status: "Service cancelled", service });
   } catch (error) {
-    res.status(500).json({ status: "Error cancelling service", error: error.message });
   }
 });
 
-/**
- * İptal edilmiş hizmetin Coolify kaynaklarını kalıcı siler. Fatura ve
- * hizmet satırı yasal/ticari kayıt için korunur; yalnız kaynaklar kaldırılır.
- * Her kaynak silinmeden hizmet TERMINATED'a geçirilmez; kullanıcı işlemi
- * tekrar deneyebilir ve kayıt yönetim panelinde saklanır.
- */
-  if (req.body?.confirmation !== "DELETE") {
-    return res.status(400).json({ status: "Deletion confirmation required", code: "DELETE_CONFIRMATION_REQUIRED" });
-  }
   try {
-    if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
-    if (service.status !== "CANCELLED") {
-      return res.status(409).json({ status: "Cancel service before deleting resources", code: "SERVICE_NOT_CANCELLED" });
-    }
-    if (!terminated) {
-      throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
-    }
-    res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
-/**
- * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
- * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
- */
-function deployErrorResponse(res, error) {
-  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
-    // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
-    // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
-    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
-    let status = 400;
-    if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
-  }
-  if (error.name === "CoolifyError") {
-    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
-  }
-  console.error("[deploy]", error);
-  return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
-}
 
-function githubErrorResponse(res, error) {
-  if (error instanceof github.GitHubError) {
-    const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
-  }
-  console.error("[github]", error);
-  return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
-}
 
-function gitlabErrorResponse(res, error) {
-  if (error instanceof gitlab.GitLabError) {
-    const status = error.code === "GITLAB_NOT_CONFIGURED" ? 503
-      : error.code === "GITLAB_UNAVAILABLE" ? 502
-          : 400;
-    return res.status(status).json({ status: "GitLab operation failed", code: error.code });
-  }
-  console.error("[gitlab]", error);
-  return res.status(500).json({ status: "GitLab operation failed", code: "GITLAB_FAILED" });
-}
 
-const githubConnectLimiter = rateLimit({
-  name: "github-connect",
-  max: 10,
-  windowSeconds: 3600,
-  keyFrom: (req) => req.user.id,
-});
-const githubCallbackLimiter = rateLimit({
-  name: "github-callback",
-  max: 30,
-  windowSeconds: 3600,
-  keyFrom: clientIp,
-});
-const gitlabConnectLimiter = rateLimit({
-  name: "gitlab-connect", max: 10, windowSeconds: 3600, keyFrom: (req) => req.user.id,
-});
-const gitlabCallbackLimiter = rateLimit({
-  name: "gitlab-callback", max: 30, windowSeconds: 3600, keyFrom: clientIp,
-});
 
-const githubPanelRedirect = (result, code) => {
-  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
-  const url = new URL("/clientarea/deployments/new", base);
-  url.searchParams.set("github", result);
-  if (code) url.searchParams.set("code", code);
-  return url.toString();
-};
 
-const gitlabPanelRedirect = (result, code) => {
-  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
-  const url = new URL("/clientarea/deployments/new", base);
-  url.searchParams.set("gitlab", result);
-  if (code) url.searchParams.set("code", code);
-  return url.toString();
-};
 
-router.get("/github/status", requireAuth, async (req, res) => {
-  try {
-    res.json({ status: "ok", github: await github.status(req.user.id) });
-  } catch (error) {
-    githubErrorResponse(res, error);
-  }
-});
 
-router.post("/github/connect", requireAuth, requirePrivilegedAccountUnlock, githubConnectLimiter, async (req, res) => {
   try {
     res.json({ status: "ok", url: await github.startOAuth(req.user.id) });
   } catch (error) {
@@ -1651,33 +1687,67 @@ router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, asyn
 /** Görünen proje adı ile git deposu/dalını güvenli biçimde günceller. */
 router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["name", "repoUrl"]), async (req, res) => {
   try {
-    res.json({ status: "Deployment updated", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-/** Derlemeyi tetikler (yeniden dağıt). */
   try {
-      force: req.body?.force === true,
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Tek derlemenin kaydı — asıl kayıt metni burada. */
+  try {
+    res.json({
+      status: "ok",
     });
-    res.json({ status: "Deployment triggered", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-/** Seçili dalda yapılan push'ların otomatik olarak yayınlanmasını aç/kapat. */
-router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["enabled"]), async (req, res) => {
-  if (typeof req.body.enabled !== "boolean") {
-    return res.status(400).json({ status: "enabled must be boolean", code: "AUTO_DEPLOY_INVALID" });
-  }
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
+/**
+ * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
+ * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
+ */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1685,23 +1755,18 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
 });
 
   try {
-});
-
-
+    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
+  } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
-  try {
-});
-
-  try {
-  }
-});
-
-});
-
-});
-
+/**
+ * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
+ *
+ * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
+ * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
+ */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1715,24 +1780,46 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
 });
 
   try {
+    res.json({ status: "Deployment removed" });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
+// --------------------------------------------------------------- destek ---
+
+const ticketCreateLimiter = rateLimit({
+  name: "ticket-create", max: 10, windowSeconds: 3600,
+  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
+});
+const ticketReplyLimiter = rateLimit({
+  name: "ticket-reply", max: 30, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
+});
+
+router.get("/tickets", requireAuth, async (req, res) => {
   try {
+    res.json({ status: "ok", tickets: await listTickets(req.user.id) });
   } catch (error) {
-    deployErrorResponse(res, error);
+    console.error("[tickets] listeleme başarısız", error);
+    res.status(500).json({ status: "Error", code: "TICKETS_UNAVAILABLE" });
   }
 });
 
-
-});
-});
-
-  try {
-});
-
+router.post(
+  "/tickets",
+  requireAuth,
+  ticketCreateLimiter,
+  reqBody(["department", "priority", "subject", "message"]),
+  async (req, res) => {
+    try {
+      res.status(201).json({ status: "Ticket created", ticket });
+    } catch (error) {
+      if (error instanceof TicketError) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+      console.error("[tickets] oluşturma başarısız", error);
+      res.status(500).json({ status: "Error", code: "TICKET_CREATE_FAILED" });
     }
   },
 );

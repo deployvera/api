@@ -10,6 +10,7 @@
     "test:profile": "node src/lib/profile.smoke.mjs",
     "test:trial": "node src/lib/trial.smoke.mjs",
     "test:db-admin": "node src/lib/database-connections.smoke.mjs",
+    "test:connector": "node src/lib/connector-pilot.integration.mjs",
     "db:migrate": "sh scripts/migrate.sh",
   },
   "keywords": [],

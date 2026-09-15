@@ -5,6 +5,7 @@ COPY package.json package-lock.json ./
 # bkz. scripts/migrate-remote.mjs'teki not (postgres.js'in unsafe()'i
 # çok ifadeli/dolar-tırnaklı SQL dosyalarında yanlış hata veriyordu).
 # Coolify'nin container health-check'i HTTP yoklaması için curl kullanır.
+RUN apk add --no-cache postgresql-client curl git
 WORKDIR /app
 COPY --from=dependencies-env --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node . .
