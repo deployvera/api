@@ -310,9 +310,9 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   if (!UUID.test(String(targetServiceId || ""))) {
     throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet geçersiz");
   }
-
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
 }
 
 }

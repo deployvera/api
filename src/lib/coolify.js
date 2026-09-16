@@ -370,6 +370,7 @@ export const setApplicationSource = (uuid, { repoUrl, branch, githubAppUuid }) =
       ...(repoUrl ? { is_preserve_repository_enabled: false } : {}),
     },
   });
+/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
     method: "PATCH",
     body: {
     },
