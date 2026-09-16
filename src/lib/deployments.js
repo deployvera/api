@@ -305,105 +305,172 @@ export async function updateDeployment(userId, deploymentId, input) {
 /**
  * Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır.
  *
+ * Sahiplik yalnız RLS'li sorgularla doğrulanır. Coolify kaynağı özel move
+ * uç noktasıyla hedef projenin production ortamına alınır ve hedef hizmet
+ * limitleri uygulanır. Sonraki adım başarısız olursa hem gerçek Coolify
+ * ortamı hem çalışma limitleri eski hâline getirilir.
  */
 export async function moveDeployment(userId, deploymentId, targetServiceId) {
   if (!UUID.test(String(targetServiceId || ""))) {
     throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet geçersiz");
   }
+
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.service_id === targetServiceId) return deployment;
+  if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
+    throw new DeployError("DEPLOYMENT_MOVE_BLOCKED", "Derleme sürerken dağıtım taşınamaz");
+  }
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
+    throw new DeployError(
+      "DEPLOYMENT_MOVE_UNSUPPORTED",
+      "Çoklu konteyner bağlantı dağıtımları henüz başka hizmete taşınamaz",
+    );
+  }
 
-}
+  const [sourceService, targetService] = await Promise.all([
+  ]);
+  if (!sourceService || !targetService) {
+    throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet bulunamadı");
+  }
+  if (targetService.plan_kind !== "CONTAINER") {
+    throw new DeployError("PLAN_NOT_DEPLOYABLE", "Hedef paket konteyner dağıtımını desteklemiyor");
+  }
+    throw new DeployError("SERVICE_INACTIVE", "Hedef hizmet etkin değil");
+  }
+  }
+  let didMoveInCoolify = false;
 
-}
-
+  try {
+    if (movedInCoolify) {
+      await coolify.moveApplication(deployment.coolify_app_uuid, targetEnvironment.uuid);
+      didMoveInCoolify = true;
     }
+  } catch (error) {
+    if (didMoveInCoolify) {
+      await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)
+        .catch((rollbackError) => {
+          console.error(`[deploy] Coolify ortam geri alımı başarısız: ${rollbackError.message}`);
+        });
+    }
+    });
+    throw error;
+  }
+
+  return findDeployment(userId, deploymentId);
+}
+
+async function setStatus(userId, deploymentId, status, extra = {}) {
+  const notify = await withUser(userId, async (tx) => {
+    const [before] = await tx`
+      FROM deployments d JOIN users u ON u.id = d.user_id
+      WHERE d.id = ${deploymentId}
+      FOR UPDATE OF d
+    `;
+    await tx`
+      UPDATE deployments
+      SET status = ${status},
+          last_error = ${extra.lastError ?? null},
+          -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
+          -- gerçekten yayına çıkıldığında güncellenmeli.
+          last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
+      WHERE id = ${deploymentId}
+    `;
+      : null;
+  });
+
+  // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
+  }
+  // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
+  // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
+  return findDeployment(userId, deploymentId);
+}
+
+async function syncApplicationMetadata(userId, deployment, application) {
+  const metadata = coolify.applicationMetadata(application);
   }
 
   try {
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments
+          custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
+          updated_at = NOW()
+      WHERE id = ${deployment.id}
+    `);
   } catch (error) {
+    // Coolify'da elle aynı alan adı birden fazla kaynağa yazılmışsa benzersiz
+    // sahiplik kısıtını gevşetme; diğer metadata yine eşitlensin.
+    if (error?.code !== "23505") throw error;
+    console.warn(`[deploy] özel alan adı içe aktarılamadı (${deployment.id}): alan adı kullanımda`);
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments
+          updated_at = NOW()
+      WHERE id = ${deployment.id}
+    `);
   }
 }
 
+/**
+ * Hizmet ACTIVE değilken (ödeme gecikmesi ya da deneme süresi bitimi
+ * yüzünden askıda) yeni bir derleme ya da başlatma/yeniden başlatma
+ * başlatılamaz — aksi hâlde askıya alma anlamsız kalır, kullanıcı kaynağı
+ * kullanmaya devam eder. `createDeployment` bu kontrolü zaten yapıyordu
+ * (bkz. yukarısı); burada `deploy`/`control` için de aynı kural uygulanıyor.
+ * `stop` bilerek dışarıda: her zaman durdurulabilmeli.
+ *
+ * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
+ * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
+  // Yönetici hesabının geçmişte ücretli açılmış kendi hizmeti ödeme cron'u
+  // tarafından askıya alınmış olabilir. Bu hesaplar zaten MFA yönetim
+  // kilidinden geçiyor; yalnızca böyle bir SUSPENDED hizmet için istisna
+  // tanıyoruz. Deneme, iptal ve kalıcı kapatma asla bu yolla açılamaz.
+  const adminSuspensionOverride =
+    deployment.user_is_admin === true &&
+    deployment.service_status === "SUSPENDED" &&
+    deployment.service_is_trial !== true;
+
+    throw new DeployError(
+      deployment.service_is_trial ? "TRIAL_PAYMENT_REQUIRED" : "SERVICE_SUSPENDED",
+      deployment.service_is_trial
+        ? "Deneme süreniz sona erdi; devam etmek için ödeme yapmanız gerekiyor"
+        : "Hizmet askıya alınmış; devam etmek için ödeme yapmanız gerekiyor",
+    );
   }
 }
 
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-
-  try {
-  } catch (error) {
-    throw error;
-  }
-
-
-
-  }
-
-  }
+async function recordEvent(userId, deploymentId, action, status = "QUEUED", detail = null) {
+  const [event] = await withUser(userId, (tx) => tx`
+    INSERT INTO deployment_events (deployment_id, user_id, action, status, detail, finished_at)
+    VALUES (${deploymentId}, ${userId}, ${action}, ${status}, ${detail}, ${status === "FINISHED" ? new Date() : null})
+    RETURNING *
+  `);
+  return event;
 }
 
-/** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */
+/** Derlemeyi tetikler. */
+export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  assertCustomDomainEligible(deployment);
-
-  let canonical;
-  let nextDomains;
-  try {
-    canonical = normalizeCustomDomain(input);
-  } catch (error) {
-    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
-    throw error;
-  }
-
-  const previous = deployment.custom_domain || null;
-  const previousDomains = previous
-    : [String(deployment.domain).replace(/\/+$/, "")];
+  assertServiceOperable(deployment);
 
   try {
-    await withUser(userId, (tx) => tx`
-      WHERE id = ${deploymentId}
-    `);
-  } catch (error) {
-    if (error?.code === "23505") {
-      throw new DeployError("CUSTOM_DOMAIN_IN_USE", "Bu alan adı başka bir dağıtımda kullanılıyor");
+}
+
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+}
+
+}
+
+
+
+
     }
-    throw error;
   }
 
-  try {
-  } catch (error) {
-    await withUser(userId, (tx) => tx`
-      WHERE id = ${deploymentId} AND custom_domain = ${canonical}
-    `).catch(() => {});
-    throw error;
-  }
-  return findDeployment(userId, deploymentId);
 }
 
-/** Özel alan adlarını kaldırır; otomatik DeployVera adresi çalışmaya devam eder. */
-export async function removeCustomDomain(userId, deploymentId) {
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  // Askıdaki/deneme durumundaki bir hizmet de alan adını serbest
-  // bırakabilmeli; kaldırma kaynağı ayağa kaldıran bir işlem değildir.
-  assertCustomDomainTarget(deployment);
-  if (!deployment.custom_domain) return deployment;
-
-  const previous = deployment.custom_domain;
-  const managedDomains = [String(deployment.domain).replace(/\/+$/, "")];
-  try {
-    await withUser(userId, (tx) => tx`
-      WHERE id = ${deploymentId}
-    `);
-  } catch (error) {
-    ).catch(() => {});
-    throw error;
   }
-  return findDeployment(userId, deploymentId);
-}
 
 const ACTIONS = {
   start: coolify.startResource,

@@ -191,6 +191,31 @@ export function deleteProject(uuid) {
   return request(`/projects/${uuid}`, { method: "DELETE" });
 }
 
+/** Projenin üretim ortamını döndürür; eski projede yoksa oluşturur. */
+export async function ensureProjectEnvironment(projectUuid) {
+  const path = `/projects/${projectUuid}/environments`;
+  const environments = await request(path);
+  const current = Array.isArray(environments)
+    ? environments.find((environment) => environment.name === ENVIRONMENT)
+    : null;
+  if (current?.uuid) return current;
+
+  const created = await request(path, {
+    method: "POST",
+    body: { name: ENVIRONMENT },
+  });
+  if (created?.uuid) return { ...created, name: created.name || ENVIRONMENT };
+
+  const refreshed = await request(path);
+  const environment = Array.isArray(refreshed)
+    ? refreshed.find((item) => item.name === ENVIRONMENT)
+    : null;
+  if (!environment?.uuid) {
+    throw new CoolifyError(502, "Coolify proje ortamı oluşturulamadı");
+  }
+  return environment;
+}
+
 // ---------------------------------------------------------- uygulamalar ---
 
 /**
@@ -370,6 +395,13 @@ export const setApplicationSource = (uuid, { repoUrl, branch, githubAppUuid }) =
       ...(repoUrl ? { is_preserve_repository_enabled: false } : {}),
     },
   });
+/** Uygulamayı başka Coolify proje/ortamına taşır; çalışan konteyner etkilenmez. */
+export const moveApplication = (uuid, environmentUuid) =>
+  request(`/applications/${uuid}/move`, {
+    method: "POST",
+    body: { environment_uuid: environmentUuid },
+  });
+
 /** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
     method: "PATCH",
     body: {
