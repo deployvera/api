@@ -302,125 +302,46 @@ export async function updateDeployment(userId, deploymentId, input) {
   return findDeployment(userId, deploymentId);
 }
 
-async function setStatus(userId, deploymentId, status, extra = {}) {
-  const notify = await withUser(userId, async (tx) => {
-    const [before] = await tx`
-      FROM deployments d JOIN users u ON u.id = d.user_id
-      WHERE d.id = ${deploymentId}
-      FOR UPDATE OF d
-    `;
-    await tx`
-      UPDATE deployments
-      SET status = ${status},
-          last_error = ${extra.lastError ?? null},
-          -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
-          -- gerçekten yayına çıkıldığında güncellenmeli.
-          last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
-      WHERE id = ${deploymentId}
-    `;
-      : null;
-  });
-
-  }
-  // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
-  // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
-  return findDeployment(userId, deploymentId);
-}
-
-async function syncApplicationMetadata(userId, deployment, application) {
-  const metadata = coolify.applicationMetadata(application);
-  }
-
-  try {
-    await withUser(userId, (tx) => tx`
-      UPDATE deployments
-          custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
-          updated_at = NOW()
-      WHERE id = ${deployment.id}
-    `);
-  } catch (error) {
-    // Coolify'da elle aynı alan adı birden fazla kaynağa yazılmışsa benzersiz
-    // sahiplik kısıtını gevşetme; diğer metadata yine eşitlensin.
-    if (error?.code !== "23505") throw error;
-    console.warn(`[deploy] özel alan adı içe aktarılamadı (${deployment.id}): alan adı kullanımda`);
-    await withUser(userId, (tx) => tx`
-      UPDATE deployments
-          updated_at = NOW()
-      WHERE id = ${deployment.id}
-    `);
-  }
-}
-
 /**
- * Hizmet ACTIVE değilken (ödeme gecikmesi ya da deneme süresi bitimi
- * yüzünden askıda) yeni bir derleme ya da başlatma/yeniden başlatma
- * başlatılamaz — aksi hâlde askıya alma anlamsız kalır, kullanıcı kaynağı
- * kullanmaya devam eder. `createDeployment` bu kontrolü zaten yapıyordu
- * (bkz. yukarısı); burada `deploy`/`control` için de aynı kural uygulanıyor.
- * `stop` bilerek dışarıda: her zaman durdurulabilmeli.
+ * Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır.
  *
- * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
- * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
-  // Yönetici hesabının geçmişte ücretli açılmış kendi hizmeti ödeme cron'u
-  // tarafından askıya alınmış olabilir. Bu hesaplar zaten MFA yönetim
-  // kilidinden geçiyor; yalnızca böyle bir SUSPENDED hizmet için istisna
-  // tanıyoruz. Deneme, iptal ve kalıcı kapatma asla bu yolla açılamaz.
-  const adminSuspensionOverride =
-    deployment.user_is_admin === true &&
-    deployment.service_status === "SUSPENDED" &&
-    deployment.service_is_trial !== true;
-
-    throw new DeployError(
-      deployment.service_is_trial ? "TRIAL_PAYMENT_REQUIRED" : "SERVICE_SUSPENDED",
-      deployment.service_is_trial
-        ? "Deneme süreniz sona erdi; devam etmek için ödeme yapmanız gerekiyor"
-        : "Hizmet askıya alınmış; devam etmek için ödeme yapmanız gerekiyor",
-    );
+export async function moveDeployment(userId, deploymentId, targetServiceId) {
+  if (!UUID.test(String(targetServiceId || ""))) {
+    throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet geçersiz");
   }
-}
 
-async function recordEvent(userId, deploymentId, action, status = "QUEUED", detail = null) {
-  const [event] = await withUser(userId, (tx) => tx`
-    INSERT INTO deployment_events (deployment_id, user_id, action, status, detail, finished_at)
-    VALUES (${deploymentId}, ${userId}, ${action}, ${status}, ${detail}, ${status === "FINISHED" ? new Date() : null})
-    RETURNING *
-  `);
-  return event;
-}
-
-/** Derlemeyi tetikler. */
-export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  assertServiceOperable(deployment);
+}
+
+}
+
+    }
+  }
 
   try {
+  } catch (error) {
+  }
+}
+
+ */
+  }
+}
+
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+  try {
+  } catch (error) {
     throw error;
   }
-}
 
-/**
- */
-}
 
-function assertCustomDomainTarget(deployment) {
-  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() === "SERVICE") {
-    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Bu kaynak türünde özel alan adı desteklenmiyor");
-  }
-  if (!deployment.domain || !deployment.coolify_app_uuid) {
-    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Dağıtımın yönetilen alan adı bulunamadı");
-  }
-}
 
-function assertCustomDomainEligible(deployment) {
-  assertCustomDomainTarget(deployment);
-    throw new DeployError(
-      "CUSTOM_DOMAIN_TRIAL_FORBIDDEN",
-      "Özel alan adı 14 günlük deneme paketinde kullanılamaz",
-    );
   }
-  assertServiceOperable(deployment);
+
+  }
 }
 
 /** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */

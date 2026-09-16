@@ -560,6 +560,7 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
+  return res.status(202).json({ status: "Subscribed" });
 });
 
 router.post(
@@ -1534,7 +1535,6 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 });
 
   try {
-    if (service.status !== "CANCELLED") {
       return res.status(409).json({ status: "Cancel service before deleting resources", code: "SERVICE_NOT_CANCELLED" });
     }
     if (!terminated) {
@@ -1753,6 +1753,15 @@ router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, de
   }
 });
 
+/** Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır. */
+router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["serviceId"]), async (req, res) => {
+  try {
+    res.json({ status: "Deployment moved", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
 /** Derlemeyi tetikler (yeniden dağıt). */
   try {
       force: req.body?.force === true,
@@ -1780,12 +1789,9 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
-});
-
   try {
 });
 
-});
 
   }
 });
@@ -1795,6 +1801,10 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
 
   try {
   }
+});
+
+});
+
 });
 
   try {
@@ -1828,13 +1838,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   try {
 });
 
-    try {
-      const ticket = await createTicket(req.user.id, req.body, { customerEmail: req.user.email });
-      res.status(201).json({ status: "Ticket created", ticket });
-    } catch (error) {
-      if (error instanceof TicketError) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
       console.error("[tickets] oluşturma başarısız", error);
       res.status(500).json({ status: "Error", code: "TICKET_CREATE_FAILED" });
     }

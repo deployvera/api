@@ -370,6 +370,10 @@ export const setApplicationSource = (uuid, { repoUrl, branch, githubAppUuid }) =
       ...(repoUrl ? { is_preserve_repository_enabled: false } : {}),
     },
   });
+    method: "PATCH",
+    body: {
+    },
+  });
 /** Birincil ve alternatif alan adlarını Coolify/Traefik yapılandırmasına yazar. */
 export const setApplicationDomains = (uuid, domains) =>
   request(`/applications/${uuid}`, {
