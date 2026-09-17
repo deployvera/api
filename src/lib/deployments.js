@@ -457,20 +457,80 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   try {
 }
 
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+/**
+ * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
+ * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
+ * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
+ * kimliği alınmaz.
+ */
+  const repoUrl = `https://github.com/${fullName}`;
+
+  for (const target of targets) {
+    const deliveryKey = `github:deploy-delivery:${deliveryId}:${target.deployment_id}`;
+    let accepted;
+    try {
+      accepted = await redisClient.set(deliveryKey, "processing", { NX: true, EX: 300 });
+    } catch (error) {
+      console.error(`[github-webhook] teslimat kilidi alınamadı: ${error.message}`);
+      result.failed += 1;
+      continue;
+    }
+    if (accepted !== "OK") {
+      result.duplicates += 1;
+      continue;
+    }
+
+    try {
+      result.queued += 1;
+      // Aynı GitHub teslimatının yeniden gönderilmesi ikinci build açmasın.
+      await redisClient.set(deliveryKey, "queued", { EX: 86_400 }).catch((error) => {
+        console.warn(`[github-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
+      });
+
+      // Build zaten kuyruğa girdi; panel metadata'sı başarısız olursa aynı
+      // commit'i yeniden deploy etmek yerine izleyici bir sonraki turda düzeltir.
+      await recordEvent(target.user_id, target.deployment_id, "DEPLOY", "QUEUED", "GitHub push")
+        .catch((error) => console.warn(`[github-webhook] olay kaydı yazılamadı: ${error.message}`));
+      await setStatus(target.user_id, target.deployment_id, "BUILDING")
+        .catch((error) => console.warn(`[github-webhook] deployment durumu güncellenemedi: ${error.message}`));
+    } catch (error) {
+      result.failed += 1;
+      await redisClient.del(deliveryKey).catch(() => {});
+      console.error(`[github-webhook] ${target.deployment_id} kuyruğa alınamadı: ${error.message}`);
+    }
+  }
+
+  return result;
 }
 
+  }
+  }
 }
-
-
-
 
     }
   }
 
-}
+/** Özel alan adlarını kaldırır; otomatik DeployVera adresi çalışmaya devam eder. */
+export async function removeCustomDomain(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  // Askıdaki/deneme durumundaki bir hizmet de alan adını serbest
+  // bırakabilmeli; kaldırma kaynağı ayağa kaldıran bir işlem değildir.
+  assertCustomDomainTarget(deployment);
+  if (!deployment.custom_domain) return deployment;
 
+  const previous = deployment.custom_domain;
+  const managedDomains = [String(deployment.domain).replace(/\/+$/, "")];
+  try {
+    await withUser(userId, (tx) => tx`
+      WHERE id = ${deploymentId}
+    `);
+  } catch (error) {
+    ).catch(() => {});
+    throw error;
   }
+  return findDeployment(userId, deploymentId);
+}
 
 const ACTIONS = {
   start: coolify.startResource,
@@ -730,7 +790,6 @@ export async function getBuild(userId, deploymentId, buildId) {
   if (!listed.some((entry) => entry.deployment_uuid === buildId)) {
     throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   }
-
 
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, [buildId]);
   return toBuild(raw, { withLog: true, source: sources.get(buildId) });

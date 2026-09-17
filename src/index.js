@@ -437,6 +437,8 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
     return res.status(400).json({ status: "Invalid webhook payload", code: "WEBHOOK_PAYLOAD_INVALID" });
   }
 
+  const push = pushCoordinates(payload);
+  if (!push) return res.status(202).json({ status: "Ignored push" });
 
   const deliveryId = req.get("X-GitHub-Delivery");
   if (!deliveryId || !/^[a-f0-9-]{16,}$/i.test(deliveryId)) {
@@ -444,6 +446,18 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
   }
 
   try {
+    if (result.failed > 0) {
+      return res.status(503).json({
+        status: "Some deployments could not be queued",
+        code: "DEPLOYMENT_BACKEND_UNAVAILABLE",
+        queued: result.queued,
+        failed: result.failed,
+      });
+    }
+    return res.status(202).json({
+      queued: result.queued,
+      duplicates: result.duplicates,
+    });
   } catch (error) {
     console.error(`[github-webhook] deployment queue failed: ${error.message}`);
     return res.status(503).json({ status: "Deployment infrastructure unavailable", code: "DEPLOYMENT_BACKEND_UNAVAILABLE" });
@@ -560,7 +574,7 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
-  return res.status(202).json({ status: "Subscribed" });
+
 });
 
 router.post(
@@ -638,8 +652,6 @@ router.post(
 
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
     // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
-
-
     });
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -1101,51 +1113,61 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
   }
 });
 
-/** Şifre politikası durumu ve kullanıcı tercihi. */
-router.get("/password-policy", requireAuth, async (req, res) => {
+});
+
+
+router.post(
+  async (req, res) => {
+    try {
+        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
+      }
+
+    } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
+    }
+  },
+);
+
   try {
-    const policy = await passwordPolicy(req.user.id);
-    res.json({
-      status: "ok",
-      ...policy,
-      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
-      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
-      minLength: await minLengthForUser(req.user.id),
     });
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
   }
-});
 
-router.post("/password-policy", requireAuth, async (req, res) => {
-  try {
-    res.json({ status: "ok" });
+
+
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
 
+  try {
+    });
+  }
+});
 
 /**
  */
 
-
-  try {
   } catch (error) {
   }
 });
 
   try {
   } catch (error) {
-    }
   }
 });
 
 
 
 
-
 });
 
   try {
@@ -1157,14 +1179,18 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
 });
 
-/** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
   }
 });
 
 
+// ------------------------------------------------------ katalog ve hizmetler ---
 
 /**
+ * Ürün kataloğu. Herkese açık — fiyatlar zaten pazarlama sayfasında.
+ * Panelin satın alma ekranı tutarları BURADAN okumalı ki gösterilen fiyatla
+ * kesilen fatura aynı olsun.
  */
+router.get("/plans", async (req, res) => {
   try {
     const publicCategories = new Set(["shared", "container", "vps", "vds", "domain"]);
     const category = req.query.category ? String(req.query.category).toLowerCase() : null;
@@ -1535,31 +1561,11 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 });
 
   try {
-      return res.status(409).json({ status: "Cancel service before deleting resources", code: "SERVICE_NOT_CANCELLED" });
-    }
-    if (!terminated) {
-      throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
-    }
-    res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
-    deployErrorResponse(res, error);
   }
 });
 
-/**
- * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
- * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
- */
-function deployErrorResponse(res, error) {
-  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
-    // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
-    // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
-    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
-    let status = 400;
-    if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
-  }
-  if (error.name === "CoolifyError") {
-    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
+    });
   }
   console.error("[deploy]", error);
   return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
@@ -1789,7 +1795,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
-  try {
 });
 
 
@@ -1838,6 +1843,10 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   try {
 });
 
+    } catch (error) {
+      if (error instanceof TicketError) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
       console.error("[tickets] oluşturma başarısız", error);
       res.status(500).json({ status: "Error", code: "TICKET_CREATE_FAILED" });
     }
