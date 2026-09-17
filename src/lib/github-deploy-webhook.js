@@ -1,5 +1,14 @@
 import crypto from "node:crypto";
 
+function parseTargets(value) {
+  try {
+    const targets = JSON.parse(value || "{}");
+    return targets && typeof targets === "object" && !Array.isArray(targets) ? targets : {};
+  } catch {
+    return {};
+  }
+}
+
 export function verifyGitHubWebhookSignature(rawBody, signature, secret) {
   if (!secret || !signature?.startsWith("sha256=")) return false;
   const expected = `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
@@ -33,4 +42,14 @@ export function pushCoordinates(payload) {
     return null;
   }
 
+}
+
+/**
+ * DeployVera'nın müşteri deployment tablosunda bulunmayan kendi kontrol
+ * veritabanı eşleşmesini kullanır; bu liste yalnız eşleşme yoksa çağrılır.
+ */
+  push,
+  targets = parseTargets(process.env.GITHUB_DEPLOY_WEBHOOK_TARGETS),
+  branch = String(process.env.GITHUB_DEPLOY_BRANCH || "main"),
+) {
 }

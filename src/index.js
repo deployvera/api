@@ -77,6 +77,10 @@ import {
   mirrorAsset as connectorMirrorAsset,
 } from "./lib/connector-pilot.js";
 import {
+  pushCoordinates,
+  verifyGitHubWebhookSignature,
+} from "./lib/github-deploy-webhook.js";
+import {
   assertPurchaseProfileComplete,
   getProfile,
   updateProfile,
@@ -446,6 +450,10 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
   }
 
   try {
+      const key = `github:deploy-delivery:${deliveryId}:infrastructure:${infrastructureTarget}`;
+      const accepted = await redisClient.set(key, "processing", { NX: true, EX: 300 });
+      }
+    }
     if (result.failed > 0) {
       return res.status(503).json({
         status: "Some deployments could not be queued",
@@ -455,6 +463,7 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
       });
     }
     return res.status(202).json({
+      status: result.queued > 0 ? "Deployment queued" : "No matching deployment",
       queued: result.queued,
       duplicates: result.duplicates,
     });
@@ -574,16 +583,6 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
-
-});
-
-router.post(
-  "/contact",
-  publicContactLimiter,
-  reqBody(["name", "email", "subject", "message"]),
-  async (req, res) => {
-    const name = String(req.body.name || "").trim();
-    const email = String(req.body.email || "").trim().toLowerCase();
     const subject = String(req.body.subject || "").trim();
     const message = String(req.body.message || "").trim();
 
@@ -652,6 +651,8 @@ router.post(
 
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
     // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
+
+
     });
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -1113,10 +1114,6 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
   }
 });
 
-});
-
-
-router.post(
   async (req, res) => {
     try {
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
@@ -1156,11 +1153,15 @@ router.post(
 /**
  */
 
+});
+
+  try {
   } catch (error) {
   }
 });
 
   try {
+    });
   } catch (error) {
   }
 });
@@ -1555,9 +1556,6 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 
   keyFrom: (req) => req.user.id,
 });
-  try {
-  } catch (error) {
-  }
 });
 
   try {
@@ -1565,7 +1563,18 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
-    });
+ * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
+ */
+function deployErrorResponse(res, error) {
+  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
+    // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
+    // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
+    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
+    let status = 400;
+    if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
+  }
+  if (error.name === "CoolifyError") {
+    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
   }
   console.error("[deploy]", error);
   return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
@@ -1735,7 +1744,6 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
-  } catch (error) {
   }
 });
 
@@ -1795,6 +1803,7 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
+  try {
 });
 
 
@@ -1843,6 +1852,14 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   try {
 });
 
+  "/tickets",
+  requireAuth,
+  ticketCreateLimiter,
+  reqBody(["department", "priority", "subject", "message"]),
+  async (req, res) => {
+    try {
+      const ticket = await createTicket(req.user.id, req.body, { customerEmail: req.user.email });
+      res.status(201).json({ status: "Ticket created", ticket });
     } catch (error) {
       if (error instanceof TicketError) {
         return res.status(400).json({ status: error.message, code: error.code });

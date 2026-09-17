@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import {
+  pushCoordinates,
+  verifyGitHubWebhookSignature,
+} from "./github-deploy-webhook.js";
 
 const secret = "test-webhook-secret";
 const raw = Buffer.from('{"ref":"refs/heads/main"}');
@@ -10,10 +14,15 @@ assert.equal(verifyGitHubWebhookSignature(raw, `${signature}0`, secret), false);
 assert.deepEqual(
 );
 assert.equal(
-  "feature/new-ui",
+);
+assert.equal(
+);
+assert.equal(
 );
 assert.equal(
   null,
+);
+assert.equal(
 );
 assert.equal(
   null,
