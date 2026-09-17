@@ -51,9 +51,21 @@ if (missing.length > 0) {
 }
 
 const previousDiskQuotaFlag = process.env.CUSTOMER_DISK_QUOTA_ENABLED;
+const previousSecurityOptFlag = process.env.COOLIFY_SECURITY_OPT_SUPPORTED;
 process.env.CUSTOMER_DISK_QUOTA_ENABLED = "false";
+process.env.COOLIFY_SECURITY_OPT_SUPPORTED = "false";
 const disabledLimits = client.buildResourceLimits(1, 512, 10);
   console.error("✗ disk kotası feature flag kapalıyken etkinleşti");
+  process.exit(1);
+}
+if (disabledLimits.custom_docker_run_options.includes("--security-opt")) {
+  console.error("✗ doğrulanmamış Coolify parser'ına security-opt gönderildi");
+  process.exit(1);
+}
+process.env.COOLIFY_SECURITY_OPT_SUPPORTED = "true";
+const patchedParserLimits = client.buildResourceLimits(1, 512, 10);
+if (!patchedParserLimits.custom_docker_run_options.includes("--security-opt=no-new-privileges:true")) {
+  console.error("✗ doğrulanmış Coolify parser'ında security-opt etkinleşmedi");
   process.exit(1);
 }
 process.env.CUSTOMER_DISK_QUOTA_ENABLED = "true";
@@ -119,6 +131,8 @@ if (client.managedDomainFor("example-app", "") !== null) {
 }
 if (previousDiskQuotaFlag === undefined) delete process.env.CUSTOMER_DISK_QUOTA_ENABLED;
 else process.env.CUSTOMER_DISK_QUOTA_ENABLED = previousDiskQuotaFlag;
+if (previousSecurityOptFlag === undefined) delete process.env.COOLIFY_SECURITY_OPT_SUPPORTED;
+else process.env.COOLIFY_SECURITY_OPT_SUPPORTED = previousSecurityOptFlag;
 
 const githubApps = [
   { uuid: "template", app_id: 42, installation_id: 100 },

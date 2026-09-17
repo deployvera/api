@@ -224,6 +224,8 @@ export async function ensureProjectEnvironment(projectUuid) {
  */
 const memoryLimit = (megabytes) => (megabytes ? `${megabytes}M` : undefined);
 const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
+/**
+ */
       : []),
   ].join(" ");
   return {
@@ -328,7 +330,6 @@ export function applicationMetadata(application) {
       name,
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
-      instant_deploy: false,
     },
 }
 
