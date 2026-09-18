@@ -583,6 +583,8 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
+    const name = String(req.body.name || "").trim();
+    const email = String(req.body.email || "").trim().toLowerCase();
     const subject = String(req.body.subject || "").trim();
     const message = String(req.body.message || "").trim();
 
@@ -621,6 +623,7 @@ const newsletterLimiter = rateLimit({
     birthdate = null,
     gender = null,
     socialSecurityNumber = null,
+    marketingConsent = false,
   } = req.body;
 
   if (typeof password !== "string" || password.length < MIN_LENGTH) {
@@ -651,9 +654,36 @@ const newsletterLimiter = rateLimit({
 
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
     // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
+    // Hesap ve açıkça istenen kampanya aboneliği tek işlemde yazılır. Böylece
+    // kayıt başarılı görünüp izin kaydının sessizce kaybolduğu yarım durum yoktur.
+    const newUser = await sql.begin(async (tx) => {
+      const [createdUser] = await tx`
+        SELECT * FROM auth_register(
+          ${email},
+          ${hashedPassword},
+          ${name},
+          ${surname},
+          ${encrypt(phone, "users.phone")},
+          ${phoneHash},
+          ${encrypt(address, "users.address")},
+          ${city},
+          ${country},
+          ${zip},
+          ${"user"},
+          ${birthdate || null},
+          ${gender},
+          ${encrypt(socialSecurityNumber, "users.social_security_number")},
+          ${nationalIdHash}
+        )
+      `;
 
+      if (marketingConsent === true) {
+      }
 
+      return createdUser;
     });
+
+
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
     // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
@@ -1114,6 +1144,11 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
   }
 });
 
+});
+
+  }
+
+router.post(
   async (req, res) => {
     try {
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
@@ -1150,17 +1185,14 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
   }
 });
 
-/**
- */
-
 });
 
-  try {
-  } catch (error) {
+/**
   }
 });
 
   try {
+
     });
   } catch (error) {
   }
@@ -1175,28 +1207,13 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 });
 
   try {
-});
-
-  try {
-});
-
   }
 });
 
 
-// ------------------------------------------------------ katalog ve hizmetler ---
-
 /**
- * Ürün kataloğu. Herkese açık — fiyatlar zaten pazarlama sayfasında.
- * Panelin satın alma ekranı tutarları BURADAN okumalı ki gösterilen fiyatla
- * kesilen fatura aynı olsun.
  */
-router.get("/plans", async (req, res) => {
   try {
-    const publicCategories = new Set(["shared", "container", "vps", "vds", "domain"]);
-    const category = req.query.category ? String(req.query.category).toLowerCase() : null;
-    if (category && !publicCategories.has(category)) {
-      return res.status(400).json({ status: "Invalid plan category", code: "INVALID_CATEGORY" });
     }
     // Pasif paketler yalnızca belirli bir kategori vitrini istendiğinde
     // gösterilebilir. Sipariş ucu yine `active=true` şartıyla plan bulur;
@@ -1556,6 +1573,9 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 
   keyFrom: (req) => req.user.id,
 });
+  try {
+  } catch (error) {
+  }
 });
 
   try {
@@ -1563,9 +1583,6 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
- * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
- */
-function deployErrorResponse(res, error) {
   if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
     // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
@@ -1744,6 +1761,7 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
+  } catch (error) {
   }
 });
 
@@ -1803,9 +1821,12 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
+});
+
   try {
 });
 
+});
 
   }
 });
@@ -1815,10 +1836,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
 
   try {
   }
-});
-
-});
-
 });
 
   try {
@@ -1852,12 +1869,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   try {
 });
 
-  "/tickets",
-  requireAuth,
-  ticketCreateLimiter,
-  reqBody(["department", "priority", "subject", "message"]),
-  async (req, res) => {
-    try {
       const ticket = await createTicket(req.user.id, req.body, { customerEmail: req.user.email });
       res.status(201).json({ status: "Ticket created", ticket });
     } catch (error) {
