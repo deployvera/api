@@ -68,6 +68,7 @@ import {
 import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
 import {
+import { removeServiceProject } from "./lib/service-project-cleanup.js";
 import * as github from "./lib/github.js";
 import * as gitlab from "./lib/gitlab.js";
 import {
@@ -1585,6 +1586,10 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
+ * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
+ */
+function deployErrorResponse(res, error) {
+  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
     // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
     // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
@@ -1823,6 +1828,7 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
+  try {
 });
 
 
@@ -1871,10 +1877,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   try {
 });
 
-      res.status(201).json({ status: "Ticket created", ticket });
-    } catch (error) {
-      if (error instanceof TicketError) {
-        return res.status(400).json({ status: error.message, code: error.code });
       }
       console.error("[tickets] oluşturma başarısız", error);
       res.status(500).json({ status: "Error", code: "TICKET_CREATE_FAILED" });
