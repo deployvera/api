@@ -490,6 +490,12 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
         console.warn(`[github-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
       });
 
+      // Build zaten kuyruğa girdi; panel metadata'sı başarısız olursa aynı
+      // commit'i yeniden deploy etmek yerine izleyici bir sonraki turda düzeltir.
+      await recordEvent(target.user_id, target.deployment_id, "DEPLOY", "QUEUED", "GitHub push")
+        .catch((error) => console.warn(`[github-webhook] olay kaydı yazılamadı: ${error.message}`));
+      await setStatus(target.user_id, target.deployment_id, "BUILDING")
+        .catch((error) => console.warn(`[github-webhook] deployment durumu güncellenemedi: ${error.message}`));
     } catch (error) {
     }
   }
@@ -863,6 +869,11 @@ export async function listRollbackOptions(userId, deploymentId) {
     return [];
   }
 
+  const [raw, historyRaw] = await Promise.all([
+    coolify.listApplicationRollbackImages(deployment.coolify_app_uuid),
+    coolify.listApplicationDeployments(deployment.coolify_app_uuid),
+  ]);
+  );
 }
 
 /**
