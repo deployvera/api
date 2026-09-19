@@ -16,6 +16,7 @@ import {
   verifyCustomDomainDns,
 } from "./custom-domains.js";
 import { recordMarketingEvent } from "./marketing.js";
+import { lifecycleTargets } from "./deployment-lifecycle.js";
 
 /**
  * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
@@ -278,7 +279,6 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
   }
 
-      // Coolify'ın application PATCH şeması private_key_uuid kabul etmiyor.
       // Eski repoya özel anahtarı yeni repoya bağlamak çalışmayan kayıt üretir.
       throw new DeployError(
         "REPOSITORY_CHANGE_UNSUPPORTED",
@@ -502,16 +502,78 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
       console.error(`[github-webhook] ${target.deployment_id} kuyruğa alınamadı: ${error.message}`);
     }
   }
-
-  return result;
 }
 
+/**
+ */
+export async function setAutoDeploy(userId, deploymentId, enabled) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+  await withUser(userId, (tx) => tx`
+    UPDATE deployments SET auto_deploy = ${Boolean(enabled)}, updated_at = NOW()
+    WHERE id = ${deploymentId}
+  `);
+  return findDeployment(userId, deploymentId);
+}
+
+function assertCustomDomainTarget(deployment) {
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() === "SERVICE") {
+    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Bu kaynak türünde özel alan adı desteklenmiyor");
   }
+  if (!deployment.domain || !deployment.coolify_app_uuid) {
+    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Dağıtımın yönetilen alan adı bulunamadı");
   }
 }
 
+function assertCustomDomainEligible(deployment) {
+  assertCustomDomainTarget(deployment);
+    throw new DeployError(
+      "CUSTOM_DOMAIN_TRIAL_FORBIDDEN",
+      "Özel alan adı 14 günlük deneme paketinde kullanılamaz",
+    );
+  }
+  assertServiceOperable(deployment);
+}
+
+/** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  assertCustomDomainEligible(deployment);
+
+  let canonical;
+  let nextDomains;
+  try {
+    canonical = normalizeCustomDomain(input);
+  } catch (error) {
+    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+
+  const previous = deployment.custom_domain || null;
+  const previousDomains = previous
+    : [String(deployment.domain).replace(/\/+$/, "")];
+
+  try {
+    await withUser(userId, (tx) => tx`
+      WHERE id = ${deploymentId}
+    `);
+  } catch (error) {
+    if (error?.code === "23505") {
+      throw new DeployError("CUSTOM_DOMAIN_IN_USE", "Bu alan adı başka bir dağıtımda kullanılıyor");
     }
+    throw error;
   }
+
+  try {
+  } catch (error) {
+    await withUser(userId, (tx) => tx`
+      WHERE id = ${deploymentId} AND custom_domain = ${canonical}
+    `).catch(() => {});
+    throw error;
+  }
+  return findDeployment(userId, deploymentId);
+}
 
 /** Özel alan adlarını kaldırır; otomatik DeployVera adresi çalışmaya devam eder. */
 export async function removeCustomDomain(userId, deploymentId) {
@@ -546,7 +608,51 @@ const ACTIONS = {
 // eylemler ödeme durumuna bakıyor.
 const GATED_ACTIONS = new Set(["start", "restart"]);
 
+async function managedLifecycleResources(userId, deploymentId) {
+  return withUser(userId, (tx) => tx`
+    SELECT label, role, coolify_resource_kind, coolify_resource_uuid
+    FROM deployment_managed_resources
+    WHERE deployment_id = ${deploymentId}
+    ORDER BY role, created_at
+  `);
+}
+
+async function runLifecycleAction(deployment, dependencies, action) {
+  if (action === "restart") {
+    // Bir Compose restart'ının güvenli karşılığı: önce yazan uygulamayı,
+    // sonra veri kaynaklarını kapat; ters sırada yeniden aç.
+    await runLifecycleAction(deployment, dependencies, "stop");
+    try {
+      return await runLifecycleAction(deployment, dependencies, "start");
+    } catch (error) {
+      // Restart'ın stop yarısı tamamlandı; start yarısı patlarsa panel LIVE
+      // gösteremez. Bağımlılıklar kısmen açılsa bile ana uygulama kapalıdır.
+      error.primaryStopped = true;
+      throw error;
+    }
+  }
+
   const run = ACTIONS[action];
+  for (const target of lifecycleTargets(deployment, dependencies, action)) {
+    try {
+      await run(target.coolify_resource_kind, target.coolify_resource_uuid);
+    } catch (error) {
+      const dependency = target.coolify_resource_uuid !== deployment.coolify_app_uuid;
+      const wrapped = new DeployError(
+        dependency ? "DEPENDENCY_CONTROL_FAILED" : "RESOURCE_CONTROL_FAILED",
+        dependency
+          ? `Uygulama işlemi tamamlandı ancak bağlı ${target.label} kaynağı yönetilemedi; lütfen tekrar deneyin`
+          : "Uygulama kaynağı yönetilemedi; lütfen tekrar deneyin",
+      );
+      // Stop sırasında buraya bir bağımlılıkta geldiysek ana uygulama zaten
+      // kapanmıştır. Panelin onu hâlâ LIVE göstermesine izin verme.
+      wrapped.primaryStopped = action === "stop" && dependency;
+      throw wrapped;
+    }
+  }
+}
+
+  if (!ACTIONS[action]) throw new DeployError("UNKNOWN_ACTION", "Bilinmeyen işlem");
 
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -556,6 +662,8 @@ const GATED_ACTIONS = new Set(["start", "restart"]);
 
   if (action !== "stop") await acquireBuildSlot(userId, deploymentId);
   try {
+    const dependencies = await managedLifecycleResources(userId, deploymentId);
+    await runLifecycleAction(deployment, dependencies, action);
     await recordEvent(
       userId,
       deploymentId,
@@ -563,6 +671,16 @@ const GATED_ACTIONS = new Set(["start", "restart"]);
       action === "stop" ? "FINISHED" : "QUEUED",
     );
   } catch (error) {
+    if (error.primaryStopped) {
+      await setStatus(userId, deploymentId, "STOPPED").catch(() => {});
+      await recordEvent(
+        userId,
+        deploymentId,
+        action.toUpperCase(),
+        "FAILED",
+        "Ana uygulama durdu; bağlı kaynaklardan en az biri yönetilemedi.",
+      ).catch(() => {});
+    }
     if (action !== "stop") await releaseBuildSlot(userId, deploymentId);
     throw error;
   }

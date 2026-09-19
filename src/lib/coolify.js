@@ -330,6 +330,7 @@ export function applicationMetadata(application) {
       name,
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
+      instant_deploy: false,
     },
 }
 
@@ -427,7 +428,17 @@ export const deleteApplication = (uuid) =>
     },
   });
 
+export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });
 
+export const resourcePath = (kind, uuid) => {
+  const normalized = String(kind || "APPLICATION").toUpperCase();
+  const collection = normalized === "SERVICE"
+    ? "services"
+    : normalized === "DATABASE"
+      ? "databases"
+      : "applications";
+  return `/${collection}/${uuid}`;
+};
 
 /**
  * İçe aktarılan eski/müşteriye özel Coolify Compose servisleri ile normal

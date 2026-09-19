@@ -29,6 +29,19 @@ const here = dirname(fileURLToPath(import.meta.url));
   .join("\n");
 const client = await import("./coolify.js");
 
+if (client.resourcePath("APPLICATION", "app-1") !== "/applications/app-1") {
+  console.error("✗ application kaynak yolu yanlış");
+  process.exit(1);
+}
+if (client.resourcePath("SERVICE", "service-1") !== "/services/service-1") {
+  console.error("✗ compose service kaynak yolu yanlış");
+  process.exit(1);
+}
+if (client.resourcePath("DATABASE", "db-1") !== "/databases/db-1") {
+  console.error("✗ database kaynak yolu yanlış");
+  process.exit(1);
+}
+
 const nginxAccess =
   '10.0.2.3 - - [11/Sep/2026:18:54:55 +0000] "GET / HTTP/1.1" 200 12 "-" "agent" "81.2.69.160"';
 const annotated = client.annotateVisitorIp(nginxAccess);

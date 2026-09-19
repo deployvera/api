@@ -2,6 +2,8 @@ import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import { findService } from "./services.js";
+import * as coolify from "./coolify.js";
+import { adminerConnectionFromCoolify } from "./managed-database.js";
 
 /**
  * Paylaşımlı Adminer üzerinden veritabanı yönetimi.
@@ -77,6 +79,46 @@ export async function adminGetServiceOwner(serviceId) {
 // -------------------------------------------------------------- kullanıcı ----
 
 /** Kullanıcının "veritabanlarım" listesi — host/port/kullanıcı adı BİLEREK dönmüyor. */
+async function syncManagedConnectionsForService(userId, serviceId) {
+  if (!serviceId) return;
+  const pending = await withUser(userId, (tx) => tx`
+    SELECT
+      r.label, r.coolify_resource_uuid, d.id AS deployment_id,
+      d.service_id
+    FROM deployment_managed_resources r
+    JOIN deployments d ON d.id = r.deployment_id
+    LEFT JOIN database_connections c
+      ON c.coolify_resource_uuid = r.coolify_resource_uuid
+    WHERE d.service_id = ${serviceId}
+      AND r.role = 'POSTGRESQL'
+      AND c.id IS NULL
+  `);
+
+  for (const resource of pending) {
+    try {
+      const database = await coolify.getResource("DATABASE", resource.coolify_resource_uuid);
+      const connection = adminerConnectionFromCoolify(database);
+      if (!connection) continue;
+      const encrypted = encrypt(connection.password, "database_connections.password");
+      await sql`
+        SELECT sync_managed_database_connection(
+          ${userId}, ${resource.service_id}, ${resource.deployment_id},
+          ${resource.coolify_resource_uuid}, ${resource.label},
+          ${connection.engine}, ${connection.host}, ${connection.port},
+          ${connection.databaseName}, ${connection.username}, ${encrypted}
+        )
+      `;
+    } catch (error) {
+      // Hizmet sayfası Coolify geçici olarak ulaşılamıyor diye tamamen
+      // çökmemeli. Bağlantı bir sonraki görüntülemede tekrar senkronize edilir;
+      // parola veya internal URL kesinlikle loglanmaz.
+      console.warn(`[db-admin] yönetilen PostgreSQL bağlantısı senkronize edilemedi (${resource.coolify_resource_uuid}): ${error.message}`);
+    }
+  }
+}
+
+export async function listConnectionsForUser(userId, serviceId = null) {
+  await syncManagedConnectionsForService(userId, serviceId);
   return withUser(userId, (tx) =>
     serviceId
       ? tx`
