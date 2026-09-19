@@ -39,6 +39,7 @@ import {
 } from "./lib/cookies.js";
 
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
+import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as admin from "./lib/admin.js";
@@ -86,7 +87,6 @@ import {
   updateProfile,
   ProfileError,
 } from "./lib/profile.js";
-import {
 import {
 
 dotenv.config();
@@ -583,7 +583,6 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
-    const name = String(req.body.name || "").trim();
     const email = String(req.body.email || "").trim().toLowerCase();
     const subject = String(req.body.subject || "").trim();
     const message = String(req.body.message || "").trim();
@@ -755,6 +754,8 @@ const newsletterLimiter = rateLimit({
         code: "ALREADY_VERIFIED",
       });
     }
+
+    void recordMarketingEvent(user.id, "signup_completed");
 
     await redisClient.del(otpKey(user.id, purpose));
     await redisClient.del(otpAttemptsKey(user.id, purpose));
@@ -1271,6 +1272,7 @@ router.get("/services/trial", requireAuth, async (req, res) => {
       planId: req.body.planId,
       label: req.body.label ?? null,
     });
+    void recordMarketingEvent(req.user.id, "trial_started", service.id);
     const plan = await findPlan(service.plan_id);
     void sendAdminTrialStartedMail({
       user: req.user,
@@ -1583,7 +1585,6 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
-  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
     // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
     // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
@@ -1669,6 +1670,7 @@ router.post("/github/connect", requireAuth, requirePrivilegedAccountUnlock, gith
 
 router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   try {
+    void recordMarketingEvent(userId, "github_connected");
     res.redirect(303, githubPanelRedirect("connected"));
   } catch (error) {
     const code = error instanceof github.GitHubError ? error.code : "GITHUB_FAILED";
@@ -1823,10 +1825,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
 
 });
 
-  try {
-});
-
-});
 
   }
 });
@@ -1836,6 +1834,10 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
 
   try {
   }
+});
+
+});
+
 });
 
   try {
@@ -1869,7 +1871,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   try {
 });
 
-      const ticket = await createTicket(req.user.id, req.body, { customerEmail: req.user.email });
       res.status(201).json({ status: "Ticket created", ticket });
     } catch (error) {
       if (error instanceof TicketError) {
