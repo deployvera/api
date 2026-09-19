@@ -15,6 +15,7 @@ import {
   normalizeCustomDomain,
   verifyCustomDomainDns,
 } from "./custom-domains.js";
+import { recordMarketingEvent } from "./marketing.js";
 
 /**
  * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
@@ -238,7 +239,7 @@ async function ensureProject(userId, service) {
         projectId: gitlabRepository.id, deployKeyId, webhookId,
       }).catch(() => {});
     }
-    if (privateKeyUuid) await coolify.deletePrivateKey(privateKeyUuid).catch(() => {});
+    }
     throw error;
   }
 }
@@ -277,6 +278,8 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
   }
 
+    }
+  } else if (provider === "GITLAB") {
     if (repoChanged) {
       // Coolify'ın application PATCH şeması private_key_uuid kabul etmiyor.
       // Eski repoya özel anahtarı yeni repoya bağlamak çalışmayan kayıt üretir.
@@ -361,6 +364,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
 }
 
 async function setStatus(userId, deploymentId, status, extra = {}) {
+  let becameLive = false;
   const notify = await withUser(userId, async (tx) => {
     const [before] = await tx`
       FROM deployments d JOIN users u ON u.id = d.user_id
@@ -381,6 +385,8 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
 
   // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
   }
+  // This is intentionally once per user (entity is null): the funnel asks
+  // whether a user reached their first successful deploy, not how many ran.
   // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
   // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
   return findDeployment(userId, deploymentId);
