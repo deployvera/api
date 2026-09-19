@@ -128,6 +128,33 @@ export async function assertRepositoryAccess(userId, repoUrl) {
   return repo;
 }
 
+
+/** Bağlı GitHub deposunun dal geçmişindeki son commit'leri döndürür. */
+export async function listRepositoryCommits(userId, repoUrl, branch, limit = 50) {
+  const { token } = await validToken(userId);
+  const repo = await assertRepositoryAccess(userId, repoUrl);
+  const repoPath = repo.fullName.split("/").map(encodeURIComponent).join("/");
+  const query = new URLSearchParams({
+    sha: String(branch || repo.defaultBranch || "main"),
+    per_page: String(Math.min(100, Math.max(1, Number(limit) || 50))),
+  });
+    `/repos/${repoPath}/commits?${query}`,
+    token,
+  );
+  return (Array.isArray(payload) ? payload : []).map(toCommit).filter((entry) => entry.sha);
+}
+
+/** Kısa SHA'yı sağlayıcıda doğrular ve dağıtım için tam SHA'ya çözer. */
+export async function repositoryCommit(userId, repoUrl, ref) {
+  const { token } = await validToken(userId);
+  const repo = await assertRepositoryAccess(userId, repoUrl);
+  const repoPath = repo.fullName.split("/").map(encodeURIComponent).join("/");
+    `/repos/${repoPath}/commits/${encodeURIComponent(ref)}`,
+    token,
+  );
+  return toCommit(payload);
+}
+
 async function revokeAuthorization(accessToken) {
   const request = grantRevocationRequest(CLIENT_ID, CLIENT_SECRET, accessToken);
   let response;

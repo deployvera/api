@@ -140,6 +140,37 @@ export async function assertRepositoryAccess(userId, repoUrl) {
   return repository;
 }
 
+const toCommit = (entry) => ({
+  sha: String(entry?.id || entry?.sha || ""),
+  shortSha: String(entry?.short_id || entry?.id || entry?.sha || "").slice(0, 7),
+  message: String(entry?.title || entry?.message || "").split("\n")[0].slice(0, 200),
+  authorName: entry?.author_name ? String(entry.author_name).slice(0, 120) : null,
+  authoredAt: entry?.authored_date ? String(entry.authored_date) : null,
+  url: entry?.web_url ? String(entry.web_url) : null,
+});
+
+/** Bağlı GitLab projesinin dal geçmişindeki son commit'leri döndürür. */
+  const query = new URLSearchParams({
+    ref_name: String(branch || "main"),
+    per_page: String(Math.min(100, Math.max(1, Number(limit) || 50))),
+  });
+  const { payload } = await request(
+    `/projects/${encodeURIComponent(projectId)}/repository/commits?${query}`,
+    token,
+  );
+  return (Array.isArray(payload) ? payload : []).map(toCommit).filter((entry) => entry.sha);
+}
+
+/** Kısa SHA'yı sağlayıcıda doğrular ve dağıtım için tam SHA'ya çözer. */
+export async function repositoryCommit(userId, projectId, ref) {
+  const { token } = await validToken(userId);
+  const { payload } = await request(
+    `/projects/${encodeURIComponent(projectId)}/repository/commits/${encodeURIComponent(ref)}`,
+    token,
+  );
+  return toCommit(payload);
+}
+
 export async function addDeployKey(userId, projectId, publicKey, title) {
   const { token } = await validToken(userId);
   const { payload } = await request(`/projects/${encodeURIComponent(projectId)}/deploy_keys`, token, {

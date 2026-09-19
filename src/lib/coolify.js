@@ -393,9 +393,13 @@ export const rollbackApplication = (uuid, commit) =>
     body: { commit },
     timeoutMs: 30_000,
   });
+/** Bir sonraki kuyruğa alınacak build için commit'i geçici olarak sabitler. */
+export const setApplicationCommit = (uuid, commit) =>
   request(`/applications/${uuid}`, {
     method: "PATCH",
+    body: { git_commit_sha: commit || "HEAD" },
   });
+/** Git push tetikleyicisini Coolify'da açar/kapatır. */
 /** Depo/dal ayarlarını Coolify'daki uygulamayla tek istekte eşitler. */
 export const setApplicationSource = (uuid, { repoUrl, branch, githubAppUuid }) =>
   request(`/applications/${uuid}`, {

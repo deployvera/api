@@ -585,6 +585,8 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
+  publicContactLimiter,
+  reqBody(["name", "email", "subject", "message"]),
   async (req, res) => {
     const name = String(req.body.name || "").trim();
     const email = String(req.body.email || "").trim().toLowerCase();
@@ -1193,6 +1195,7 @@ router.post(
 });
 
 /**
+ */
   }
 });
 
@@ -1589,13 +1592,12 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
-function deployErrorResponse(res, error) {
-  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
     // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
     // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
     let status = 400;
     if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
+    else if (["DEPLOYMENT_NOT_FOUND", "BUILD_NOT_FOUND", "COMMIT_NOT_FOUND"].includes(error.code)) status = 404;
   }
   if (error.name === "CoolifyError") {
     console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
@@ -1823,6 +1825,7 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
+/** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
   try {
 });
 
@@ -1877,6 +1880,22 @@ router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnloc
 /** Yalnız sunucuda imajı hâlâ bulunan eski commit'ler geri dönüşe açılır. */
 router.get("/deployments/:id/rollback-options", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Bağlı kaynak sağlayıcısındaki dalın son commit'leri. */
+router.get("/deployments/:id/repository-commits", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Hazır imaj olmasa da seçilen commit'i kaynaktan yeniden derleyip yayınlar. */
+  try {
+    res.json({ status: "Commit deployment triggered", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }

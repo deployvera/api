@@ -497,80 +497,22 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
       await setStatus(target.user_id, target.deployment_id, "BUILDING")
         .catch((error) => console.warn(`[github-webhook] deployment durumu güncellenemedi: ${error.message}`));
     } catch (error) {
+      result.failed += 1;
+      await redisClient.del(deliveryKey).catch(() => {});
+      console.error(`[github-webhook] ${target.deployment_id} kuyruğa alınamadı: ${error.message}`);
     }
   }
+
+  return result;
 }
 
-/**
- */
-export async function setAutoDeploy(userId, deploymentId, enabled) {
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-
-  await withUser(userId, (tx) => tx`
-    UPDATE deployments SET auto_deploy = ${Boolean(enabled)}, updated_at = NOW()
-    WHERE id = ${deploymentId}
-  `);
-  return findDeployment(userId, deploymentId);
-}
-
-function assertCustomDomainTarget(deployment) {
-  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() === "SERVICE") {
-    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Bu kaynak türünde özel alan adı desteklenmiyor");
   }
-  if (!deployment.domain || !deployment.coolify_app_uuid) {
-    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Dağıtımın yönetilen alan adı bulunamadı");
   }
 }
 
-function assertCustomDomainEligible(deployment) {
-  assertCustomDomainTarget(deployment);
-    throw new DeployError(
-      "CUSTOM_DOMAIN_TRIAL_FORBIDDEN",
-      "Özel alan adı 14 günlük deneme paketinde kullanılamaz",
-    );
-  }
-  assertServiceOperable(deployment);
-}
-
-/** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  assertCustomDomainEligible(deployment);
-
-  let canonical;
-  let nextDomains;
-  try {
-    canonical = normalizeCustomDomain(input);
-  } catch (error) {
-    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
-    throw error;
-  }
-
-  const previous = deployment.custom_domain || null;
-  const previousDomains = previous
-    : [String(deployment.domain).replace(/\/+$/, "")];
-
-  try {
-    await withUser(userId, (tx) => tx`
-      WHERE id = ${deploymentId}
-    `);
-  } catch (error) {
-    if (error?.code === "23505") {
-      throw new DeployError("CUSTOM_DOMAIN_IN_USE", "Bu alan adı başka bir dağıtımda kullanılıyor");
     }
-    throw error;
   }
 
-  try {
-  } catch (error) {
-    await withUser(userId, (tx) => tx`
-      WHERE id = ${deploymentId} AND custom_domain = ${canonical}
-    `).catch(() => {});
-    throw error;
-  }
-  return findDeployment(userId, deploymentId);
-}
 
 /** Özel alan adlarını kaldırır; otomatik DeployVera adresi çalışmaya devam eder. */
 export async function removeCustomDomain(userId, deploymentId) {
@@ -670,63 +612,10 @@ async function runLifecycleAction(deployment, dependencies, action) {
   } catch (error) {
     if (error.primaryStopped) {
       await setStatus(userId, deploymentId, "STOPPED").catch(() => {});
-      await recordEvent(
-        userId,
-        deploymentId,
-        action.toUpperCase(),
-        "FAILED",
-        "Ana uygulama durdu; bağlı kaynaklardan en az biri yönetilemedi.",
-      ).catch(() => {});
-    }
-    if (action !== "stop") await releaseBuildSlot(userId, deploymentId);
-    throw error;
   }
-  if (action === "stop") await releaseBuildSlot(userId, deploymentId);
-
-  // Coolify'da start/restart bir dağıtım kuyruğa alıyor, konteyneri anında
-  // ayağa kaldırmıyor. Durumu QUEUED yapıyoruz ki panel yoklamayı sürdürsün
-  // ve gerçek ilerleme syncStatus üzerinden gelsin.
-  return setStatus(userId, deploymentId, action === "stop" ? "STOPPED" : "QUEUED");
 }
 
-/**
- * Bir hizmetin çalışan tüm dağıtımlarını en iyi çaba ile durdurur.
- *
- * Hizmet askıya alındığında (yönetici elle ya da ödeme gecikmesi yüzünden
- * cron) müşteri konteynerleri kullanmaya devam edemesin diye çağrılıyor.
- * Coolify'a ulaşılamayan bir dağıtım diğerlerini engellemesin diye
- * `allSettled` kullanılıyor — durum değişikliği veritabanında kalıcı
- * olmalı, dış servisin o an ayakta olmasına bağlı olmamalı.
- */
-export async function stopAllForService(userId, serviceId) {
-  const rows = await withUser(userId, (tx) => tx`
-  `);
-  const targets = rows.filter((d) => !["STOPPED", "FAILED"].includes(d.status));
 
-  const results = await Promise.allSettled(
-    targets.map((d) => control(userId, d.id, "stop")),
-  );
-  results.forEach((result, index) => {
-    if (result.status === "rejected") {
-      console.warn(`[deploy] durdurulamadı (${targets[index].id}): ${result.reason?.message}`);
-    }
-  });
-  return results;
-}
-
-/**
- * Coolify'daki gerçek durumu okuyup bizim kaydı günceller.
- *
- * Yalnızca uygulama durumuna bakmak yetmiyor ve bu bir tuzak: Coolify'da
- * "start" çağrısı konteyneri başlatmakla kalmıyor, tam bir dağıtım kuyruğa
- * alıyor ("Deployment request queued"). O dağıtım sürerken uygulama hâlâ
- * `exited` görünüyor. Sadece ona bakan bir eşleme, işlem daha başlamadan
- * "durduruldu" der; panel de geçiş hali kalmadı sanıp yoklamayı bırakır ve
- * konteyner ayağa kalksa bile ekran güncellenmez.
- *
- * Bu yüzden önce son DAĞITIM kaydına bakıyoruz (sırada/sürüyor/bitti),
- * uygulama durumunu ancak dağıtım bittiğinde belirleyici sayıyoruz.
- */
 export async function syncStatus(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -736,6 +625,21 @@ export async function syncStatus(userId, deploymentId) {
     coolify.getResource(deployment.coolify_resource_kind, deployment.coolify_app_uuid),
     isService
       ? Promise.resolve([])
+  ]);
+
+  if (!isService) {
+    await syncApplicationMetadata(userId, deployment, app);
+  }
+
+  const list = Array.isArray(builds) ? builds : (builds?.deployments ?? []);
+  // Liste en yeniden eskiye geliyor.
+  const latest = list[0];
+  const build = String(latest?.status || "").toLowerCase();
+
+  if (build === "in_progress" || build === "running") {
+  }
+
+    await releaseBuildSlot(userId, deploymentId);
     });
   }
 
@@ -873,7 +777,105 @@ export async function listRollbackOptions(userId, deploymentId) {
     coolify.listApplicationRollbackImages(deployment.coolify_app_uuid),
     coolify.listApplicationDeployments(deployment.coolify_app_uuid),
   ]);
+}
+
+  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  if (provider === "GITHUB" && deployment.repo_url) return "GITHUB";
+  if (provider === "GITLAB" && deployment.source_project_id) return "GITLAB";
+  throw new DeployError(
+    "COMMIT_DEPLOY_UNSUPPORTED",
   );
+}
+
+/** Kullanıcının bağlı sağlayıcısından dalın son commit'lerini getirir. */
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
+    throw new DeployError("COMMIT_DEPLOY_UNSUPPORTED", "Bu kaynak türünde commit seçilemez");
+  }
+
+  try {
+  } catch (error) {
+    }
+    throw error;
+  }
+}
+
+async function resolveRepositoryCommit(userId, deployment, ref) {
+  const provider = commitProvider(deployment);
+  try {
+  } catch (error) {
+      throw new DeployError(
+          ? error.code
+          : "COMMIT_NOT_FOUND",
+        error.message,
+      );
+    }
+    throw error;
+  }
+}
+
+/**
+ * Hazır imajı olmayan commit'i kaynaktan yeniden derler.
+ *
+ * Coolify'ın genel deploy API'si commit parametresi kabul etmiyor. Uygulamanın
+ * commit pinini yalnız kuyruğa alma süresince değiştiriyoruz; Coolify kuyruğu
+ * tam SHA'yı kendi kaydına aldıktan sonra önceki değer hemen geri yükleniyor.
+ */
+export async function deployRepositoryCommit(userId, deploymentId, ref) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  assertServiceOperable(deployment);
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
+    throw new DeployError("COMMIT_DEPLOY_UNSUPPORTED", "Bu kaynak türünde commit seçilemez");
+  }
+  if (!/^[0-9a-f]{7,40}$/i.test(String(ref || ""))) {
+    throw new DeployError("COMMIT_INVALID", "Geçerli bir commit SHA girin");
+  }
+
+  const target = await resolveRepositoryCommit(userId, deployment, String(ref));
+  if (!/^[0-9a-f]{40}$/i.test(target.sha)) {
+    throw new DeployError("COMMIT_NOT_FOUND", "Commit bulunamadı");
+  }
+
+  await acquireBuildSlot(userId, deploymentId);
+  let queued = false;
+  let previousCommit = "HEAD";
+  let pinned = false;
+  try {
+    const application = await coolify.getApplication(deployment.coolify_app_uuid);
+    previousCommit = String(application?.git_commit_sha || "HEAD");
+    await coolify.setApplicationCommit(deployment.coolify_app_uuid, target.sha);
+    pinned = true;
+    queued = true;
+    await recordEvent(
+      userId,
+      deploymentId,
+      "COMMIT_DEPLOY",
+      "QUEUED",
+      `Commit ${target.shortSha}: ${target.message}`.slice(0, 500),
+    ).catch((error) =>
+      console.warn(`[deploy] commit dağıtım olayı kaydedilemedi: ${error.message}`),
+    );
+  } catch (error) {
+    if (!queued) await releaseBuildSlot(userId, deploymentId);
+    throw error;
+  } finally {
+    if (pinned) {
+      try {
+        await coolify.setApplicationCommit(deployment.coolify_app_uuid, previousCommit);
+      } catch (firstError) {
+        try {
+          await coolify.setApplicationCommit(deployment.coolify_app_uuid, previousCommit);
+        } catch (secondError) {
+          console.error(
+            `[deploy] ${deploymentId} commit pini geri yüklenemedi: ${secondError.message || firstError.message}`,
+          );
+        }
+      }
+    }
+  }
+  return setStatus(userId, deploymentId, "BUILDING");
 }
 
 /**
