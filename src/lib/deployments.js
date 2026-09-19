@@ -490,16 +490,7 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
         console.warn(`[github-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
       });
 
-      // Build zaten kuyruğa girdi; panel metadata'sı başarısız olursa aynı
-      // commit'i yeniden deploy etmek yerine izleyici bir sonraki turda düzeltir.
-      await recordEvent(target.user_id, target.deployment_id, "DEPLOY", "QUEUED", "GitHub push")
-        .catch((error) => console.warn(`[github-webhook] olay kaydı yazılamadı: ${error.message}`));
-      await setStatus(target.user_id, target.deployment_id, "BUILDING")
-        .catch((error) => console.warn(`[github-webhook] deployment durumu güncellenemedi: ${error.message}`));
     } catch (error) {
-      result.failed += 1;
-      await redisClient.del(deliveryKey).catch(() => {});
-      console.error(`[github-webhook] ${target.deployment_id} kuyruğa alınamadı: ${error.message}`);
     }
   }
 }
@@ -739,19 +730,6 @@ export async function syncStatus(userId, deploymentId) {
     coolify.getResource(deployment.coolify_resource_kind, deployment.coolify_app_uuid),
     isService
       ? Promise.resolve([])
-  ]);
-
-  if (!isService) {
-    await syncApplicationMetadata(userId, deployment, app);
-  }
-
-  const list = Array.isArray(builds) ? builds : (builds?.deployments ?? []);
-  // Liste en yeniden eskiye geliyor.
-  const latest = list[0];
-  const build = String(latest?.status || "").toLowerCase();
-
-  if (build === "in_progress" || build === "running") {
-  }
     });
   }
 
@@ -876,6 +854,66 @@ function cleanBuildLog(raw) {
   }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
+}
+
+export async function listRollbackOptions(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
+    return [];
+  }
+
+}
+
+/**
+ * Geçmişteki bir build'in sunucuda tutulan imajına geri döner.
+ *
+ * İstemciden commit SHA almıyoruz: opak build kimliğini bu uygulamanın
+ * Coolify geçmişinde yeniden doğruluyor, commit'i sağlayıcı kaydından
+ * çıkarıyor ve ayrıca rollback envanterinde hâlâ bulunduğunu kanıtlıyoruz.
+ */
+export async function rollbackBuild(userId, deploymentId, buildId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  assertServiceOperable(deployment);
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
+    throw new DeployError("ROLLBACK_UNSUPPORTED", "Bu kaynak türünde eski sürüme dönüş desteklenmiyor");
+  }
+  if (!COOLIFY_BUILD_ID.test(String(buildId || ""))) {
+    throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
+  }
+
+  const listedRaw = await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
+  const listed = Array.isArray(listedRaw) ? listedRaw : (listedRaw?.deployments ?? []);
+  const listedBuild = listed.find((entry) => entry.deployment_uuid === buildId);
+  if (!listedBuild) throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
+
+  const rawBuild = await coolify.getDeployment(buildId);
+  const status = String(rawBuild?.status || listedBuild?.status || "").toLowerCase();
+  const commit = String(rawBuild?.commit || listedBuild?.commit || "");
+  if (status !== "finished" || !/^[0-9a-f]{7,64}$/i.test(commit)) {
+    throw new DeployError("ROLLBACK_BUILD_INVALID", "Yalnız başarıyla tamamlanmış commit'lere dönülebilir");
+  }
+
+  const options = await listRollbackOptions(userId, deploymentId);
+  const target = options.find(
+  );
+  if (!target) {
+    throw new DeployError(
+      "ROLLBACK_IMAGE_UNAVAILABLE",
+      "Bu commit'in imajı artık sunucuda tutulmuyor veya zaten yayında",
+    );
+  }
+
+  await acquireBuildSlot(userId, deploymentId);
+  try {
+    await coolify.rollbackApplication(deployment.coolify_app_uuid, target.commit);
+    await recordEvent(userId, deploymentId, "ROLLBACK", "QUEUED", `Commit ${target.shortCommit}`);
+  } catch (error) {
+    await releaseBuildSlot(userId, deploymentId);
+    throw error;
+  }
+  return setStatus(userId, deploymentId, "BUILDING");
 }
 
 /** Tek derlemenin kaydı. */

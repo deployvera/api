@@ -89,6 +89,7 @@ import {
   ProfileError,
 } from "./lib/profile.js";
 import {
+import {
 
 dotenv.config();
 
@@ -584,6 +585,8 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
+  async (req, res) => {
+    const name = String(req.body.name || "").trim();
     const email = String(req.body.email || "").trim().toLowerCase();
     const subject = String(req.body.subject || "").trim();
     const message = String(req.body.message || "").trim();
@@ -1586,8 +1589,6 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
- * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
- */
 function deployErrorResponse(res, error) {
   if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
@@ -1823,27 +1824,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
 });
 
   try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-});
-
-
-  }
-});
-
-  try {
-});
-
-  try {
-  }
-});
-
-});
-
 });
 
   try {
@@ -1852,6 +1832,97 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
+/**
+ * Başlat / durdur / yeniden başlat.
+ *
+ * Express 5 yol tanımında satır içi düzenli ifadeyi (`:action(a|b)`)
+ * desteklemiyor; üç ayrı yol hem çalışıyor hem daha okunur.
+ */
+for (const action of ["start", "stop", "restart"]) {
+  router.post(`/deployments/:id/${action}`, requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
+    try {
+      res.json({ status: `Deployment ${action}`, deployment });
+    } catch (error) {
+      deployErrorResponse(res, error);
+    }
+  });
+}
+
+/** Coolify'daki gerçek durumu okuyup kaydı tazeler. */
+router.post("/deployments/:id/sync", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+    const lines = Math.min(Number(req.query.lines) || 200, 1000);
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Derleme geçmişi. Panel bunu hem "hangi commit yayında" hem de
+ * "ne kadar sürdü" bilgisi için kullanıyor.
+ */
+router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Yalnız sunucuda imajı hâlâ bulunan eski commit'ler geri dönüşe açılır. */
+router.get("/deployments/:id/rollback-options", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Seçilen geçmiş build'in elde tutulan imajını yeniden yayına alır. */
+  try {
+    res.json({ status: "Rollback triggered", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Tek derlemenin kaydı — asıl kayıt metni burada. */
+  try {
+    res.json({
+      status: "ok",
+    });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
+ * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
+ */
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+    // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Toplu ortam değişkeni — panelden `.env` dosyası yüklendiğinde kullanılıyor.
+ *
+ * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
+ * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
+ */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1865,18 +1936,44 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
 });
 
   try {
+    res.json({ status: "Deployment removed" });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
+// --------------------------------------------------------------- destek ---
 
+const ticketCreateLimiter = rateLimit({
+  name: "ticket-create", max: 10, windowSeconds: 3600,
+  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
+const ticketReplyLimiter = rateLimit({
+  name: "ticket-reply", max: 30, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
 });
 
+router.get("/tickets", requireAuth, async (req, res) => {
   try {
+    res.json({ status: "ok", tickets: await listTickets(req.user.id) });
+  } catch (error) {
+    console.error("[tickets] listeleme başarısız", error);
+    res.status(500).json({ status: "Error", code: "TICKETS_UNAVAILABLE" });
+  }
 });
 
+router.post(
+  "/tickets",
+  requireAuth,
+  ticketCreateLimiter,
+  reqBody(["department", "priority", "subject", "message"]),
+  async (req, res) => {
+    try {
+      const ticket = await createTicket(req.user.id, req.body, { customerEmail: req.user.email });
+      res.status(201).json({ status: "Ticket created", ticket });
+    } catch (error) {
+      if (error instanceof TicketError) {
+        return res.status(400).json({ status: error.message, code: error.code });
       }
       console.error("[tickets] oluşturma başarısız", error);
       res.status(500).json({ status: "Error", code: "TICKET_CREATE_FAILED" });

@@ -384,6 +384,15 @@ export const createPrivateKey = (name, privateKey) =>
 export const deletePrivateKey = (uuid) => request(`/security/keys/${uuid}`, { method: "DELETE" });
 
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
+/** Sunucuda hâlâ tutulan, geri dönülebilir uygulama imajları. */
+export const listApplicationRollbackImages = (uuid) =>
+/** Coolify'ın mevcut çalışma ayarlarıyla seçilen eski imajı yayına alır. */
+export const rollbackApplication = (uuid, commit) =>
+  request(`/applications/${uuid}/rollback`, {
+    method: "POST",
+    body: { commit },
+    timeoutMs: 30_000,
+  });
   request(`/applications/${uuid}`, {
     method: "PATCH",
   });
