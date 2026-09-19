@@ -239,7 +239,7 @@ async function ensureProject(userId, service) {
         projectId: gitlabRepository.id, deployKeyId, webhookId,
       }).catch(() => {});
     }
-    }
+    if (privateKeyUuid) await coolify.deletePrivateKey(privateKeyUuid).catch(() => {});
     throw error;
   }
 }
@@ -278,9 +278,6 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
   }
 
-    }
-  } else if (provider === "GITLAB") {
-    if (repoChanged) {
       // Coolify'ın application PATCH şeması private_key_uuid kabul etmiyor.
       // Eski repoya özel anahtarı yeni repoya bağlamak çalışmayan kayıt üretir.
       throw new DeployError(
