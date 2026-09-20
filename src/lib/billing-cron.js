@@ -1,6 +1,7 @@
 import sql from "../config/db.js";
 import { invoiceForService, notifyInvoice, notifyOverdue, notifySuspended } from "./invoices.js";
 import { stopAllForService } from "./deployments.js";
+import { stopAllManagedDatabasesForService } from "./managed-databases.js";
 import { withUser } from "./db-context.js";
 import { sendComplimentaryExpiryMail } from "./mailer.js";
 
@@ -101,6 +102,10 @@ async function suspendOverdueServices() {
 
   for (const row of targets) {
     try {
+      await Promise.all([
+        stopAllForService(row.user_id, row.id),
+        stopAllManagedDatabasesForService(row.user_id, row.id),
+      ]);
 
       const [invoice] = await withUser(
         row.user_id,
@@ -121,6 +126,10 @@ async function suspendExpiredTrials() {
 
   for (const row of targets) {
     try {
+      await Promise.all([
+        stopAllForService(row.user_id, row.id),
+        stopAllManagedDatabasesForService(row.user_id, row.id),
+      ]);
 
       const [invoice] = await withUser(
         row.user_id,

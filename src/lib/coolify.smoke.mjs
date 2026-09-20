@@ -20,6 +20,9 @@ const here = dirname(fileURLToPath(import.meta.url));
  * bir açıklamada geçen "bkz. coolify.js" kalıba uyuyor ve yanlış alarm
  * üretiyor.
  */
+const source = ["deployments.js", "managed-databases.js"]
+  .map((file) => readFileSync(join(here, file), "utf8"))
+  .join("\n")
   .replace(/\/\*[\s\S]*?\*\//g, "")
   .split("\n")
   .filter((line) => {
@@ -131,6 +134,30 @@ const invalidMetadata = client.applicationMetadata({
 });
 if (invalidMetadata.domain !== undefined || invalidMetadata.autoDeploy !== undefined) {
   console.error("✗ geçersiz Coolify uygulama metadatası kabul edildi");
+  process.exit(1);
+}
+
+const postgres = client.buildManagedDatabasePayload({
+  projectUuid: "project", name: "db-app", databaseName: "app",
+  username: "deployvera", password: "secret", engine: "POSTGRESQL",
+});
+if (
+  postgres.project_uuid !== "project" || postgres.is_public !== false ||
+  postgres.instant_deploy !== false || postgres.postgres_db !== "app" ||
+  postgres.postgres_password !== "secret"
+) {
+  console.error("✗ PostgreSQL oluşturma yükü güvenli biçimde üretilemedi");
+  process.exit(1);
+}
+const mongodb = client.buildManagedDatabasePayload({
+  projectUuid: "project", name: "db-app", databaseName: "app",
+  username: "deployvera", password: "secret", engine: "MONGODB",
+});
+if (
+  mongodb.is_public !== false || mongodb.mongo_initdb_root_username !== "deployvera" ||
+  mongodb.mongo_initdb_root_password !== undefined || mongodb.postgres_db !== undefined
+) {
+  console.error("✗ MongoDB oluşturma yükü güvenli biçimde üretilemedi");
   process.exit(1);
 }
 

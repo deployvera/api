@@ -90,6 +90,16 @@ import {
 } from "./lib/profile.js";
 import {
 import {
+import {
+  listManagedDatabases,
+  createManagedDatabase,
+  managedDatabaseConnection,
+  controlManagedDatabase,
+  removeManagedDatabase,
+  removeAllManagedDatabasesForService,
+  stopAllManagedDatabasesForService,
+  ManagedDatabaseError,
+} from "./lib/managed-databases.js";
 
 dotenv.config();
 
@@ -585,6 +595,11 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
+
+});
+
+router.post(
+  "/contact",
   publicContactLimiter,
   reqBody(["name", "email", "subject", "message"]),
   async (req, res) => {
@@ -807,7 +822,6 @@ const newsletterLimiter = rateLimit({
       EX: OTP_RESEND_COOLDOWN_SECONDS,
       NX: true,
     });
-
 
       { ...user, phone: decrypt(user.phone, "users.phone"), lang: req.body.lang, theme: req.body.theme },
     );
@@ -1222,24 +1236,19 @@ router.post(
 /**
  */
   try {
-    }
-    // Pasif paketler yalnızca belirli bir kategori vitrini istendiğinde
-    // gösterilebilir. Sipariş ucu yine `active=true` şartıyla plan bulur;
-    // yani vitrindeki “Yakında” kartı API çağrısı değiştirilerek satın alınamaz.
-    const includeUnavailable = Boolean(category && req.query.includeUnavailable === "true");
-      listPlans({
-        category,
-        includeUnavailable,
-      }),
-      founderOfferStatus(),
-    ]);
-    res.json({ status: "ok", plans, founderOffer });
   } catch (error) {
-    res.status(500).json({ status: "Error listing plans", error: error.message });
   }
 });
 
-/** Kullanıcının hizmetleri. Satırları RLS sınırlıyor. */
+
+
+});
+});
+});
+});
+});
+});
+
 router.get("/services", requireAuth, async (req, res) => {
   try {
   } catch (error) {
@@ -1580,18 +1589,98 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
 });
 
+const managedDatabaseCreateLimiter = rateLimit({
+  name: "managed-database-create", max: 4, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+const managedDatabaseMutationLimiter = rateLimit({
+  name: "managed-database-mutation", max: 20, windowSeconds: 600,
+  keyFrom: (req) => req.user.id,
+});
+
+router.get("/services/:id/managed-databases", requireAuth, async (req, res) => {
+  try {
+  } catch (error) {
+    managedDatabaseErrorResponse(res, error);
+  }
+});
+
+router.post(
+  "/services/:id/managed-databases",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  managedDatabaseCreateLimiter,
+  reqBody(["name", "engine"]),
+  async (req, res) => {
+    try {
+      res.status(201).json({ status: "Database provisioning started", database });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+
+
+        code: "DELETE_CONFIRMATION_REQUIRED",
+      });
+    }
+    try {
+      res.json({ status: "Database deleted" });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+/** Dönem sonunda kapanmak üzere iptal. */
+const serviceMutationLimiter = rateLimit({
+  name: "service-mutation", max: 6, windowSeconds: 3600,
   keyFrom: (req) => req.user.id,
 });
   try {
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
+    res.json({ status: "Service cancelled", service });
   } catch (error) {
+    res.status(500).json({ status: "Error cancelling service", error: error.message });
   }
 });
 
+/**
+ * İptal edilmiş hizmetin Coolify kaynaklarını kalıcı siler. Fatura ve
+ * hizmet satırı yasal/ticari kayıt için korunur; yalnız kaynaklar kaldırılır.
+ * Her kaynak silinmeden hizmet TERMINATED'a geçirilmez; kullanıcı işlemi
+ * tekrar deneyebilir ve kayıt yönetim panelinde saklanır.
+ */
+  if (req.body?.confirmation !== "DELETE") {
+    return res.status(400).json({ status: "Deletion confirmation required", code: "DELETE_CONFIRMATION_REQUIRED" });
+  }
   try {
+    if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    if (service.status !== "CANCELLED") {
+      return res.status(409).json({ status: "Cancel service before deleting resources", code: "SERVICE_NOT_CANCELLED" });
+    }
+    // Dağıtımlar silinince Coolify yalnız boş bir üst proje bırakır. Hizmet
+    // kalıcı kapatılmadan önce o projeyi de temizle; başarısız olursa hizmeti
+    // TERMINATED yapmayarak güvenli biçimde yeniden denemeye izin ver.
+    await removeServiceProject(service.coolify_project_uuid, deleteCoolifyProject);
+    if (!terminated) {
+      throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
+    }
+    res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
+/**
+ * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
+ * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
+ */
+function deployErrorResponse(res, error) {
+  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
     // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
     // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
@@ -1604,6 +1693,23 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
   }
   console.error("[deploy]", error);
   return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
+}
+
+function managedDatabaseErrorResponse(res, error) {
+  if (error instanceof ManagedDatabaseError) {
+      ? 404
+        ? 409
+        : error.code === "SERVICE_INACTIVE"
+          ? 402
+    return res.status(status).json({ status: error.message, code: error.code });
+  }
+  if (error.name === "CoolifyError") {
+    // Sağlayıcı bazı doğrulama hatalarında gönderilen alanları geri
+    // yansıtabiliyor; veritabanı parolasını günlük gövdesine yazma.
+    console.error(`[coolify-database] ${error.status} ${error.message}`);
+  }
+  console.error("[managed-database]", error);
+  return res.status(500).json({ status: "Database operation failed", code: "DATABASE_OPERATION_FAILED" });
 }
 
 function githubErrorResponse(res, error) {
@@ -1771,6 +1877,7 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
+    void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
   } catch (error) {
   }
 });
@@ -1825,8 +1932,10 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
-/** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
   try {
@@ -1929,7 +2038,6 @@ router.get("/deployments/:id/repository-commits", requireAuth, requirePrivileged
   }
 });
 
-  try {
     // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
   } catch (error) {
     deployErrorResponse(res, error);
