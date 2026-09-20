@@ -216,6 +216,72 @@ export async function ensureProjectEnvironment(projectUuid) {
   return environment;
 }
 
+// -------------------------------------------------------- veritabanları ---
+
+  return {
+    limits_memory: memory,
+    limits_memory_swap: memory,
+    limits_memory_swappiness: 0,
+  };
+};
+
+  const common = {
+    project_uuid: projectUuid,
+    environment_name: ENVIRONMENT,
+    name,
+    is_public: false,
+    // Kimlik bilgileri önce PATCH ile kesinleştirilip sonra başlatılır.
+    // Özellikle MongoDB create şeması parolayı belgelemiyor.
+    instant_deploy: false,
+  };
+
+  if (engine === "POSTGRESQL") {
+    return {
+      ...common,
+      postgres_user: username,
+      postgres_password: password,
+      postgres_db: databaseName,
+    };
+  }
+  if (engine === "MONGODB") {
+    return {
+      ...common,
+      mongo_initdb_root_username: username,
+    };
+  }
+  throw new TypeError("Unsupported managed database engine");
+}
+
+export function createManagedDatabase(input) {
+  const engine = String(input.engine || "").toUpperCase();
+  return request(`/databases/${path}`, {
+    method: "POST",
+    body: buildManagedDatabasePayload({ ...input, engine }),
+    timeoutMs: 30_000,
+  });
+}
+
+export const getManagedDatabase = (uuid) => request(`/databases/${uuid}`);
+export const listManagedDatabaseResources = () => request("/databases");
+}
+export const startManagedDatabase = (uuid) =>
+  request(`/databases/${uuid}/start`, { method: "POST", timeoutMs: 30_000 });
+export const stopManagedDatabase = (uuid) =>
+  request(`/databases/${uuid}/stop`, { method: "POST", timeoutMs: 30_000 });
+export const restartManagedDatabase = (uuid) =>
+  request(`/databases/${uuid}/restart`, { method: "POST", timeoutMs: 30_000 });
+export const deleteManagedDatabase = (uuid) =>
+  request(`/databases/${uuid}`, {
+    method: "DELETE",
+    query: {
+      delete_configurations: true,
+      delete_volumes: true,
+      docker_cleanup: true,
+      delete_connected_networks: true,
+    },
+    timeoutMs: 30_000,
+  });
+
 // ---------------------------------------------------------- uygulamalar ---
 
 /**
