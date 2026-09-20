@@ -92,8 +92,10 @@ import {
 import {
 import {
   listManagedDatabases,
+  listAllManagedDatabases,
   createManagedDatabase,
   managedDatabaseConnection,
+  issueManagedDatabaseSession,
   controlManagedDatabase,
   removeManagedDatabase,
   removeAllManagedDatabasesForService,
@@ -823,6 +825,7 @@ router.post(
       NX: true,
     });
 
+
       { ...user, phone: decrypt(user.phone, "users.phone"), lang: req.body.lang, theme: req.body.theme },
     );
 
@@ -1546,6 +1549,16 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
   return res.sendStatus(200);
 });
 
+/** Ayrı Veritabanları ekranındaki bütün harici bağlantılar. */
+router.get("/database-connections", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", connections: await listConnectionsForUser(req.user.id) });
+  } catch (error) {
+    console.error("[db-admin] genel liste yüklenemedi:", error);
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
 /** Kullanıcının bir hizmete bağlı "veritabanlarım" listesi. */
 router.get("/services/:id/database-connections", requireAuth, async (req, res) => {
   try {
@@ -1598,6 +1611,16 @@ const managedDatabaseMutationLimiter = rateLimit({
   keyFrom: (req) => req.user.id,
 });
 
+/** Ayrı Veritabanları ekranındaki bütün yönetilen kaynaklar. */
+router.get("/managed-databases", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", ...(await listAllManagedDatabases(req.user.id)) });
+  } catch (error) {
+    console.error("[database] genel liste yüklenemedi:", error);
+    res.status(500).json({ status: "Error", code: "DATABASE_LIST_FAILED" });
+  }
+});
+
 router.get("/services/:id/managed-databases", requireAuth, async (req, res) => {
   try {
   } catch (error) {
@@ -1620,8 +1643,67 @@ router.post(
   },
 );
 
+router.get(
+  "/managed-databases/:id/connection",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
 
+router.post(
+  "/managed-databases/:id/session",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+      if (!base) {
+        return res.status(503).json({
+          status: "Database admin panel not configured",
+          code: "ADMINER_NOT_CONFIGURED",
+        });
+      }
+      res.json({
+        status: "ok",
+        expiresInSeconds,
+      });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
 
+for (const action of ["start", "stop", "restart"]) {
+  router.post(
+    `/managed-databases/:id/${action}`,
+    requireAuth,
+    requirePrivilegedAccountUnlock,
+    managedDatabaseMutationLimiter,
+    async (req, res) => {
+      try {
+        res.json({ status: "Database operation queued", database });
+      } catch (error) {
+        managedDatabaseErrorResponse(res, error);
+      }
+    },
+  );
+}
+
+router.delete(
+  "/managed-databases/:id",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
+    if (req.body?.confirmation !== "DELETE") {
+      return res.status(400).json({
+        status: "Deletion confirmation required",
         code: "DELETE_CONFIRMATION_REQUIRED",
       });
     }
@@ -1877,7 +1959,6 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
-    void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
   } catch (error) {
   }
 });
@@ -1932,6 +2013,7 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
+/** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -2002,7 +2084,6 @@ router.get("/deployments/:id/repository-commits", requireAuth, requirePrivileged
   }
 });
 
-/** Hazır imaj olmasa da seçilen commit'i kaynaktan yeniden derleyip yayınlar. */
   try {
     res.json({ status: "Commit deployment triggered", deployment });
   } catch (error) {
@@ -2038,6 +2119,7 @@ router.get("/deployments/:id/repository-commits", requireAuth, requirePrivileged
   }
 });
 
+  try {
     // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
   } catch (error) {
     deployErrorResponse(res, error);

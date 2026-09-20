@@ -22,3 +22,16 @@ export function adminerConnectionFromCoolify(database) {
   }
 
 }
+
+/** Coolify'ın geçici başlangıç durumunu kullanıcıya kalıcı hata diye göstermeme. */
+export function managedDatabaseProviderStatus(value, createdAt = null, now = Date.now()) {
+  const status = String(value || "").toLowerCase();
+  const age = createdAt ? now - new Date(createdAt).getTime() : Number.POSITIVE_INFINITY;
+  if (status.includes("unhealthy") && age < 3 * 60_000) return "PROVISIONING";
+  if (status.includes("error") || status.includes("failed") || status.includes("unhealthy")) {
+    return "FAILED";
+  }
+  if (status.includes("running") || status.includes("healthy")) return "RUNNING";
+  if (status.includes("exited") || status.includes("stopped")) return "STOPPED";
+  return "PROVISIONING";
+}

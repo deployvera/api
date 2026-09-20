@@ -20,4 +20,14 @@ if (adminerConnectionFromCoolify({ database_type: "standalone-redis" }) !== null
   process.exit(1);
 }
 
+const now = Date.parse("2026-09-20T10:30:00Z");
+if (
+  managedDatabaseProviderStatus("exited:unhealthy", "2026-09-20T10:29:00Z", now) !== "PROVISIONING" ||
+  managedDatabaseProviderStatus("exited:unhealthy", "2026-09-20T10:20:00Z", now) !== "FAILED" ||
+  managedDatabaseProviderStatus("running:healthy", "2026-09-20T10:29:00Z", now) !== "RUNNING"
+) {
+  console.error("✗ yönetilen veritabanı başlangıç durumları doğru sınıflandırılmadı");
+  process.exit(1);
+}
+
 console.log("✓ managed PostgreSQL Adminer metadata smoke test passed");

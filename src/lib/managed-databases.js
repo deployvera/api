@@ -55,6 +55,10 @@ function publicRow(row) {
     status: row.status,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    ...(row.service_label !== undefined ? {
+      service_label: row.service_label,
+      service_status: row.service_status,
+    } : {}),
   };
 }
 
@@ -92,6 +96,19 @@ async function ensureProject(userId, service) {
   return rows[0];
 }
 
+async function syncRows(userId, rows) {
+  return Promise.all(rows.map(async (row) => {
+    try {
+      if (next === row.status) return row;
+      const updated = await setStatus(userId, row.id, next);
+      return { ...row, ...updated };
+    } catch (error) {
+      console.warn(`[database] durum okunamadı (${row.id}): ${error.message}`);
+      return row;
+    }
+  }));
+}
+
 async function setStatus(userId, id, status) {
   const rows = await withUser(userId, (tx) => tx`
     UPDATE managed_databases SET status = ${status}, updated_at = NOW()
@@ -112,6 +129,7 @@ export async function listManagedDatabases(userId, serviceId) {
     ORDER BY created_at DESC
   `);
 
+  const synced = await syncRows(userId, rows);
 
   return {
     databases: synced.map(publicRow),
@@ -119,6 +137,17 @@ export async function listManagedDatabases(userId, serviceId) {
   };
 }
 
+/** Ayrı Veritabanları ekranı için kullanıcının bütün kaynakları. */
+export async function listAllManagedDatabases(userId) {
+  const rows = await withUser(userId, (tx) => tx`
+    SELECT md.*, s.label AS service_label, s.status AS service_status
+    FROM managed_databases md
+    JOIN services s ON s.id = md.service_id
+    ORDER BY md.created_at DESC
+  `);
+  const synced = await syncRows(userId, rows);
+  return { databases: synced.map(publicRow), quotaPerService: managedDatabaseQuota() };
+}
 
   try {
       // Aynı hizmette paralel iki istek ayrı ayrı kotayı geçemesin.
@@ -143,7 +172,6 @@ export async function listManagedDatabases(userId, serviceId) {
     throw error;
   }
 
-  try {
   } catch (error) {
     throw error;
   }
@@ -156,9 +184,21 @@ export async function listManagedDatabases(userId, serviceId) {
     try {
     }
   }
+}
 
-    throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Bağlantı bilgisi hazırlanamadı");
+  const row = await findOwn(userId, id);
   }
+    throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazır değil");
+  }
+
+  const provider = await coolify.getManagedDatabase(row.coolify_uuid);
+  const parsed = adminerConnectionFromCoolify(provider);
+  const target = parsed || {
+    host: row.coolify_uuid,
+    databaseName: row.database_name,
+    username: row.username,
+    password: decrypt(row.password_encrypted, "managed_databases.password"),
+  };
 }
 
 export async function controlManagedDatabase(userId, id, action) {

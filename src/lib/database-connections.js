@@ -4,6 +4,7 @@ import { encrypt, decrypt } from "../config/crypto.js";
 import { findService } from "./services.js";
 import * as coolify from "./coolify.js";
 import { adminerConnectionFromCoolify } from "./managed-database.js";
+import { issueDatabaseAdminTicket } from "./database-admin-session.js";
 
 /**
  * Paylaşımlı Adminer üzerinden veritabanı yönetimi.
@@ -178,9 +179,11 @@ export async function issueSession(userId, connectionId) {
   `;
   const password = decrypt(secretRow.password_encrypted, "database_connections.password");
 
+  return issueDatabaseAdminTicket({
     engine: connection.engine,
     host: connection.host,
     port: connection.port,
+    databaseName: connection.database_name,
     username: connection.username,
     password,
   });
