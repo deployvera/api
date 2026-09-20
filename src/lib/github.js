@@ -158,8 +158,6 @@ export async function repositoryCommit(userId, repoUrl, ref) {
   const { token } = await validToken(userId);
 }
 
-}
-
 async function revokeAuthorization(accessToken) {
   const request = grantRevocationRequest(CLIENT_ID, CLIENT_SECRET, accessToken);
   let response;

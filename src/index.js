@@ -2353,6 +2353,19 @@ const INFRASTRUCTURE_RECOVERY_INTERVAL_MS = boundedInterval(
 async function recoverInfrastructurePushes() {
   for (const target of configuredInfrastructureTargets()) {
     try {
+      const ownerLogin = target.fullName.split("/", 1)[0];
+      const [identity] = await sql`
+        SELECT github_infrastructure_recovery_user(${ownerLogin}) AS user_id
+      `;
+      if (!identity?.user_id) {
+        console.warn(`[github-recovery] ${target.fullName} için bağlı GitHub hesabı bulunamadı`);
+        continue;
+      }
+      const head = await github.branchHeadCommit(
+        identity.user_id,
+        `https://github.com/${target.fullName}`,
+        target.branch,
+      );
       if (!/^[0-9a-f]{40}$/i.test(head.sha)) continue;
       const history = await listApplicationDeployments(target.uuid);
       if (deploymentHistoryContainsCommit(history, head.sha)) continue;
