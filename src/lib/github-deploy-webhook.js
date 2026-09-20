@@ -9,6 +9,25 @@ function parseTargets(value) {
   }
 }
 
+export function configuredInfrastructureTargets(
+  targets = parseTargets(process.env.GITHUB_DEPLOY_WEBHOOK_TARGETS),
+  branch = String(process.env.GITHUB_DEPLOY_BRANCH || "main"),
+) {
+  return Object.entries(targets)
+}
+
+const ACTIVE_DEPLOYMENT_STATUSES = new Set(["queued", "in_progress", "running"]);
+
+/** Aynı commit bitmiş ya da hâlihazırda kuyruktaysa ikinci build açılmaz. */
+export function deploymentHistoryContainsCommit(raw, commit) {
+  const history = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
+  return history.some((entry) => {
+    if (String(entry?.commit || "").toLowerCase() !== String(commit || "").toLowerCase()) return false;
+    const status = String(entry?.status || "").toLowerCase();
+    return status === "finished" || ACTIVE_DEPLOYMENT_STATUSES.has(status);
+  });
+}
+
 export function verifyGitHubWebhookSignature(rawBody, signature, secret) {
   if (!secret || !signature?.startsWith("sha256=")) return false;
   const expected = `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;

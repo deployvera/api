@@ -17,6 +17,7 @@ import {
 } from "./custom-domains.js";
 import { recordMarketingEvent } from "./marketing.js";
 import { lifecycleTargets } from "./deployment-lifecycle.js";
+import { deploymentHistoryContainsCommit } from "./github-deploy-webhook.js";
 
 /**
  * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
@@ -81,11 +82,11 @@ export class DeployError extends Error {
   }
 }
 
-/**
- * Depo adresi Coolify üzerinden `git clone`'a gidiyor. Çok kiracılı mevcut
- * vermek Coolify worker'ını iç ağa karşı SSRF/port tarama aracına çevirirdi.
- */
-export function normalizeRepoUrl(input) {
+
+
+
+  }
+
 }
 
 function normalizeBranch(input) {
@@ -279,7 +280,6 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
   }
 
-      // Eski repoya özel anahtarı yeni repoya bağlamak çalışmayan kayıt üretir.
       throw new DeployError(
         "REPOSITORY_CHANGE_UNSUPPORTED",
         "Özel GitLab projesinde farklı repo için yeni dağıtım oluşturun",
@@ -506,13 +506,135 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   return result;
 }
 
+/**
+ * GitHub teslimatı kaybolursa dal HEAD'i ile Coolify geçmişini karşılaştırıp
+ * eksik build'i telafi eder. Webhook hızlı yol, bu işlev dayanıklılık ağıdır.
+ */
+export async function recoverMissedGitHubPushes(limit = 100) {
+  const targets = await sql`SELECT * FROM github_auto_deploy_recovery_targets(${limit})`;
+  const result = { checked: 0, queued: 0, skipped: 0, failed: 0 };
+
+  for (const target of targets) {
+    result.checked += 1;
+    try {
+      if (TRANSITIONAL.has(String(target.status || "").toUpperCase())) {
+        result.skipped += 1;
+        continue;
+      }
+      const head = await github.branchHeadCommit(
+        target.user_id,
+        target.repo_url,
+        target.branch,
+      );
+      if (!/^[0-9a-f]{40}$/i.test(head.sha)) {
+        result.failed += 1;
+        continue;
+      }
+      if (deploymentHistoryContainsCommit(history, head.sha)) {
+        result.skipped += 1;
+        continue;
+      }
+
+      const lockKey = `github:deploy-reconcile:${target.deployment_id}:${head.sha}`;
+      const accepted = await redisClient.set(lockKey, "processing", { NX: true, EX: 900 });
+      if (accepted !== "OK") {
+        result.skipped += 1;
+        continue;
+      }
+      try {
+        await redisClient.set(lockKey, "queued", { EX: 86_400 });
+        await recordEvent(
+          target.user_id,
+          target.deployment_id,
+          "DEPLOY",
+          "QUEUED",
+          `GitHub push recovery ${head.shortSha}`,
+        ).catch(() => {});
+        await setStatus(target.user_id, target.deployment_id, "BUILDING").catch(() => {});
+        result.queued += 1;
+        console.info(`[github-recovery] ${target.deployment_id} ${head.shortSha} kuyruğa alındı`);
+      } catch (error) {
+        await redisClient.del(lockKey).catch(() => {});
+        throw error;
+      }
+    } catch (error) {
+      result.failed += 1;
+      console.warn(`[github-recovery] ${target.deployment_id} kontrol edilemedi: ${error.message}`);
+    }
   }
+  return result;
+}
+
+/**
+ */
+export async function setAutoDeploy(userId, deploymentId, enabled) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+  await withUser(userId, (tx) => tx`
+    UPDATE deployments SET auto_deploy = ${Boolean(enabled)}, updated_at = NOW()
+    WHERE id = ${deploymentId}
+  `);
+  return findDeployment(userId, deploymentId);
+}
+
+function assertCustomDomainTarget(deployment) {
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() === "SERVICE") {
+    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Bu kaynak türünde özel alan adı desteklenmiyor");
+  }
+  if (!deployment.domain || !deployment.coolify_app_uuid) {
+    throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Dağıtımın yönetilen alan adı bulunamadı");
   }
 }
 
-    }
+function assertCustomDomainEligible(deployment) {
+  assertCustomDomainTarget(deployment);
+    throw new DeployError(
+      "CUSTOM_DOMAIN_TRIAL_FORBIDDEN",
+      "Özel alan adı 14 günlük deneme paketinde kullanılamaz",
+    );
+  }
+  assertServiceOperable(deployment);
+}
+
+/** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  assertCustomDomainEligible(deployment);
+
+  let canonical;
+  let nextDomains;
+  try {
+    canonical = normalizeCustomDomain(input);
+  } catch (error) {
+    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
+    throw error;
   }
 
+  const previous = deployment.custom_domain || null;
+  const previousDomains = previous
+    : [String(deployment.domain).replace(/\/+$/, "")];
+
+  try {
+    await withUser(userId, (tx) => tx`
+      WHERE id = ${deploymentId}
+    `);
+  } catch (error) {
+    if (error?.code === "23505") {
+      throw new DeployError("CUSTOM_DOMAIN_IN_USE", "Bu alan adı başka bir dağıtımda kullanılıyor");
+    }
+    throw error;
+  }
+
+  try {
+  } catch (error) {
+    await withUser(userId, (tx) => tx`
+      WHERE id = ${deploymentId} AND custom_domain = ${canonical}
+    `).catch(() => {});
+    throw error;
+  }
+  return findDeployment(userId, deploymentId);
+}
 
 /** Özel alan adlarını kaldırır; otomatik DeployVera adresi çalışmaya devam eder. */
 export async function removeCustomDomain(userId, deploymentId) {

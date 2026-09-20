@@ -79,6 +79,8 @@ import {
   mirrorAsset as connectorMirrorAsset,
 } from "./lib/connector-pilot.js";
 import {
+  configuredInfrastructureTargets,
+  deploymentHistoryContainsCommit,
   pushCoordinates,
   verifyGitHubWebhookSignature,
 } from "./lib/github-deploy-webhook.js";
@@ -476,6 +478,9 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
         failed: result.failed,
       });
     }
+    console.info(
+      `[github-webhook] ${deliveryId} ${push.fullName}@${push.branch}: ` +
+    );
     return res.status(202).json({
       status: result.queued > 0 ? "Deployment queued" : "No matching deployment",
       queued: result.queued,
@@ -1959,6 +1964,7 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
+    void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
   } catch (error) {
   }
 });
@@ -2013,7 +2019,6 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   }
 });
 
-/** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -2084,6 +2089,7 @@ router.get("/deployments/:id/repository-commits", requireAuth, requirePrivileged
   }
 });
 
+/** Hazır imaj olmasa da seçilen commit'i kaynaktan yeniden derleyip yayınlar. */
   try {
     res.json({ status: "Commit deployment triggered", deployment });
   } catch (error) {
@@ -2329,6 +2335,78 @@ function scheduleDeploymentMonitor() {
   setInterval(() => void run(), DEPLOYMENT_MONITOR_INTERVAL_MS);
 }
 
+const AUTO_DEPLOY_RECOVERY_ENABLED = process.env.AUTO_DEPLOY_RECOVERY_ENABLED !== "false";
+const boundedInterval = (value, fallback, minimum) => {
+  const parsed = Number(value || fallback);
+  return Number.isFinite(parsed) ? Math.max(minimum, parsed) : fallback;
+};
+const AUTO_DEPLOY_RECOVERY_INTERVAL_MS = boundedInterval(
+  process.env.AUTO_DEPLOY_RECOVERY_INTERVAL_MS,
+  30_000,
+);
+const INFRASTRUCTURE_RECOVERY_INTERVAL_MS = boundedInterval(
+  process.env.INFRASTRUCTURE_RECOVERY_INTERVAL_MS,
+  5 * 60_000,
+  60_000,
+);
+
+async function recoverInfrastructurePushes() {
+  for (const target of configuredInfrastructureTargets()) {
+    try {
+      if (!/^[0-9a-f]{40}$/i.test(head.sha)) continue;
+      const history = await listApplicationDeployments(target.uuid);
+      if (deploymentHistoryContainsCommit(history, head.sha)) continue;
+
+      const key = `github:infra-reconcile:${target.uuid}:${head.sha}`;
+      const accepted = await redisClient.set(key, "processing", { NX: true, EX: 900 });
+      if (accepted !== "OK") continue;
+      try {
+        await redisClient.set(key, "queued", { EX: 86_400 });
+        console.info(`[github-recovery] ${target.fullName}@${head.shortSha} altyapı kuyruğuna alındı`);
+      } catch (error) {
+        await redisClient.del(key).catch(() => {});
+        throw error;
+      }
+    } catch (error) {
+      console.warn(`[github-recovery] ${target.fullName} kontrol edilemedi: ${error.message}`);
+    }
+  }
+}
+
+function scheduleAutoDeployRecovery() {
+  if (!AUTO_DEPLOY_RECOVERY_ENABLED) {
+    console.log("[github-recovery] otomatik telafi kapalı");
+    return;
+  }
+  let customerRunning = false;
+  const recoverCustomers = async () => {
+    if (customerRunning) return;
+    customerRunning = true;
+    try {
+    } catch (error) {
+      console.error(`[github-recovery] müşteri turu başarısız: ${error.message}`);
+    } finally {
+      customerRunning = false;
+    }
+  };
+
+  let infrastructureRunning = false;
+  const recoverInfrastructure = async () => {
+    if (infrastructureRunning) return;
+    infrastructureRunning = true;
+    try {
+      await recoverInfrastructurePushes();
+    } finally {
+      infrastructureRunning = false;
+    }
+  };
+
+  void recoverCustomers();
+  void recoverInfrastructure();
+  setInterval(() => void recoverCustomers(), AUTO_DEPLOY_RECOVERY_INTERVAL_MS);
+  setInterval(() => void recoverInfrastructure(), INFRASTRUCTURE_RECOVERY_INTERVAL_MS);
+}
+
 // Tüm arayüzlerde dinliyoruz ki panele başka bir cihazdan (Tailscale, yerel
 // ağ) bakılabilsin. Dışarı açılma kararı ağ katmanının işi, uygulamanın değil.
   console.log(`Server is running on port ${port}`);
@@ -2337,4 +2415,5 @@ function scheduleDeploymentMonitor() {
   void verifyConnection();
   scheduleBillingCron();
   scheduleDeploymentMonitor();
+  scheduleAutoDeployRecovery();
 });
