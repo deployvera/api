@@ -166,6 +166,11 @@ export const listInvoices = ({ limit = 100, offset = 0, status = null } = {}) =>
 
 export const revenueMonths = (months = 12) =>
 
+export async function getInvoice(invoiceId) {
+  const [invoice] = await sql`SELECT * FROM admin_get_invoice(${invoiceId})`;
+  return invoice ?? null;
+}
+
 // --- paket / hizmet / fatura yönetimi ---
 
 export const listPlansAll = () => sql`SELECT * FROM admin_list_plans()`;

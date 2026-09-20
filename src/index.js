@@ -1648,55 +1648,8 @@ router.post(
   },
 );
 
-router.get(
-  "/managed-databases/:id/connection",
-  requireAuth,
-  requirePrivilegedAccountUnlock,
-  managedDatabaseMutationLimiter,
-  async (req, res) => {
-    try {
-    } catch (error) {
-      managedDatabaseErrorResponse(res, error);
-    }
-  },
-);
 
-router.post(
-  "/managed-databases/:id/session",
-  requireAuth,
-  requirePrivilegedAccountUnlock,
-  managedDatabaseMutationLimiter,
-  async (req, res) => {
-    try {
-      if (!base) {
-        return res.status(503).json({
-          status: "Database admin panel not configured",
-          code: "ADMINER_NOT_CONFIGURED",
-        });
-      }
-      res.json({
-        status: "ok",
-        expiresInSeconds,
-      });
-    } catch (error) {
-      managedDatabaseErrorResponse(res, error);
-    }
-  },
-);
 
-for (const action of ["start", "stop", "restart"]) {
-  router.post(
-    `/managed-databases/:id/${action}`,
-    requireAuth,
-    requirePrivilegedAccountUnlock,
-    managedDatabaseMutationLimiter,
-    async (req, res) => {
-      try {
-        res.json({ status: "Database operation queued", database });
-      } catch (error) {
-        managedDatabaseErrorResponse(res, error);
-      }
-    },
   );
 }
 
