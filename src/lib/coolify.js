@@ -310,7 +310,6 @@ export const deleteManagedDatabase = (uuid) =>
 const memoryLimit = (megabytes) => (megabytes ? `${megabytes}M` : undefined);
 const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 /**
- */
 
   const memory = memoryLimit(memoryMb);
   return {
@@ -615,6 +614,20 @@ export async function getApplicationLogs(uuid, lines = 200) {
 }
 
 export async function getResourceLogs(kind, uuid, lines = 200) {
+  const normalizedKind = String(kind).toUpperCase();
+  if (normalizedKind === "APPLICATION") return getApplicationLogs(uuid, lines);
+  if (normalizedKind === "DATABASE") {
+    const result = await request(`/databases/${uuid}/logs`, { query: { lines } });
+    const raw = typeof result === "string" ? result : result?.logs;
+    if (typeof raw !== "string") return result;
+    return {
+      ...(typeof result === "object" && result ? result : {}),
+      logs: cleanContainerLog(raw),
+    };
+  }
+  if (normalizedKind !== "SERVICE") {
+    throw new TypeError("Unsupported resource kind");
+  }
   // `/services/:uuid/logs` ayrıca bir alt-servis adı bekliyor. Compose
   // servisinin uygulamalarını önce sahiplikli Coolify kaydından bulup her
   // konteynerin resmî alt-kaynak log uç noktasını çağırıyoruz.
