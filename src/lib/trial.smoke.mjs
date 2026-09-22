@@ -33,6 +33,8 @@ const risk = (value) => ({
 const makeUser = async (emailLocal) => {
   const email = `${marker}-${emailLocal}@example.invalid`;
   const [{ id }] = await owner`
+    INSERT INTO users (email, password, status, email_verified, country)
+    VALUES (${email}, 'not-a-real-hash', 'ACTIVE', true, 'TR')
     RETURNING id
   `;
   return { id, email };
