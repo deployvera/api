@@ -318,6 +318,10 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
     ...(memory ? { limits_memory: memory, limits_memory_swap: memory } : {}),
     // Süreçlerin gereksiz Linux capabilities ile başlamasını engeller;
     // parser doğrulandıysa setuid/setgid ile ayrıcalık kazanımı da kapanır.
+    // Coolify's custom label field is a base64-encoded, proxy-managed label
+    // set. Overwriting it with a quota label can remove Traefik routes, while
+    // --label is not in the supported custom Docker option allowlist. Disk
+    // quota remains host-reconciler-only until that integration is installed.
     // Müşteri uygulaması Coolify'ın ortak/predefined ağına bağlanmamalı.
     connect_to_docker_network: false,
     is_raw_compose_deployment_enabled: false,

@@ -92,9 +92,12 @@ if (!patchedParserLimits.custom_docker_run_options.includes("--security-opt=no-n
 }
 process.env.CUSTOMER_DISK_QUOTA_ENABLED = "true";
 const enabledLimits = client.buildResourceLimits(1, 512, 10);
+if (enabledLimits.custom_labels !== undefined || enabledLimits.custom_docker_run_options.includes("--label")) {
+  console.error("✗ Coolify proxy etiketleri disk kotası için ezilmemeli");
   process.exit(1);
 }
 const invalidLimits = client.buildResourceLimits(1, 512, "10.5");
+if (invalidLimits.custom_labels !== undefined || invalidLimits.custom_docker_run_options.includes("--label")) {
   console.error("✗ geçersiz disk kotası payload'a eklendi");
   process.exit(1);
 }
