@@ -114,5 +114,7 @@ try {
 } finally {
   await owner`DELETE FROM trial_claims WHERE email_canonical LIKE ${`${marker}-%`}`;
   await owner`DELETE FROM invoices WHERE user_id IN (SELECT id FROM users WHERE email LIKE ${`${marker}-%`})`;
+  await owner`DELETE FROM ticket_messages WHERE sender_id IN (SELECT id FROM users WHERE email LIKE ${`${marker}-%`})`;
+  await owner`DELETE FROM tickets WHERE user_id IN (SELECT id FROM users WHERE email LIKE ${`${marker}-%`})`;
   await owner`DELETE FROM users WHERE email LIKE ${`${marker}-%`}`;
 }
