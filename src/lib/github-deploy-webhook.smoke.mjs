@@ -81,8 +81,10 @@ assert.match(authorizationMigration, /d\.source_installation_id\s*=\s*p_installa
 assert.match(authorizationMigration, /source_provider\s+IN\s*\('GITHUB',\s*'GITLAB'\)/i);
 assert.match(authorizationMigration, /DROP FUNCTION IF EXISTS github_push_deployment_targets\(TEXT, TEXT\)/i);
 const legacyReauthorizationMigration = readFileSync(
+  new URL("../../db/063_restore_verified_github_auto_deploy.sql", import.meta.url),
   "utf8",
 );
 assert.match(legacyReauthorizationMigration, /d\.auto_deploy\s*=\s*FALSE/i);
+assert.match(legacyReauthorizationMigration, /d\.source_installation_id/i);
 
 console.log("✓ GitHub deploy webhook verification smoke test passed");

@@ -179,12 +179,36 @@ const installationId = (value) => {
           "Dağıtım başka bir GitHub kurulumuna bağlı; bu hesapla kullanılamaz",
         );
       }
+        deployment.coolify_app_uuid,
+      );
+      if (!coolifyInstallationId) {
         if (!repairLegacy) {
           throw new DeployError(
             "GITHUB_REAUTH_REQUIRED",
+            "Dağıtımın Coolify GitHub kaynağını yeniden doğrulayın",
           );
         }
+        // Eski kaydın Coolify'da da kaynak bağı yoksa ileri sürümlerde
+        // desteklenen API yoluyla bağlamayı deneriz. Mevcut Coolify bunu
+        // reddederse kayıt fail-closed kapalı kalır.
+        const githubAppUuid = await coolify.githubAppForInstallation(authorizedInstallationId);
+        const repositoryPath = new URL(deployment.repo_url).pathname
+          .replace(/^\/+|\/+$/g, "")
+          .replace(/\.git$/i, "");
+        await coolify.setApplicationSource(deployment.coolify_app_uuid, {
+          repoUrl: repositoryPath,
+          branch: deployment.branch,
+          githubAppUuid,
+        });
+        coolifyInstallationId = authorizedInstallationId;
+      }
+      if (coolifyInstallationId !== authorizedInstallationId) {
+        throw new DeployError(
+          "GITHUB_REPO_FORBIDDEN",
+          "Coolify kaynağı başka bir GitHub kurulumuna bağlı",
         );
+      }
+      if (!boundInstallationId) {
         await withUser(userId, (tx) => tx`
           UPDATE deployments
           SET source_installation_id = ${authorizedInstallationId}, updated_at = NOW()
@@ -360,6 +384,11 @@ export async function updateDeployment(userId, deploymentId, input) {
         "Özel GitLab projesinde farklı repo için yeni dağıtım oluşturun",
       );
     }
+  } else if (provider !== "PUBLIC") {
+    throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu kaynak türünde depo değiştirilemiyor");
+  }
+
+    await coolify.setApplicationSource(deployment.coolify_app_uuid, {
       repoUrl: repoChanged ? coolifyRepo : undefined,
       branch,
     });
@@ -376,25 +405,10 @@ export async function updateDeployment(userId, deploymentId, input) {
 }
 
 /**
- * Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır.
- *
- * Sahiplik yalnız RLS'li sorgularla doğrulanır. Coolify kaynağı özel move
- * uç noktasıyla hedef projenin production ortamına alınır ve hedef hizmet
- * limitleri uygulanır. Sonraki adım başarısız olursa hem gerçek Coolify
- * ortamı hem çalışma limitleri eski hâline getirilir.
  */
-export async function moveDeployment(userId, deploymentId, targetServiceId) {
-  if (!UUID.test(String(targetServiceId || ""))) {
-    throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet geçersiz");
-  }
-
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  if (deployment.service_id === targetServiceId) return deployment;
-  if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
-    throw new DeployError("DEPLOYMENT_MOVE_BLOCKED", "Derleme sürerken dağıtım taşınamaz");
   }
-  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
     throw new DeployError(
       "DEPLOYMENT_MOVE_UNSUPPORTED",
       "Çoklu konteyner bağlantı dağıtımları henüz başka hizmete taşınamaz",
@@ -724,6 +738,7 @@ export async function reauthorizeLegacyGitHubDeployments() {
       // sonraki açılışta güvenli biçimde yeniden denenebilir.
         id: target.deployment_id,
         source_provider: "GITHUB",
+        source_installation_id: target.source_installation_id,
         repo_url: target.repo_url,
         branch: target.branch,
         coolify_app_uuid: target.coolify_app_uuid,
