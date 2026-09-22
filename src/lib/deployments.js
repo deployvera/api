@@ -537,7 +537,8 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
-  }
+
+  try {
 }
 
 /**
@@ -705,6 +706,52 @@ export async function disableNativeManagedAutoDeploy() {
       result.failed += 1;
       console.warn(
         `[deploy-authz] native auto deploy kapatılamadı (${target.deployment_id}): ${error.message}`,
+      );
+    }
+  }
+  return result;
+}
+
+/**
+ * 061 öncesindeki GitHub kayıtlarını müşterinin güncel OAuth erişimiyle
+ * yeniden bağlar. Erişim kanıtlanmadan auto_deploy hiçbir koşulda açılmaz.
+ */
+export async function reauthorizeLegacyGitHubDeployments() {
+  const targets = await sql`SELECT * FROM legacy_github_authorization_targets()`;
+  for (const target of targets) {
+    try {
+      // Kaynağı bağlamadan önce Coolify'ın doğrudan webhook yolunu kesin olarak
+      // kapat. Bu çağrı başarısız olursa kayıt legacy listesinde kalır ve bir
+      // sonraki açılışta güvenli biçimde yeniden denenebilir.
+        id: target.deployment_id,
+        source_provider: "GITHUB",
+        repo_url: target.repo_url,
+        branch: target.branch,
+        coolify_app_uuid: target.coolify_app_uuid,
+      }, { repairLegacy: true });
+      const updated = await withUser(target.user_id, (tx) => tx`
+        UPDATE deployments
+        SET auto_deploy = TRUE, updated_at = NOW()
+        WHERE id = ${target.deployment_id}
+          AND source_provider = 'GITHUB'
+          AND source_installation_id IS NOT NULL
+        RETURNING id
+      `);
+      if (updated.length === 1) result.enabled += 1;
+      else result.failed += 1;
+    } catch (error) {
+      if (error instanceof DeployError && [
+        "GITHUB_NOT_CONNECTED",
+        "GITHUB_RECONNECT_REQUIRED",
+        "GITHUB_REPO_FORBIDDEN",
+      ].includes(error.code)) {
+        result.denied += 1;
+        continue;
+      }
+      result.failed += 1;
+      console.warn(
+        `[deploy-authz] eski GitHub kaydı yeniden yetkilendirilemedi ` +
+        `(${target.deployment_id}): ${error.message}`,
       );
     }
   }

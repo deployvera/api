@@ -1470,7 +1470,6 @@ const paymentWebhookLimiter = rateLimit({
     if (error instanceof InvoiceError) {
         ? 503
         : 400;
-      console.error("[iyzico] ödeme başlatılamadı:", error.message);
     }
   }
 });
@@ -1650,8 +1649,35 @@ router.post(
   },
 );
 
-
+router.get(
+  "/managed-databases/:id/connection",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
     try {
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+router.post(
+  "/managed-databases/:id/session",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+      if (!base) {
+        return res.status(503).json({
+          status: "Database admin panel not configured",
+          code: "ADMINER_NOT_CONFIGURED",
+        });
+      }
+      res.json({
+        status: "ok",
+        expiresInSeconds,
       });
     } catch (error) {
       managedDatabaseErrorResponse(res, error);
@@ -1967,37 +1993,16 @@ router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, de
 /** Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır. */
 router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["serviceId"]), async (req, res) => {
   try {
-    res.json({ status: "Deployment moved", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Derlemeyi tetikler (yeniden dağıt). */
-  try {
-      force: req.body?.force === true,
-    });
-    res.json({ status: "Deployment triggered", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Seçili dalda yapılan push'ların otomatik olarak yayınlanmasını aç/kapat. */
-router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["enabled"]), async (req, res) => {
-  if (typeof req.body.enabled !== "boolean") {
-    return res.status(400).json({ status: "enabled must be boolean", code: "AUTO_DEPLOY_INVALID" });
-  }
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
 });
 
   try {
-  } catch (error) {
-    deployErrorResponse(res, error);
+});
+
   }
+  try {
+});
+
+  try {
 });
 
   try {
@@ -2025,6 +2030,7 @@ for (const action of ["start", "stop", "restart"]) {
 /** Coolify'daki gerçek durumu okuyup kaydı tazeler. */
 router.post("/deployments/:id/sync", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
+  } catch (error) {
     deployErrorResponse(res, error);
   }
 });
@@ -2361,8 +2367,18 @@ async function recoverInfrastructurePushes() {
 }
 
 function scheduleAutoDeployRecovery() {
+  void (async () => {
+    const nativeResult = await disableNativeManagedAutoDeploy();
     console.info(
+      `[deploy-authz] native auto deploy: ${nativeResult.disabled}/${nativeResult.checked} kapatıldı, ` +
+      `${nativeResult.failed} hata`,
     );
+    const legacyResult = await reauthorizeLegacyGitHubDeployments();
+    console.info(
+      `[deploy-authz] eski GitHub kayıtları: ${legacyResult.enabled}/${legacyResult.checked} açıldı, ` +
+    );
+  })().catch((error) => {
+    console.error(`[deploy-authz] repo yetki uzlaştırması başarısız: ${error.message}`);
   });
 
   if (!AUTO_DEPLOY_RECOVERY_ENABLED) {
