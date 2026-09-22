@@ -181,6 +181,25 @@ export async function githubAppForInstallation(installationId) {
   }
 }
 
+/**
+ * Mevcut bir uygulamanın bağlı olduğu Coolify GitHub kaynağını installation
+ * kimliğine çevirir. Eski uygulamalar DB'mizde installation bilgisinden önce
+ * oluşturulmuş olsa da Coolify kendi `source_id` bağını korur.
+ */
+export function findApplicationGitHubInstallation(application, apps) {
+  const sourceId = Number(application?.source_id);
+  if (!Number.isSafeInteger(sourceId) || sourceId <= 0) return null;
+  const source = (Array.isArray(apps) ? apps : []).find(
+    (candidate) => Number(candidate?.id) === sourceId,
+  );
+  if (!source) {
+    throw new CoolifyError(0, "Uygulamanın bağlı olduğu Coolify GitHub kaynağı bulunamadı");
+  }
+  return normalizeInstallationId(source.installation_id);
+}
+
+}
+
 // ------------------------------------------------------------- projeler ---
 
 export function createProject(name, description = null) {

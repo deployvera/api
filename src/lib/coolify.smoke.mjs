@@ -184,6 +184,18 @@ if (matchedSource.template?.uuid !== "template" || matchedSource.source?.uuid !=
   console.error("✗ installation için doğru Coolify GitHub kaynağı seçilemedi");
   process.exit(1);
 }
+const legacyInstallation = client.findApplicationGitHubInstallation(
+  { source_id: 2 },
+  [{ id: 1, installation_id: 100 }, { id: 2, installation_id: 200 }],
+);
+if (legacyInstallation !== "200") {
+  console.error("✗ eski uygulamanın Coolify installation bağı çözülemedi");
+  process.exit(1);
+}
+if (client.findApplicationGitHubInstallation({ source_id: null }, githubApps) !== null) {
+  console.error("✗ kaynaksız uygulamaya GitHub installation bağı atandı");
+  process.exit(1);
+}
 const sourcePayload = client.buildGitHubSourcePayload(
   {
     app_id: 42,

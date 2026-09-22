@@ -184,15 +184,7 @@ const installationId = (value) => {
             "GITHUB_REAUTH_REQUIRED",
           );
         }
-        const githubAppUuid = await coolify.githubAppForInstallation(authorizedInstallationId);
-        const repositoryPath = new URL(deployment.repo_url).pathname
-          .replace(/^\/+|\/+$/g, "")
-          .replace(/\.git$/i, "");
-        await coolify.setApplicationSource(deployment.coolify_app_uuid, {
-          repoUrl: repositoryPath,
-          branch: deployment.branch,
-          githubAppUuid,
-        });
+        );
         await withUser(userId, (tx) => tx`
           UPDATE deployments
           SET source_installation_id = ${authorizedInstallationId}, updated_at = NOW()
@@ -368,11 +360,6 @@ export async function updateDeployment(userId, deploymentId, input) {
         "Özel GitLab projesinde farklı repo için yeni dağıtım oluşturun",
       );
     }
-  } else if (provider !== "PUBLIC") {
-    throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu kaynak türünde depo değiştirilemiyor");
-  }
-
-    await coolify.setApplicationSource(deployment.coolify_app_uuid, {
       repoUrl: repoChanged ? coolifyRepo : undefined,
       branch,
     });
@@ -389,9 +376,21 @@ export async function updateDeployment(userId, deploymentId, input) {
 }
 
 /**
+ * Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır.
+ *
+ * Sahiplik yalnız RLS'li sorgularla doğrulanır. Coolify kaynağı özel move
+ * uç noktasıyla hedef projenin production ortamına alınır ve hedef hizmet
+ * limitleri uygulanır. Sonraki adım başarısız olursa hem gerçek Coolify
+ * ortamı hem çalışma limitleri eski hâline getirilir.
  */
+export async function moveDeployment(userId, deploymentId, targetServiceId) {
+  if (!UUID.test(String(targetServiceId || ""))) {
+    throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet geçersiz");
+  }
+
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.service_id === targetServiceId) return deployment;
   if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
     throw new DeployError("DEPLOYMENT_MOVE_BLOCKED", "Derleme sürerken dağıtım taşınamaz");
   }
