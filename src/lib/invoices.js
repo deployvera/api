@@ -2,6 +2,7 @@ import crypto from "crypto";
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 import { sendInvoiceMail, sendPaymentMail, sendOverdueMail, sendSuspendedMail } from "./mailer.js";
+import { getBillingProfile } from "./profile.js";
 import * as iyzico from "./iyzico.js";
 import { isTurkeyCountry, normalizeIdentityDocument } from "./billing-region.js";
 
@@ -267,6 +268,7 @@ export async function startIyzicoPayment(userId, invoiceId, { ip, agreementsAcce
     throw new InvoiceError("PAYMENT_NOT_CONFIGURED", "Ödeme sağlayıcısı yapılandırılmamış");
   }
 
+  const profile = await getBillingProfile(userId);
   if (!profile) throw new InvoiceError("PROFILE_NOT_FOUND", "Profil bulunamadı");
   const { buyer, address } = iyzicoParty(profile, ip);
 

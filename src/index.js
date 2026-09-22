@@ -87,6 +87,7 @@ import {
 } from "./lib/github-deploy-webhook.js";
 import {
   assertPurchaseProfileComplete,
+  getBillingProfile,
   getProfile,
   updateProfile,
   ProfileError,
@@ -622,7 +623,6 @@ const newsletterLimiter = rateLimit({
   return res.status(202).json({ status: "Subscribed" });
 });
 
-    if (String(req.body.website || "").trim()) {
       return res.status(202).json({ status: "Message received" });
     }
     if (
@@ -1209,6 +1209,9 @@ const accountReauthLimiter = rateLimit({
 function normalizeRequestedScope(body, { adminAction = false } = {}) {
   const method = String(body?.method || "").toUpperCase();
   const path = String(body?.path || "");
+  const methods = adminAction
+    ? new Set(["POST", "PUT", "PATCH", "DELETE"])
+    : new Set(["GET", "POST", "PATCH", "DELETE"]);
   const allowedPath = adminAction
     ? path.startsWith("/admin/") && path !== "/admin/reauth"
     : ACCOUNT_REAUTH_PATH.test(path);
@@ -1283,11 +1286,16 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+  try {
+    res.json({
+    });
+  }
+});
 
 
-/**
- */
+  }
 
+});
 
   try {
   } catch (error) {
@@ -1295,27 +1303,25 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    });
   } catch (error) {
+  }
+});
+
+
+
+
+
+
+
+  try {
+
+  }
+});
+
+
+  try {
     }
-  }
-});
-
-});
-
-  try {
-});
-
-  try {
-});
-
-  try {
-
-  }
-});
-
-
-
-  try {
     ]);
   } catch (error) {
   }
@@ -1393,6 +1399,7 @@ const serviceOrderLimiter = rateLimit({
  * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
  */
 async function requirePrivilegedAccountUnlock(req, res, next) {
+  try {
     if (role !== "admin") return next();
     if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
     return res.status(403).json({
@@ -1411,6 +1418,7 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
   try {
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
     // sağlayıcı kimliği doğurduğu için bu sınırda profil eksiksiz olmalı.
+    const purchaseProfile = await getBillingProfile(req.user.id);
 
     /*
      * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura
@@ -1779,6 +1787,7 @@ const serviceMutationLimiter = rateLimit({
   name: "service-mutation", max: 6, windowSeconds: 3600,
   keyFrom: (req) => req.user.id,
 });
+router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
   try {
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
@@ -1795,6 +1804,7 @@ const serviceMutationLimiter = rateLimit({
  * Her kaynak silinmeden hizmet TERMINATED'a geçirilmez; kullanıcı işlemi
  * tekrar deneyebilir ve kayıt yönetim panelinde saklanır.
  */
+router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
   if (req.body?.confirmation !== "DELETE") {
     return res.status(400).json({ status: "Deletion confirmation required", code: "DELETE_CONFIRMATION_REQUIRED" });
   }
@@ -1941,6 +1951,7 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   }
 });
 
+router.delete("/github", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, async (req, res) => {
   try {
     await github.disconnect(req.user.id);
     res.json({ status: "GitHub disconnected" });
@@ -1981,6 +1992,7 @@ router.get("/gitlab/callback", gitlabCallbackLimiter, async (req, res) => {
   }
 });
 
+router.delete("/gitlab", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, async (req, res) => {
   try {
     await gitlab.disconnect(req.user.id);
     res.json({ status: "GitLab disconnected" });
@@ -2019,7 +2031,6 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
-    void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
   } catch (error) {
   }
 });
@@ -2047,19 +2058,44 @@ router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, de
 /** Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır. */
 router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["serviceId"]), async (req, res) => {
   try {
+    res.json({ status: "Deployment moved", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
+/** Derlemeyi tetikler (yeniden dağıt). */
   try {
+      force: req.body?.force === true,
+    });
+    res.json({ status: "Deployment triggered", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
+/** Seçili dalda yapılan push'ların otomatik olarak yayınlanmasını aç/kapat. */
+router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["enabled"]), async (req, res) => {
+  if (typeof req.body.enabled !== "boolean") {
+    return res.status(400).json({ status: "enabled must be boolean", code: "AUTO_DEPLOY_INVALID" });
   }
   try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
   try {
-});
-
-  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
   try {
@@ -2199,6 +2235,7 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
   }
 });
 
+router.delete("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentMutationLimiter, async (req, res) => {
   try {
     res.json({ status: "Deployment removed" });
   } catch (error) {
@@ -2318,6 +2355,13 @@ router.get("/me", requireAuth, async (req, res) => {
 });
 
 /** E-posta hariç hesap ve fatura profilini günceller. */
+router.patch("/me", requireAuth, async (req, res, next) => {
+  // TC kimlik/pasaport kaydı sıradan erişim anahtarıyla değiştirilemez.
+  if (Object.prototype.hasOwnProperty.call(req.body ?? {}, "socialSecurityNumber")) {
+    return requireAccountReauth(req, res, next);
+  }
+  return next();
+}, async (req, res) => {
   try {
     const user = await updateProfile(req.user.id, req.body ?? {});
     res.json({ status: "Profile updated", user });
