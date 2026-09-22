@@ -161,3 +161,66 @@ END;
 $$;
 REVOKE ALL ON FUNCTION trial_claim_exists_for_user(UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION trial_claim_exists_for_user(UUID) TO hosting_app;
+
+-- Later complimentary-service migrations replaced invoice_mark_paid and
+-- accidentally dropped the trial-to-paid transition introduced in migration
+-- 030. A successful invoice payment must always convert the service out of
+-- trial mode, while preserving the zero-price grant guard from migration 043.
+CREATE OR REPLACE FUNCTION invoice_mark_paid(
+    p_invoice_id uuid,
+    p_method text DEFAULT 'MANUAL',
+    p_provider text DEFAULT NULL,
+    p_provider_ref text DEFAULT NULL
+)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    inv RECORD;
+    account_role text;
+    service_is_grant boolean;
+BEGIN
+    SELECT * INTO inv FROM invoices WHERE id = p_invoice_id FOR UPDATE;
+    IF inv.id IS NULL THEN
+        RAISE EXCEPTION 'fatura bulunamadı: %', p_invoice_id;
+    END IF;
+
+    IF inv.status = 'PAID' THEN
+        RETURN false;
+    END IF;
+
+    IF inv.total <= 0 THEN
+        SELECT lower(u.role) INTO account_role FROM users u WHERE u.id = inv.user_id;
+        service_is_grant := false;
+        IF inv.service_id IS NOT NULL THEN
+            SELECT s.is_complimentary_grant INTO service_is_grant
+            FROM services s WHERE s.id = inv.service_id;
+        END IF;
+        IF account_role IS DISTINCT FROM 'admin' AND NOT COALESCE(service_is_grant, false) THEN
+            RAISE EXCEPTION 'FREE_PAYMENT_FORBIDDEN';
+        END IF;
+    END IF;
+
+    UPDATE invoices
+    SET status = 'PAID', paid_at = NOW(), updated_at = NOW()
+    WHERE id = p_invoice_id;
+
+    INSERT INTO payments (invoice_id, user_id, amount, currency, method, provider, provider_ref)
+    VALUES (p_invoice_id, inv.user_id, inv.total, inv.currency, p_method, p_provider, p_provider_ref);
+
+    IF inv.service_id IS NOT NULL THEN
+        UPDATE services
+        SET status = 'ACTIVE',
+            is_trial = false,
+            started_at = COALESCE(started_at, NOW()),
+            period_ends_at = COALESCE(inv.period_end, period_ends_at),
+            updated_at = NOW()
+        WHERE id = inv.service_id
+          AND status IN ('PENDING', 'PROVISIONING', 'ACTIVE', 'SUSPENDED');
+    END IF;
+
+    RETURN true;
+END;
+$$;
