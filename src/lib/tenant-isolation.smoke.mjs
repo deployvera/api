@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import postgres from "postgres";
 import sql from "../config/db.js";
+import redisClient from "../config/redis.js";
 import { withUser } from "./db-context.js";
 import { findDeployment } from "./deployments.js";
 import { findService } from "./services.js";
@@ -117,4 +118,5 @@ try {
   await owner`DELETE FROM ticket_messages WHERE sender_id IN (SELECT id FROM users WHERE email LIKE ${`${marker}-%`})`;
   await owner`DELETE FROM tickets WHERE user_id IN (SELECT id FROM users WHERE email LIKE ${`${marker}-%`})`;
   await owner`DELETE FROM users WHERE email LIKE ${`${marker}-%`}`;
+  await Promise.all([owner.end(), sql.end(), redisClient.quit()]);
 }
