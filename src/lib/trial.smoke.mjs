@@ -201,6 +201,7 @@ try {
       SELECT id FROM users WHERE email LIKE ${`${marker}-%`}
     )
   `;
+  await owner`DELETE FROM trial_claims WHERE email_canonical LIKE ${`${marker}-%`}`;
   await owner`DELETE FROM users WHERE email LIKE ${`${marker}-%`}`;
   await Promise.all([owner.end(), sql.end(), redisClient.quit()]);
 }
