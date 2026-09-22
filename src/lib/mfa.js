@@ -43,6 +43,8 @@ const usedKey = (userId, code) => `mfa:used:${userId}:${code}`;
 
 const unlockKey = (userId) => `admin:unlock:${userId}`;
 const reauthKey = (userId) => `admin:reauth:${userId}`;
+const actionReauthKey = (userId) => `admin:reauth-action:${userId}`;
+const accountReauthKey = (userId) => `account:reauth-action:${userId}`;
 const attemptsKey = (userId) => `mfa:attempts:${userId}`;
 
 const MAX_ATTEMPTS = 5;
@@ -206,3 +208,37 @@ export async function checkReauth(userId, token) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+
+  const token = crypto.randomBytes(32).toString("base64url");
+  return { token, expiresInSeconds: REAUTH_TTL_SECONDS };
+}
+
+/**
+ * Hassas yazımlar için hedef işleme bağlı, tek kullanımlık yönetici kanıtı.
+ * Aynı jeton başka bir yol/hedefte kullanılamaz ve başarılı denetimde Redis
+ * tarafından atomik olarak tüketilir.
+ */
+
+/** Kullanıcının veritabanı sırrı/oturumu gibi hassas işlemleri için kanıt. */
+export const grantAccountReauth = (userId, method, path) =>
+  grantScopedReauth(accountReauthKey(userId), method, path);
+
+const CONSUME_SCOPED_GRANT = `
+  local stored = redis.call('GET', KEYS[1])
+    redis.call('DEL', KEYS[1])
+  end
+  return 0
+`;
+
+  if (!token) return false;
+    keys: [key],
+    arguments: [expected],
+}
+
+
+export const consumeAccountReauth = (userId, token, method, path) =>
+  consumeScopedReauth(accountReauthKey(userId), token, method, path);
+
+  reauthKey(userId),
+  actionReauthKey(userId),
+  accountReauthKey(userId),

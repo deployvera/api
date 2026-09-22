@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { requireAuth } from "./session.js";
 import { clientIp } from "./rate-limit.js";
 import { decrypt } from "../config/crypto.js";
+import { checkUnlock, checkReauth, consumeActionReauth } from "./mfa.js";
 import * as iyzico from "./iyzico.js";
 
 /**
@@ -79,6 +80,50 @@ export function requireAdminReauth(req, res, next) {
   });
 }
 
+/** İstemci ve Redis'in birebir aynı hedefe bağladığı kanonik işlem kapsamı. */
+export function actionScope(req) {
+  const path = String(req.originalUrl || req.url || "")
+    .split("?", 1)[0]
+    .replace(/^\/api(?=\/)/, "");
+  return { method: String(req.method || "GET").toUpperCase(), path };
+}
+
+/**
+ * Para, hesap, hizmet ve altyapı değiştiren işlemlerde genel 5 dakikalık
+ * onay kabul edilmez. Kanıt tam HTTP yöntemi + gerçek hedef yoluna bağlıdır,
+ * yalnız bir kez kullanılır ve işleme geçmeden önce zorunlu denetim kaydı
+ * yazılır. Audit deposu kapalıysa hassas işlem de kapalı kalır.
+ */
+export function requireAdminActionReauth(req, res, next) {
+    try {
+      const scope = actionScope(req);
+      const accepted = await consumeActionReauth(
+        req.user.id,
+        req.headers["x-admin-reauth"],
+        scope.method,
+        scope.path,
+      );
+      if (!accepted) {
+        return res.status(401).json({
+          status: "Action-specific re-authentication required",
+          code: "REAUTH_REQUIRED",
+        });
+      }
+
+      await logAdmin(req, "SENSITIVE_ACTION_AUTHORIZED", {
+        targetType: "route",
+        targetId: req.params?.id ?? null,
+      });
+      return next();
+    } catch (error) {
+      console.error("[admin] hassas işlem denetim kaydı yazılamadı:", error.message);
+      return res.status(503).json({
+        status: "Audit logging unavailable",
+        code: "AUDIT_UNAVAILABLE",
+      });
+    }
+}
+
 /**
  * Yönetici işlemini kayda geçirir.
  *
@@ -86,6 +131,11 @@ export function requireAdminReauth(req, res, next) {
  * de kaydediliyor: KVKK açısından "kim kimin kimlik bilgisine baktı"
  * sorusunun cevabı olmalı.
  */
+  await sql`
+    SELECT admin_log(
+      ${req.admin.id}, ${action}, ${targetType ?? null}, ${targetId ?? null},
+    )
+  `;
 }
 
 export const counts = async () => {

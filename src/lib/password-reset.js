@@ -3,6 +3,8 @@ import bcrypt from "bcryptjs";
 import sql from "../config/db.js";
 import { sendResetMail, sendPasswordChangedMail } from "./mailer.js";
 import { MIN_LENGTH, minLengthForRole, minLengthForUser } from "./password-policy.js";
+import { revokeAllAccessTokensForUser } from "./access-token-revocation.js";
+import { revokeUnlock, revokeReauth } from "./mfa.js";
 
 /**
  * Şifre sıfırlama.
@@ -20,6 +22,19 @@ const PANEL_URL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://l
   .replace(/\/+$/, "");
 
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
+
+/** Parola olayı, refresh ve access dahil bütün mevcut yetkileri keser. */
+async function revokePasswordSessions(userId) {
+  const [{ auth_refresh_revoke_user: revoked }] = await sql`
+    SELECT auth_refresh_revoke_user(${userId})
+  `;
+  await Promise.all([
+    revokeAllAccessTokensForUser(userId),
+    revokeUnlock(userId),
+    revokeReauth(userId),
+  ]);
+  return Number(revoked ?? 0);
+}
 
 /**
  * Sıfırlama isteği başlatır.
@@ -89,6 +104,7 @@ export async function completeReset(token, newPassword) {
   }
 
 
+  const revoked = await revokePasswordSessions(claimed.user_id);
   console.log(`[auth] şifre sıfırlandı (${claimed.email}); ${revoked} oturum düşürüldü`);
 
   return { email: claimed.email };
@@ -180,6 +196,7 @@ export async function consumeChangeChallenge(token) {
     throw new ResetError("PASSWORD_SAME", "Yeni şifre eskisiyle aynı olamaz");
   }
 
+  await revokePasswordSessions(userId);
 }
 
 /** Yalnızca doğrulama — şifreyi değiştirmez. Reauth gibi "kanıtla" akışları için. */
@@ -200,6 +217,7 @@ export async function changePassword(userId, currentPassword, newPassword) {
 
   // Diğer cihazlardaki oturumlar düşsün: şifre değiştirmenin yaygın sebebi
   // "başkası girmiş olabilir" endişesi.
+  await revokePasswordSessions(userId);
 
   const [user] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
   if (user) {
@@ -226,6 +244,7 @@ export async function assignTempPassword(userId) {
   const temp = crypto.randomBytes(Math.ceil((min + 8) * 3 / 4)).toString("base64url");
 
   // Eski oturumlar da düşsün: sıfırlamanın amacı erişimi kesmek.
+  await revokePasswordSessions(userId);
 
   const [user] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
   if (user) {

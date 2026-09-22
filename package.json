@@ -8,6 +8,7 @@
     "test:free-service": "node src/lib/free-service-guard.smoke.mjs",
     "test:pricing": "node src/lib/pricing.smoke.mjs",
     "test:profile": "node src/lib/profile.smoke.mjs",
+    "test:session": "node src/lib/session.smoke.mjs && node src/lib/reauth.smoke.mjs",
     "test:trial": "node src/lib/trial.smoke.mjs",
     "test:db-admin": "node src/lib/database-connections.smoke.mjs",
     "test:connector": "node src/lib/connector-pilot.integration.mjs",

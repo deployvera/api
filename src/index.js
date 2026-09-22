@@ -415,8 +415,10 @@ const maskTarget = (target, channel) => {
     // Kod Redis'te duruyor; kullanıcı yeniden gönderim isteyebilir. Ama
     // sessizce geçemeyiz: kullanıcı gelmeyecek bir kodu beklerdi.
     deliveryError = error;
+    console.error(`[mail] kod gönderilemedi (${maskTarget(user.email, "EMAIL")}): ${error.message}`);
   }
 
+  if (!delivered && IS_DEV) {
     console.log(`[OTP] ${channel} kodu ${user.email}: ${otp}`);
   }
 
@@ -604,11 +606,9 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
-
+  return res.status(202).json({ status: "Subscribed" });
 });
 
-router.post(
-  "/contact",
   publicContactLimiter,
   reqBody(["name", "email", "subject", "message"]),
   async (req, res) => {
@@ -734,7 +734,12 @@ router.post(
   try {
     const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
 
+    // Doğrulama ucu bir e-posta adresinin kayıtlı/aktif olup olmadığını
+    // ayırt ettirmemeli. Bütün uygun olmayan hesap durumları aynı yanıtı alır.
+    if (!user || user.status !== "PENDING_VERIFICATION") {
       return res.status(400).json({
+        status: "Invalid or expired OTP",
+        code: "OTP_INVALID",
       });
     }
 
@@ -823,8 +828,15 @@ router.post(
   const purpose = "REGISTER";
 
   try {
-    }
-    }
+    const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
+
+    // Kullanıcının varlığı ve doğrulama durumu dışarı sızmamalı. Var olmayan,
+    // zaten doğrulanmış ve cooldown'daki adresler aynı yanıtı alır.
+    const accepted = () => res.json({
+      status: "If verification is pending, a new code has been sent.",
+      timestamp: new Date().toISOString(),
+    });
+    if (!user || user.status !== "PENDING_VERIFICATION") return accepted();
 
     // NX: anahtar yoksa yazılır. Yazılamadıysa bekleme süresi dolmamış.
     const allowed = await redisClient.set(otpResendKey(user.id, purpose), "1", {
@@ -832,10 +844,15 @@ router.post(
       NX: true,
     });
 
+    if (!allowed) return accepted();
 
+    await issueOtp(
       { ...user, phone: decrypt(user.phone, "users.phone"), lang: req.body.lang, theme: req.body.theme },
     );
 
+    // Teslimat hatası da hesap durumunu ele vermesin. Ayrıntı sunucu logunda;
+    // kullanıcı aynı genel yanıtı alır ve daha sonra tekrar deneyebilir.
+    return accepted();
   } catch (error) {
     res.status(500).json({ status: "Error resending OTP", error: error.message });
   }
@@ -1175,56 +1192,106 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
   }
 });
 
+// Veritabanı parolası/oturumu gibi sır erişimleri, kısa ömürlü access tokena
+// ek olarak yakın zamanda girilmiş hesap parolasını (ve açıksa MFA'yı) ister.
+const accountReauthLimiter = rateLimit({
+  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
 
+function normalizeRequestedScope(body, { adminAction = false } = {}) {
+  const method = String(body?.method || "").toUpperCase();
+  const path = String(body?.path || "");
+  const allowedPath = adminAction
+    ? path.startsWith("/admin/") && path !== "/admin/reauth"
+    : ACCOUNT_REAUTH_PATH.test(path);
+  if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
+    throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
   }
+}
 
 router.post(
+  "/account/reauth",
+  requireAuth,
+  accountReauthLimiter,
+  reqBody(["password", "method", "path"]),
   async (req, res) => {
     try {
+      if (!await verifyCurrentPassword(req.user.id, req.body.password)) {
         return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
+      const state = await mfa.getState(req.user.id);
+        if (!req.body.code) {
+          return res.status(400).json({ status: "Authenticator code required", code: "MFA_INVALID" });
+        }
+      }
+
+      const scope = normalizeRequestedScope(req.body);
     } catch (error) {
+      if (error instanceof mfa.MfaError || error instanceof ResetError) {
         return res.status(400).json({ status: error.message, code: error.code });
       }
+      console.error("[auth] hesap yeniden doğrulaması başarısız:", error);
       res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
     }
   },
 );
 
+async function requireAccountReauth(req, res, next) {
   try {
+    const scope = admin.actionScope(req);
+    if (accepted) return next();
+    return res.status(401).json({
+      status: "Recent account verification required",
+      code: "ACCOUNT_REAUTH_REQUIRED",
     });
   } catch (error) {
+    console.error("[auth] hesap onayı doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
   }
+}
 
+/** Şifre politikası durumu ve kullanıcı tercihi. */
+router.get("/password-policy", requireAuth, async (req, res) => {
+  try {
+    const policy = await passwordPolicy(req.user.id);
+    res.json({
+      status: "ok",
+      ...policy,
+      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
+      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
+      minLength: await minLengthForUser(req.user.id),
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
 
-
+router.post("/password-policy", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok" });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
   try {
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-  try {
+    res.json({
     });
   }
 });
 
+
+  }
+
 });
 
-/**
- */
+  try {
+  } catch (error) {
   }
 });
 
   try {
-
     });
   } catch (error) {
   }
@@ -1233,19 +1300,18 @@ router.post(
 
 
 
-});
+
+
 
   try {
-});
 
-  try {
   }
 });
 
 
-/**
- */
   try {
+    }
+    ]);
   } catch (error) {
   }
 });
@@ -1253,44 +1319,23 @@ router.post(
 
 
 });
-});
-});
-});
-});
-});
 
-router.get("/services", requireAuth, async (req, res) => {
   try {
   } catch (error) {
-    console.error("[services] liste yüklenemedi:", error);
-    res.status(500).json({ status: "Error listing services", code: "SERVICES_LIST_FAILED" });
   }
 });
 
-  max: 5,
-  windowSeconds: 3600,
-  keyFrom: (req) => req.user.id,
 });
 
 /**
- * Panelde "ücretsiz deneme başlat" düğmesini göstermeden önceki kontrol.
  *
- * BİLİNÇLİ OLARAK `/services/:id`'DEN ÖNCE TANIMLI: Express ilk eşleşen
- * rotayı kullanır; bu satır aşağıdaki `/services/:id`'den sonra gelseydi
- * "trial" bir UUID olmadığı için `:id` parametresine düşer ve veritabanı
- * "invalid input syntax for type uuid" hatası verirdi.
  */
-router.get("/services/trial", requireAuth, async (req, res) => {
   try {
-    res.json({ status: "ok", claimed: await hasClaimedTrial(req.user.id) });
   } catch (error) {
-    console.error("[trial] durum okunamadı:", error);
-    res.status(500).json({ status: "Error loading trial status", code: "TRIAL_STATUS_FAILED" });
   }
 });
 
 /**
- * 14 günlük ücretsiz deneme açar.
  *
  */
   try {
@@ -1470,6 +1515,7 @@ const paymentWebhookLimiter = rateLimit({
     if (error instanceof InvoiceError) {
         ? 503
         : 400;
+      console.error("[iyzico] ödeme başlatılamadı:", error.message);
     }
   }
 });
@@ -1586,6 +1632,7 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
  * kısa ömürlü durur, Adminer tarafı onu çözüp otomatik giriş yapar (bkz.
  * adminer/README.md).
  */
+router.post("/database-connections/:id/session", requireAuth, requireAccountReauth, async (req, res) => {
   try {
     if (!base) {
       return res.status(503).json({
@@ -1653,6 +1700,7 @@ router.get(
   "/managed-databases/:id/connection",
   requireAuth,
   requirePrivilegedAccountUnlock,
+  requireAccountReauth,
   managedDatabaseMutationLimiter,
   async (req, res) => {
     try {
@@ -1666,6 +1714,7 @@ router.post(
   "/managed-databases/:id/session",
   requireAuth,
   requirePrivilegedAccountUnlock,
+  requireAccountReauth,
   managedDatabaseMutationLimiter,
   async (req, res) => {
     try {
