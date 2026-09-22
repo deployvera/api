@@ -132,8 +132,11 @@ try {
   `;
 
   // Coolify bu ortamda yapılandırılmamış: ACTIVE hizmette engellenmeden
+  // geçip yaşam döngüsü katmanının altyapı hatasına düşmesi durum kontrolünü
+  // aştığını gösterir.
   await assert.rejects(
     () => controlDeployment(first.id, deployment.id, "start"),
+    (error) => error instanceof DeployError && error.code === "RESOURCE_CONTROL_FAILED",
     "ACTIVE hizmette start, durum kontrolünü aşıp Coolify'a ulaşmalı",
   );
 
@@ -149,8 +152,10 @@ try {
     (error) => error instanceof DeployError && error.code === "TRIAL_PAYMENT_REQUIRED",
   );
   // `stop` hiçbir zaman durum koşuluna takılmamalı — Coolify'a ulaşmaya
+  // çalışıp orada (yapılandırılmadığı için) altyapı hatası almalı.
   await assert.rejects(
     () => controlDeployment(first.id, deployment.id, "stop"),
+    (error) => error instanceof DeployError && error.code === "RESOURCE_CONTROL_FAILED",
     "stop durum koşuluna takılmamalı",
   );
   console.log("✓ askıya alınmış denemede start/restart TRIAL_PAYMENT_REQUIRED ile durduruluyor, stop serbest");
