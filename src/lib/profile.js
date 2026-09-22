@@ -33,20 +33,31 @@ const optional = (value, max) => {
   zip: user.zip,
   role: user.role,
   status: user.status,
+  // Kimlik belgesi normal profil yanıtında çözülmez. Böylece kısa ömürlü
+  // access token ele geçirilse dahi TC kimlik/pasaport numarası okunamaz.
+  social_security_number: includeSensitiveIdentity
+    ? decrypt(user.social_security_number, "users.social_security_number")
+    : null,
+  has_identity_record: Boolean(user.social_security_number),
   email_verified: user.email_verified,
   phone_verified: user.phone_verified,
   build_failure_notifications: user.build_failure_notifications,
   created_at: user.created_at,
 });
 
+export async function getProfile(userId, options = {}) {
   return withUser(userId, async (tx) => {
     const [user] = await tx`
       SELECT id, email, name, surname, phone, address, city, country, zip,
              role, status, birthdate, gender, social_security_number,
       FROM users
     `;
+    return user ? profileForResponse(user, options) : null;
   });
 }
+
+/** Yalnız sunucu-içi sipariş ve faturalama denetimleri için tam profil. */
+export const getBillingProfile = (userId) =>
 
 /**
  * Sipariş ve fatura için gereken kimlik/iletişim alanları.
@@ -159,6 +170,7 @@ export async function updateProfile(userId, input) {
                   email_verified, phone_verified, created_at,
                   build_failure_notifications
       `;
+      return profileForResponse(updated);
     });
   } catch (error) {
     if (error instanceof ProfileError) throw error;
