@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   configuredInfrastructureTargets,
   deploymentHistoryContainsCommit,
@@ -14,6 +15,12 @@ assert.equal(verifyGitHubWebhookSignature(raw, signature, secret), true);
 assert.equal(verifyGitHubWebhookSignature(raw, `${signature}0`, secret), false);
 
 assert.deepEqual(
+  pushCoordinates({
+    ref: "refs/heads/main",
+    repository: { full_name: "example-org/host-api" },
+    installation: { id: 123456 },
+  }),
+  { fullName: "example-org/host-api", branch: "main", installationId: "123456" },
 );
 assert.equal(
   deploymentHistoryContainsCommit(
@@ -27,6 +34,11 @@ assert.equal(
   false,
 );
 assert.equal(
+  pushCoordinates({
+    ref: "refs/heads/feature/new-ui",
+    repository: { full_name: "example-org/host-api" },
+    installation: { id: 123456 },
+  })?.branch,
   "feature/new-ui",
 );
 
@@ -41,9 +53,15 @@ assert.deepEqual(
   ),
 );
 assert.equal(
+  pushCoordinates({ ref: "refs/tags/v1", repository: { full_name: "example-org/host-api" }, installation: { id: 1 } }),
   null,
 );
 assert.equal(
+  pushCoordinates({ ref: "refs/heads/main", repository: { full_name: "attacker/repo/extra" }, installation: { id: 1 } }),
+  null,
+);
+assert.equal(
+  pushCoordinates({ deleted: true, ref: "refs/heads/main", repository: { full_name: "owner/repo" }, installation: { id: 1 } }),
   null,
 );
 assert.equal(
@@ -54,5 +72,13 @@ const infrastructure = { "example-org/host-api": "fake00000000000000000002" };
 );
 );
 );
+
+const authorizationMigration = readFileSync(
+  new URL("../../db/061_repository_installation_authorization.sql", import.meta.url),
+  "utf8",
+);
+assert.match(authorizationMigration, /d\.source_installation_id\s*=\s*p_installation_id/i);
+assert.match(authorizationMigration, /source_provider\s+IN\s*\('GITHUB',\s*'GITLAB'\)/i);
+assert.match(authorizationMigration, /DROP FUNCTION IF EXISTS github_push_deployment_targets\(TEXT, TEXT\)/i);
 
 console.log("✓ GitHub deploy webhook verification smoke test passed");

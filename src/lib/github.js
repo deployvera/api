@@ -3,6 +3,7 @@ import dotenv from "dotenv";
 import redisClient from "../config/redis.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import { withUser } from "./db-context.js";
+import { findAuthorizedRepository, grantRevocationRequest } from "./github-authorization.js";
 import { installationAuthorizationUrl } from "./github-installation.js";
 
 dotenv.config();
@@ -119,13 +120,54 @@ export async function status(userId) {
 }
 
   const { token } = await validToken(userId);
+  const installations = [];
+  for (let page = 1; page <= 10; page += 1) {
+      `/user/installations?per_page=100&page=${page}`,
+      token,
+    );
+    const batch = installationResult.installations ?? [];
+    installations.push(...batch);
+    if (batch.length < 100) break;
+    if (page === 10) throw new GitHubError("GITHUB_RESULT_LIMIT");
+  }
   const groups = await Promise.all(installations.map(async (installation) => {
+    const repositories = [];
+    for (let page = 1; page <= 10; page += 1) {
+        `/user/installations/${installation.id}/repositories?per_page=100&page=${page}`,
+        token,
+      );
+      const batch = result.repositories ?? [];
+      repositories.push(...batch.map((repo) => ({
+        id: repo.id,
+        installationId: installation.id,
+        fullName: repo.full_name,
+        htmlUrl: repo.html_url,
+        private: repo.private,
+        defaultBranch: repo.default_branch,
+        owner: repo.owner?.login,
+      })));
+      if (batch.length < 100) break;
+      if (page === 10) throw new GitHubError("GITHUB_RESULT_LIMIT");
+    }
+    return repositories;
   }));
   return groups.flat().sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
 
 export async function assertRepositoryAccess(userId, repoUrl) {
+  if (!repo) {
+    throw new GitHubError(
+      "GITHUB_REPO_FORBIDDEN",
+      "Bu depo bağlı GitHub hesabınızın yetkili olduğu kurulumlarda bulunmuyor",
+    );
+  }
   return repo;
+}
+
+  try {
+  }
+  }
+  }
 }
 
 
@@ -181,5 +223,12 @@ export async function disconnect(userId) {
   if (!row) return;
   const accessToken = decrypt(row.access_token, "github_connections.access_token");
   if (accessToken) await revokeAuthorization(accessToken);
+  // OAuth yetkisi kaldırıldıktan sonra eski GitHub App installation'ı başka
+  // bir müşterinin otomatik dağıtım kaynağı gibi kullanılmasın.
+  await withUser(userId, (tx) => tx`
+    UPDATE deployments
+    SET auto_deploy = FALSE, updated_at = NOW()
+    WHERE source_provider = 'GITHUB'
+  `);
   await withUser(userId, (tx) => tx`DELETE FROM github_connections`);
 }

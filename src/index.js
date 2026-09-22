@@ -480,11 +480,13 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
     }
     console.info(
       `[github-webhook] ${deliveryId} ${push.fullName}@${push.branch}: ` +
+      `${result.queued} kuyruk, ${result.duplicates} tekrar, ${result.denied} yetkisiz`,
     );
     return res.status(202).json({
       status: result.queued > 0 ? "Deployment queued" : "No matching deployment",
       queued: result.queued,
       duplicates: result.duplicates,
+      denied: result.denied,
     });
   } catch (error) {
     console.error(`[github-webhook] deployment queue failed: ${error.message}`);
@@ -1649,7 +1651,27 @@ router.post(
 );
 
 
+    try {
+      });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
 
+for (const action of ["start", "stop", "restart"]) {
+  router.post(
+    `/managed-databases/:id/${action}`,
+    requireAuth,
+    requirePrivilegedAccountUnlock,
+    managedDatabaseMutationLimiter,
+    async (req, res) => {
+      try {
+        res.json({ status: "Database operation queued", database });
+      } catch (error) {
+        managedDatabaseErrorResponse(res, error);
+      }
+    },
   );
 }
 
@@ -2003,7 +2025,6 @@ for (const action of ["start", "stop", "restart"]) {
 /** Coolify'daki gerçek durumu okuyup kaydı tazeler. */
 router.post("/deployments/:id/sync", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
-  } catch (error) {
     deployErrorResponse(res, error);
   }
 });
@@ -2340,6 +2361,10 @@ async function recoverInfrastructurePushes() {
 }
 
 function scheduleAutoDeployRecovery() {
+    console.info(
+    );
+  });
+
   if (!AUTO_DEPLOY_RECOVERY_ENABLED) {
     console.log("[github-recovery] otomatik telafi kapalı");
     return;

@@ -427,6 +427,9 @@ export function applicationMetadata(application) {
       build_pack: buildPack,
       name,
       instant_deploy: false,
+      // GitHub push yalnız DeployVera'nın kullanıcı+installation yetkisi
+      // doğrulayan webhook katmanından geçer; Coolify doğrudan tetiklemez.
+      is_auto_deploy_enabled: false,
     },
 }
 
@@ -442,6 +445,8 @@ export function applicationMetadata(application) {
       build_pack: buildPack,
       name,
       instant_deploy: false,
+      // GitLab webhook'u da güncel müşteri erişimini API'de doğrular.
+      is_auto_deploy_enabled: false,
     },
 }
 

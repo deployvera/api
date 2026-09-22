@@ -157,6 +157,69 @@ async function ensureProject(userId, service) {
 
 }
 
+const installationId = (value) => {
+  const normalized = String(value ?? "");
+  return /^[1-9][0-9]*$/.test(normalized) ? normalized : null;
+};
+
+/**
+ * Git kaynağını her derleme öncesi giriş yapan müşterinin güncel sağlayıcı
+ * yetkisiyle doğrular. Coolify'daki başka bir müşteriye ait kaynak bu
+ * kontrolde hiçbir zaman yetki kanıtı sayılmaz.
+ */
+  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  try {
+    if (provider === "GITHUB") {
+      const repository = await github.assertRepositoryAccess(userId, deployment.repo_url);
+      const authorizedInstallationId = installationId(repository.installationId);
+      const boundInstallationId = installationId(deployment.source_installation_id);
+      if (!authorizedInstallationId || (boundInstallationId && boundInstallationId !== authorizedInstallationId)) {
+        throw new DeployError(
+          "GITHUB_REPO_FORBIDDEN",
+          "Dağıtım başka bir GitHub kurulumuna bağlı; bu hesapla kullanılamaz",
+        );
+      }
+        if (!repairLegacy) {
+          throw new DeployError(
+            "GITHUB_REAUTH_REQUIRED",
+          );
+        }
+        const githubAppUuid = await coolify.githubAppForInstallation(authorizedInstallationId);
+        const repositoryPath = new URL(deployment.repo_url).pathname
+          .replace(/^\/+|\/+$/g, "")
+          .replace(/\.git$/i, "");
+        await coolify.setApplicationSource(deployment.coolify_app_uuid, {
+          repoUrl: repositoryPath,
+          branch: deployment.branch,
+          githubAppUuid,
+        });
+        await withUser(userId, (tx) => tx`
+          UPDATE deployments
+          SET source_installation_id = ${authorizedInstallationId}, updated_at = NOW()
+          WHERE id = ${deployment.id}
+        `);
+      }
+      return repository;
+    }
+
+    if (provider === "GITLAB") {
+      const repository = await gitlab.assertRepositoryAccess(userId, deployment.repo_url);
+      if (Number(repository.id) !== Number(deployment.source_project_id)) {
+        throw new DeployError(
+          "GITLAB_REPO_FORBIDDEN",
+          "Dağıtım başka bir GitLab projesine bağlı; bu hesapla kullanılamaz",
+        );
+      }
+      return repository;
+    }
+  } catch (error) {
+    if (error instanceof DeployError) throw error;
+    }
+    throw error;
+  }
+  return null;
+}
+
   const service = await findService(userId, serviceId);
   if (!service) throw new DeployError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
   if (service.plan_kind !== "CONTAINER") {
@@ -165,6 +228,10 @@ async function ensureProject(userId, service) {
     throw new DeployError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
 
+    throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
+  }
+  const githubSource = source === "github";
+  const gitlabSource = source === "gitlab";
   let githubInstallationId = null;
   let gitlabRepository = null;
   if (githubSource) {
@@ -188,6 +255,16 @@ async function ensureProject(userId, service) {
       gitlabRepository = await gitlab.assertRepositoryAccess(userId, repoUrl);
     } catch (error) {
       if (error instanceof gitlab.GitLabError) throw new DeployError(error.code, error.message);
+      throw error;
+    }
+  }
+    try {
+      const host = new URL(repoUrl).hostname.toLowerCase();
+      if (host === "github.com") await github.assertPublicRepository(repoUrl);
+      else await gitlab.assertPublicRepository(repoUrl);
+    } catch (error) {
+      if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError) {
+      }
       throw error;
     }
   }
@@ -280,6 +357,12 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
   }
 
+  let githubInstallationId = deployment.source_installation_id;
+    }
+  } else if (provider === "GITLAB") {
+    if (repoChanged) {
+      // Coolify'ın application PATCH şeması private_key_uuid kabul etmiyor.
+      // Eski repoya özel anahtarı yeni repoya bağlamak çalışmayan kayıt üretir.
       throw new DeployError(
         "REPOSITORY_CHANGE_UNSUPPORTED",
         "Özel GitLab projesinde farklı repo için yeni dağıtım oluşturun",
@@ -297,27 +380,18 @@ export async function updateDeployment(userId, deploymentId, input) {
 
   await withUser(userId, (tx) => tx`
     UPDATE deployments
+    SET name = ${name}, repo_url = ${repoUrl}, branch = ${branch},
+        source_installation_id = ${provider === "GITHUB" ? githubInstallationId : null},
+        updated_at = NOW()
     WHERE id = ${deploymentId}
   `);
   return findDeployment(userId, deploymentId);
 }
 
 /**
- * Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır.
- *
- * Sahiplik yalnız RLS'li sorgularla doğrulanır. Coolify kaynağı özel move
- * uç noktasıyla hedef projenin production ortamına alınır ve hedef hizmet
- * limitleri uygulanır. Sonraki adım başarısız olursa hem gerçek Coolify
- * ortamı hem çalışma limitleri eski hâline getirilir.
  */
-export async function moveDeployment(userId, deploymentId, targetServiceId) {
-  if (!UUID.test(String(targetServiceId || ""))) {
-    throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet geçersiz");
-  }
-
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  if (deployment.service_id === targetServiceId) return deployment;
   if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
     throw new DeployError("DEPLOYMENT_MOVE_BLOCKED", "Derleme sürerken dağıtım taşınamaz");
   }
@@ -391,12 +465,18 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
 
 async function syncApplicationMetadata(userId, deployment, application) {
   const metadata = coolify.applicationMetadata(application);
-  }
+  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  // Yönetilen GitHub/GitLab kaynaklarında Coolify'ın native anahtarı daima
+  // kapalıdır; paneldeki auto_deploy bizim yetki kontrollü webhook'umuzu açar.
+    ? undefined
+    : metadata.autoDeploy;
+
 
   try {
     await withUser(userId, (tx) => tx`
       UPDATE deployments
           custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
+          auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
           updated_at = NOW()
       WHERE id = ${deployment.id}
     `);
@@ -407,6 +487,7 @@ async function syncApplicationMetadata(userId, deployment, application) {
     console.warn(`[deploy] özel alan adı içe aktarılamadı (${deployment.id}): alan adı kullanımda`);
     await withUser(userId, (tx) => tx`
       UPDATE deployments
+          auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
           updated_at = NOW()
       WHERE id = ${deployment.id}
     `);
@@ -456,8 +537,7 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
-
-  try {
+  }
 }
 
 /**
@@ -467,6 +547,11 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
  * kimliği alınmaz.
  */
   const repoUrl = `https://github.com/${fullName}`;
+  const targets = await sql`
+    SELECT * FROM github_push_deployment_targets(${repoUrl}, ${branch}, ${webhookInstallationId})
+  `;
+  const result = { matched: targets.length, queued: 0, duplicates: 0, denied: 0, failed: 0 };
+  const accessByUser = new Map();
 
   for (const target of targets) {
     const deliveryKey = `github:deploy-delivery:${deliveryId}:${target.deployment_id}`;
@@ -484,6 +569,17 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
     }
 
     try {
+      let access = accessByUser.get(target.user_id);
+      if (!access) {
+        access = github.assertRepositoryAccess(target.user_id, repoUrl);
+        accessByUser.set(target.user_id, access);
+      }
+      const repository = await access;
+      if (installationId(repository.installationId) !== installationId(webhookInstallationId)) {
+        result.denied += 1;
+        await redisClient.del(deliveryKey).catch(() => {});
+        continue;
+      }
       result.queued += 1;
       // Aynı GitHub teslimatının yeniden gönderilmesi ikinci build açmasın.
       await redisClient.set(deliveryKey, "queued", { EX: 86_400 }).catch((error) => {
@@ -497,6 +593,15 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
       await setStatus(target.user_id, target.deployment_id, "BUILDING")
         .catch((error) => console.warn(`[github-webhook] deployment durumu güncellenemedi: ${error.message}`));
     } catch (error) {
+      if (error instanceof github.GitHubError && [
+        "GITHUB_NOT_CONNECTED",
+        "GITHUB_RECONNECT_REQUIRED",
+        "GITHUB_REPO_FORBIDDEN",
+      ].includes(error.code)) {
+        result.denied += 1;
+        await redisClient.del(deliveryKey).catch(() => {});
+        continue;
+      }
       result.failed += 1;
       await redisClient.del(deliveryKey).catch(() => {});
       console.error(`[github-webhook] ${target.deployment_id} kuyruğa alınamadı: ${error.message}`);
@@ -521,6 +626,12 @@ export async function recoverMissedGitHubPushes(limit = 100) {
         result.skipped += 1;
         continue;
       }
+        id: target.deployment_id,
+        source_provider: "GITHUB",
+        source_installation_id: target.source_installation_id,
+        repo_url: target.repo_url,
+        branch: target.branch,
+        coolify_app_uuid: target.coolify_app_uuid,
       const head = await github.branchHeadCommit(
         target.user_id,
         target.repo_url,
@@ -571,11 +682,33 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+  if (enabled) await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
+
+  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+    deployment.coolify_app_uuid,
+  );
   await withUser(userId, (tx) => tx`
     UPDATE deployments SET auto_deploy = ${Boolean(enabled)}, updated_at = NOW()
     WHERE id = ${deploymentId}
   `);
   return findDeployment(userId, deploymentId);
+}
+
+/** Eski kayıtların Coolify-native webhook yolunu açılışta kapatır. */
+export async function disableNativeManagedAutoDeploy() {
+  const targets = await sql`SELECT * FROM managed_source_native_auto_deploy_targets()`;
+  for (const target of targets) {
+    try {
+      await coolify.setApplicationAutoDeploy(target.coolify_app_uuid, false);
+      result.disabled += 1;
+    } catch (error) {
+      result.failed += 1;
+      console.warn(
+        `[deploy-authz] native auto deploy kapatılamadı (${target.deployment_id}): ${error.message}`,
+      );
+    }
+  }
+  return result;
 }
 
 function assertCustomDomainTarget(deployment) {

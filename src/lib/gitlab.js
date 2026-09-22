@@ -140,6 +140,56 @@ export async function assertRepositoryAccess(userId, repoUrl) {
   return repository;
 }
 
+/** PUBLIC yolu yalnız GitLab'dan anonim okunabildiği doğrulanan projeleri kabul eder. */
+export async function assertPublicRepository(repoUrl) {
+  if (!ORIGIN) throw new GitLabError("GITLAB_NOT_CONFIGURED");
+  let url;
+  try {
+    url = new URL(String(repoUrl || ""));
+  } catch {
+    throw new GitLabError("GITLAB_REPO_FORBIDDEN", "Geçersiz GitLab depo adresi");
+  }
+  if (url.origin !== ORIGIN) {
+    throw new GitLabError("GITLAB_REPO_FORBIDDEN", "Geçersiz GitLab depo adresi");
+  }
+  const projectPath = url.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+  if (!projectPath.includes("/")) {
+    throw new GitLabError("GITLAB_REPO_FORBIDDEN", "Geçersiz GitLab depo adresi");
+  }
+  let response;
+  try {
+    response = await fetch(`${ORIGIN}/api/v4/projects/${encodeURIComponent(projectPath)}`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw new GitLabError("GITLAB_UNAVAILABLE", error.message);
+  }
+  const payload = await response.json().catch(() => ({}));
+  if (response.status === 404 || response.status === 403) {
+    throw new GitLabError(
+      "GITLAB_REPO_FORBIDDEN",
+      "Özel GitLab depoları yalnız bağlı ve yetkili hesapla dağıtılabilir",
+      response.status,
+    );
+  }
+  if (!response.ok) {
+    throw new GitLabError(
+      "GITLAB_UNAVAILABLE",
+      payload.message || `GitLab HTTP ${response.status}`,
+      response.status,
+    );
+  }
+  if (payload.visibility !== "public") {
+    throw new GitLabError(
+      "GITLAB_REPO_FORBIDDEN",
+      "Özel GitLab depoları yalnız bağlı ve yetkili hesapla dağıtılabilir",
+      response.status,
+    );
+  }
+  return payload;
+}
+
 const toCommit = (entry) => ({
   sha: String(entry?.id || entry?.sha || ""),
   shortSha: String(entry?.short_id || entry?.id || entry?.sha || "").slice(0, 7),
@@ -207,6 +257,18 @@ export async function webhookTarget(secret, payload) {
       ${webhookSecretHash(secret)}, ${Number(payload.project.id)}, ${branch}
     )
   `;
+  if (!row) return null;
+  try {
+    const repository = await assertRepositoryAccess(row.user_id, row.repo_url);
+    return Number(repository.id) === Number(payload.project.id) ? row : null;
+  } catch (error) {
+    if (error instanceof GitLabError && [
+      "GITLAB_NOT_CONNECTED",
+      "GITLAB_RECONNECT_REQUIRED",
+      "GITLAB_REPO_FORBIDDEN",
+    ].includes(error.code)) return null;
+    throw error;
+  }
 }
 
 export async function disconnect(userId) {
@@ -222,5 +284,10 @@ export async function disconnect(userId) {
       }).catch(() => {});
     }
   }
+  await withUser(userId, (tx) => tx`
+    UPDATE deployments
+    SET auto_deploy = FALSE, updated_at = NOW()
+    WHERE source_provider = 'GITLAB'
+  `);
   await withUser(userId, (tx) => tx`DELETE FROM gitlab_connections`);
 }

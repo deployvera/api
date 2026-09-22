@@ -47,6 +47,7 @@ export function pushCoordinates(payload) {
 
   const fullName = String(payload.repository?.full_name || "");
   if (!/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(fullName)) return null;
+  const installationId = String(payload.installation?.id ?? "");
 
   const branch = payload.ref.slice("refs/heads/".length);
   if (
@@ -61,6 +62,7 @@ export function pushCoordinates(payload) {
     return null;
   }
 
+  return { fullName, branch, installationId };
 }
 
 /**

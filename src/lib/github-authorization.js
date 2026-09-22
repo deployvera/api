@@ -1,5 +1,15 @@
 const API_VERSION = "2022-11-28";
 
+export function findAuthorizedRepository(repositories, repoUrl) {
+  const normalized = String(repoUrl || "")
+    .replace(/\.git$/i, "")
+    .replace(/\/$/, "")
+    .toLowerCase();
+  return (Array.isArray(repositories) ? repositories : []).find((repository) =>
+    String(repository?.htmlUrl || "").toLowerCase() === normalized,
+  ) ?? null;
+}
+
 /** GitHub App kullanıcı grant'ını (erişim + yenileme tokenlarıyla birlikte) siler. */
 export function grantRevocationRequest(clientId, clientSecret, accessToken) {
   if (!clientId || !clientSecret || !accessToken) {
