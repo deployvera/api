@@ -4,6 +4,7 @@ import {
   customDomainUrls,
   normalizeCustomDomain,
   verifyCustomDomainDns,
+  verifyCustomDomainOwnership,
 } from "./custom-domains.js";
 
 assert.equal(normalizeCustomDomain(" Example.COM "), "example.com");
@@ -44,6 +45,24 @@ await verifyCustomDomainDns("example.com", "https://app.deployvera.app", address
 await assert.rejects(
   verifyCustomDomainDns("missing.example.com", "https://app.deployvera.app", addressResolver),
   (error) => error.code === "CUSTOM_DOMAIN_DNS_NOT_READY" && error.message.includes("missing.example.com"),
+);
+
+const txtResolver = {
+  async resolveTxt(name) {
+    assert.equal(name, "_deployvera.example.com");
+    return [["deployvera-verification=", "correct-token"], ["other=value"]];
+  },
+};
+
+await verifyCustomDomainOwnership(
+  "example.com",
+  "deployvera-verification=correct-token",
+  txtResolver,
+);
+
+await assert.rejects(
+  verifyCustomDomainOwnership("example.com", "deployvera-verification=wrong", txtResolver),
+  (error) => error instanceof CustomDomainError && error.code === "CUSTOM_DOMAIN_OWNERSHIP_NOT_READY",
 );
 
 console.log("custom domain smoke tests passed");

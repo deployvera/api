@@ -27,6 +27,12 @@
 // göndermez ve kullanıcı sayfa yenileyince oturumunu kaybeder.
 const COOKIE_PATH = process.env.COOKIE_PATH || "/api";
 
+// ESKİ üretim ayarı `.deployvera.com` idi. Bu kapsam, müşteri tarafından
+// çalıştırılan `*.apps.deployvera.com` uygulamalarına da HttpOnly refresh
+// çerezini gönderir. Aktif çerez artık her zaman host-only; bu değer yalnız
+// eski geniş kapsamlı çerezi kullanıcı tarayıcısından silmek için okunur.
+const LEGACY_COOKIE_DOMAIN = process.env.COOKIE_DOMAIN || null;
+
 const isProduction = () => process.env.NODE_ENV === "production";
 
 /**
@@ -44,8 +50,16 @@ const isProduction = () => process.env.NODE_ENV === "production";
   path: COOKIE_PATH,
   // Geliştirmede http://localhost üzerinden çalışıyoruz; Secure çerez
   // gönderilmezdi. Üretimde her zaman açık.
+  // Panel ve API aynı site altındadır; host-only çerez API isteklerinde
+  // çalışır ve müşteri uygulamalarına gönderilmez.
   sameSite: process.env.COOKIE_SAMESITE || "lax",
 });
+
+function clearLegacyDomainCookie(res) {
+  if (!LEGACY_COOKIE_DOMAIN) return;
+    domain: LEGACY_COOKIE_DOMAIN,
+  });
+}
 
 
   for (const part of header.split(";")) {

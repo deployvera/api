@@ -30,6 +30,7 @@ import {
   revokeAllSessions,
   listSessions,
   revokeSessionById,
+  activeSessionUser,
   deviceInfoFrom,
   REFRESH_OUTCOME,
 } from "./lib/refresh-tokens.js";
@@ -212,6 +213,18 @@ function isAllowedOrigin(origin) {
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
+
+  // CORS yalnız yanıtın okunmasını engeller; isteğin sunucuda çalışmasını
+  // engellemez. Özellikle müşteri kodu `*.apps.deployvera.com` üzerinde
+  // çalıştığı için SameSite=Lax de tek başına CSRF koruması değildir.
+  // Ödeme sağlayıcısının tarayıcı POST dönüşü tek dar istisnadır.
+  if (shouldRejectBrowserOrigin({
+    origin,
+    method: req.method,
+    path: req.path,
+  })) {
+    return res.status(403).json({ status: "Origin not allowed", code: "ORIGIN_NOT_ALLOWED" });
+  }
 
     res.header("Access-Control-Allow-Origin", origin);
     // Vekiller yanıtı adrese göre ayrı önbelleklesin.
@@ -609,15 +622,6 @@ const newsletterLimiter = rateLimit({
   return res.status(202).json({ status: "Subscribed" });
 });
 
-  publicContactLimiter,
-  reqBody(["name", "email", "subject", "message"]),
-  async (req, res) => {
-    const name = String(req.body.name || "").trim();
-    const email = String(req.body.email || "").trim().toLowerCase();
-    const subject = String(req.body.subject || "").trim();
-    const message = String(req.body.message || "").trim();
-
-    // Görünmez alanı bot doldurursa posta üretmeden başarılı görünür.
     if (String(req.body.website || "").trim()) {
       return res.status(202).json({ status: "Message received" });
     }
@@ -1092,10 +1096,14 @@ router.get("/mfa", requireAuth, async (req, res) => {
 });
 
 /** Kurulum: anahtar ve QR adresi üretir. Henüz etkin değil. */
+router.post("/mfa/setup", requireAuth, requireAccountReauth, async (req, res) => {
   try {
     const { secret, uri } = await mfa.startEnrollment(req.user.id, req.user.email);
     res.json({ status: "ok", secret, uri });
   } catch (error) {
+    if (error instanceof mfa.MfaError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
@@ -1275,16 +1283,11 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-  try {
-    res.json({
-    });
-  }
-});
 
 
-  }
+/**
+ */
 
-});
 
   try {
   } catch (error) {
@@ -1292,25 +1295,27 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    });
   } catch (error) {
-  }
-});
-
-
-
-
-
-
-
-  try {
-
-  }
-});
-
-
-  try {
     }
+  }
+});
+
+});
+
+  try {
+});
+
+  try {
+});
+
+  try {
+
+  }
+});
+
+
+
+  try {
     ]);
   } catch (error) {
   }
@@ -1388,7 +1393,6 @@ const serviceOrderLimiter = rateLimit({
  * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
  */
 async function requirePrivilegedAccountUnlock(req, res, next) {
-  try {
     if (role !== "admin") return next();
     if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
     return res.status(403).json({
@@ -1921,6 +1925,7 @@ router.post("/github/connect", requireAuth, requirePrivilegedAccountUnlock, gith
 
 router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   try {
+    const userId = await github.completeOAuth(req.query.code, req.query.state, sessionUserId);
     void recordMarketingEvent(userId, "github_connected");
     res.redirect(303, githubPanelRedirect("connected"));
   } catch (error) {
@@ -2055,6 +2060,9 @@ router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUn
 });
 
   try {
+});
+
+  try {
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2148,6 +2156,7 @@ router.get("/deployments/:id/repository-commits", requireAuth, requirePrivileged
  * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
  * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
  */
+router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentProviderReadLimiter, async (req, res) => {
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -2156,6 +2165,10 @@ router.get("/deployments/:id/repository-commits", requireAuth, requirePrivileged
 
   try {
     // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
+    res.status(201).json({
+      status: "Environment variable saved",
+      key: req.body.key,
+    });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2168,12 +2181,19 @@ router.get("/deployments/:id/repository-commits", requireAuth, requirePrivileged
  * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
  */
   try {
+    res.status(201).json({
+      status: "Environment variables saved",
+      ...result,
+    });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
   try {
+    res.json({
+      status: "Environment variable removed",
+    });
   } catch (error) {
     deployErrorResponse(res, error);
   }

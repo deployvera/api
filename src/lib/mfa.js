@@ -60,6 +60,10 @@ export async function getState(userId) {
 
 /** Kurulum başlatır: anahtar üretir, kaydeder, QR adresini döner. */
 export async function startEnrollment(userId, accountEmail) {
+  const state = await getState(userId);
+  if (state.enabled) {
+    throw new MfaError("MFA_ALREADY_ENABLED", "İki adımlı doğrulama zaten etkin");
+  }
   const secret = generateSecret();
   await sql`SELECT mfa_stage(${userId}, ${encrypt(secret, SECRET_CONTEXT)})`;
 

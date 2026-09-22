@@ -12,6 +12,10 @@
  * yazılmıyor — yalnızca sunucu tarafındaki $_SESSION'a.
  */
 
+header('Cache-Control: no-store');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+header("Content-Security-Policy: default-src 'none'; form-action 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'");
 session_start();
 
 function fail(string $message): never {
@@ -68,6 +72,9 @@ session_regenerate_id(true);
 $_SESSION['db_admin_target'] = $target;
 $_SESSION['db_admin_expires_at'] = time() + $sessionTtl;
 
+// Gerçek değerler yalnızca sunucu tarafında tutuluyor. Tarayıcıya yalnız
+// zararsız yer tutucular gidiyor; enforce-prepend.php bunları oturumdaki
+// izinli hedefle değiştirecek.
 header('Content-Type: text/html; charset=utf-8');
 ?>
 <!doctype html>
@@ -75,7 +82,11 @@ header('Content-Type: text/html; charset=utf-8');
 <title>Veritabanına bağlanılıyor…</title>
   <p>Veritabanına bağlanılıyor…</p>
   <form id="f" method="post" action="adminer.php">
+    <input type="hidden" name="auth[driver]" value="pgsql">
+    <input type="hidden" name="auth[server]" value="localhost:5432">
+    <input type="hidden" name="auth[username]" value="ticket">
     <input type="hidden" name="auth[password]" value="">
+    <input type="hidden" name="auth[db]" value="ticket">
     <noscript><button type="submit">Devam et</button></noscript>
   </form>
   <script>document.getElementById('f').submit();</script>

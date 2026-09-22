@@ -85,8 +85,12 @@ export async function startOAuth(userId) {
   return url.toString();
 }
 
+export async function completeOAuth(code, state, expectedUserId) {
   if (!code || !state) throw new GitLabError("GITLAB_OAUTH_FAILED");
   const userId = await redisClient.sendCommand(["GETDEL", `gitlab:oauth:${state}`]);
+  if (!userId || !expectedUserId || String(userId) !== String(expectedUserId)) {
+    throw new GitLabError("GITLAB_STATE_INVALID");
+  }
   const tokens = await exchange({ grant_type: "authorization_code", code: String(code), redirect_uri: CALLBACK_URL });
   const { payload: account } = await request("/user", tokens.access_token);
   await saveConnection(userId, tokens, account);

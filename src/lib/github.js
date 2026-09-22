@@ -83,10 +83,14 @@ export async function startOAuth(userId) {
   return url.toString();
 }
 
+export async function completeOAuth(code, state, expectedUserId) {
   if (!isConfigured()) throw new GitHubError("GITHUB_NOT_CONFIGURED");
   if (!code || !state) throw new GitHubError("GITHUB_OAUTH_FAILED");
   const key = `github:oauth:${state}`;
   const userId = await redisClient.sendCommand(["GETDEL", key]);
+  if (!userId || !expectedUserId || String(userId) !== String(expectedUserId)) {
+    throw new GitHubError("GITHUB_STATE_INVALID");
+  }
   const tokens = await exchange({ code, redirect_uri: CALLBACK_URL });
   await saveConnection(userId, tokens, account);
   return userId;

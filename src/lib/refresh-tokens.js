@@ -155,6 +155,7 @@ export async function rotateSession(rawToken, { userAgent, ip }) {
   // Çıkış ya da "cihazı düşür" ile sona ermiş oturum: alarm yok, sadece
   // yeniden giriş. Bunu saldırı saymak, normal çıkışta kullanıcıya güvenlik
   // uyarısı göstermek olurdu.
+  if (["LOGOUT", "REVOKED", "SECURITY_COOKIE_SCOPE"].includes(row.revoked_reason)) {
     return { outcome: REFRESH_OUTCOME.INVALID };
   }
 
@@ -178,6 +179,19 @@ export async function rotateSession(rawToken, { userAgent, ip }) {
     `[auth] refresh token yeniden kullanıldı — aile ${row.family_id} iptal edildi (${revoked} jeton)`,
   );
   return { outcome: REFRESH_OUTCOME.REUSED, user };
+}
+
+/**
+ * OAuth dönüşü gibi Authorization başlığı taşımayan üst-seviye tarayıcı
+ * yönlendirmelerinde, HttpOnly refresh çerezinin hâlâ aktif hangi kullanıcıya
+ * ait olduğunu doğrular. Jetonu harcamaz veya döndürmez.
+ */
+export async function activeSessionUser(rawToken) {
+  if (!rawToken) return null;
+  const [row] = await sql`SELECT * FROM auth_refresh_lookup(${hashToken(rawToken)})`;
+  if (!row || row.revoked_at || new Date(row.expires_at).getTime() <= Date.now()) return null;
+  if (row.status !== "ACTIVE") return null;
+  return row.user_id;
 }
 
 /** Çıkış isteğindeki jetonun sahibini döndürür; çağıran tüm cihazları da kapatabilir. */

@@ -14,6 +14,7 @@ import {
   customDomainUrls,
   normalizeCustomDomain,
   verifyCustomDomainDns,
+  verifyCustomDomainOwnership,
 } from "./custom-domains.js";
 import { recordMarketingEvent } from "./marketing.js";
 import { lifecycleTargets } from "./deployment-lifecycle.js";
@@ -39,6 +40,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const COOLIFY_BUILD_ID = /^[a-z0-9_-]{6,100}$/i;
 
 const buildSlotKey = (userId) => `deploy:build-slot:${userId}`;
+const customDomainChallengeKey = (userId, deploymentId) =>
+  `custom-domain:challenge:${userId}:${deploymentId}`;
+const CUSTOM_DOMAIN_CHALLENGE_TTL_SECONDS = 30 * 60;
 
 async function acquireBuildSlot(userId, deploymentId) {
   let acquired;
@@ -410,8 +414,6 @@ export async function updateDeployment(userId, deploymentId, input) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   }
     throw new DeployError(
-      "DEPLOYMENT_MOVE_UNSUPPORTED",
-      "Çoklu konteyner bağlantı dağıtımları henüz başka hizmete taşınamaz",
     );
   }
 
@@ -800,6 +802,36 @@ function assertCustomDomainEligible(deployment) {
   assertServiceOperable(deployment);
 }
 
+/** Alan adı sahipliği için 30 dakika yaşayan benzersiz DNS TXT challenge üretir. */
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  assertCustomDomainEligible(deployment);
+
+  let canonical;
+  try {
+    canonical = normalizeCustomDomain(input);
+  } catch (error) {
+    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+
+  if (deployment.custom_domain === canonical) {
+  }
+
+  await redisClient.set(
+    customDomainChallengeKey(userId, deploymentId),
+    { EX: CUSTOM_DOMAIN_CHALLENGE_TTL_SECONDS },
+  );
+  return {
+    alreadyVerified: false,
+    domain: canonical,
+    recordName: `_deployvera.${canonical}`,
+    recordType: "TXT",
+    recordValue: token,
+    expiresInSeconds: CUSTOM_DOMAIN_CHALLENGE_TTL_SECONDS,
+  };
+}
+
 /** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -809,6 +841,18 @@ function assertCustomDomainEligible(deployment) {
   let nextDomains;
   try {
     canonical = normalizeCustomDomain(input);
+    const rawChallenge = await redisClient.get(customDomainChallengeKey(userId, deploymentId));
+    let challenge = null;
+    try {
+      challenge = rawChallenge ? JSON.parse(rawChallenge) : null;
+    } catch {
+      challenge = null;
+    }
+      throw new CustomDomainError(
+        "CUSTOM_DOMAIN_OWNERSHIP_REQUIRED",
+        "Alan adı sahiplik doğrulaması başlatılmalı",
+      );
+    }
   } catch (error) {
     if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
     throw error;
@@ -830,6 +874,7 @@ function assertCustomDomainEligible(deployment) {
   }
 
   try {
+    await redisClient.del(customDomainChallengeKey(userId, deploymentId));
   } catch (error) {
     await withUser(userId, (tx) => tx`
       WHERE id = ${deploymentId} AND custom_domain = ${canonical}

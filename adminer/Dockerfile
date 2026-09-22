@@ -21,7 +21,10 @@ RUN apt-get update \
 RUN { \
         echo 'auto_prepend_file = /var/www/html/enforce-prepend.php'; \
         echo 'session.cookie_httponly = 1'; \
+        echo 'session.cookie_secure = 1'; \
         echo 'session.cookie_samesite = Lax'; \
+        echo 'session.use_only_cookies = 1'; \
+        echo 'session.use_strict_mode = 1'; \
         echo 'expose_php = Off'; \
     } > /usr/local/etc/php/conf.d/adminer.ini
 

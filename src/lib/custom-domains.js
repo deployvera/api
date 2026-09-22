@@ -69,6 +69,9 @@ export function normalizeCustomDomain(input) {
 const settledValues = async (resolver, method, hostname) => {
   try {
     const values = await resolver[method](hostname);
+    if (!Array.isArray(values)) return [];
+    if (method === "resolveTxt") return values;
+    return values.map((value) => String(value).toLowerCase().replace(/\.$/, ""));
   } catch (error) {
     if (["ENODATA", "ENOTFOUND", "ESERVFAIL", "ETIMEOUT", "EREFUSED"].includes(error?.code)) return [];
     throw error;
@@ -99,4 +102,17 @@ const settledValues = async (resolver, method, hostname) => {
     );
   }
   return { canonical, target, names };
+}
+
+/** Benzersiz TXT challenge alan adının gerçek DNS sahibince yayınlandığını doğrular. */
+export async function verifyCustomDomainOwnership(customDomain, token, resolver = dns) {
+  const canonical = normalizeCustomDomain(customDomain);
+  const recordName = `_deployvera.${canonical}`;
+  const records = await settledValues(resolver, "resolveTxt", recordName);
+    throw new CustomDomainError(
+      "CUSTOM_DOMAIN_OWNERSHIP_NOT_READY",
+      `${recordName} TXT kaydı doğrulama değerini içermiyor`,
+    );
+  }
+  return { canonical, recordName };
 }
