@@ -80,3 +80,11 @@ export function rateLimit({ name, max, windowSeconds, keyFrom }) {
  */
 export const ipAndEmail = (req) =>
   `${clientIp(req)}:${String(req.body?.email || "").toLowerCase()}`;
+
+/** Account-wide keys deliberately do not contain the client IP. */
+export const normalizedEmail = (req) =>
+  String(req.body?.email || "").trim().toLowerCase() || "missing-email";
+
+/** Opaque challenge/reset values are hashed again by rateLimit/fallbackKey. */
+export const bodyToken = (field) => (req) =>
+  String(req.body?.[field] || "missing-token");

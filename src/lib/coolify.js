@@ -311,11 +311,13 @@ const memoryLimit = (megabytes) => (megabytes ? `${megabytes}M` : undefined);
 const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 /**
  */
-      : []),
-  ].join(" ");
+
+  const memory = memoryLimit(memoryMb);
   return {
     ...(cpuLimit(cpus) ? { limits_cpus: cpuLimit(cpus) } : {}),
     ...(memory ? { limits_memory: memory, limits_memory_swap: memory } : {}),
+    // Süreçlerin gereksiz Linux capabilities ile başlamasını engeller;
+    // parser doğrulandıysa setuid/setgid ile ayrıcalık kazanımı da kapanır.
     // Müşteri uygulaması Coolify'ın ortak/predefined ağına bağlanmamalı.
     connect_to_docker_network: false,
     is_raw_compose_deployment_enabled: false,

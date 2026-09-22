@@ -141,10 +141,155 @@ export function buildSlug(name) {
   return normalized;
 }
 
+const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
+const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
 
+  const token = crypto.randomBytes(24).toString("base64url");
+  const acquired = [];
+  try {
+    for (const serviceId of [...new Set(serviceIds)].sort()) {
+      const ok = await redisClient.set(serviceMutationKey(serviceId), token, {
+        NX: true,
+        EX: SERVICE_MUTATION_LOCK_TTL_SECONDS,
+      });
+      if (ok !== "OK") {
+        throw new DeployError(
+          "SERVICE_BUSY",
+          "Bu hizmette başka bir kaynak işlemi sürüyor; lütfen biraz sonra tekrar deneyin",
+        );
+      }
+      acquired.push(serviceId);
+    }
+  } catch (error) {
+    await releaseServiceMutationLocks(acquired, token);
+    if (error instanceof DeployError) throw error;
+    console.error("[deploy] hizmet kaynak kilidi alınamadı:", error);
     throw new DeployError(
+      "RESOURCE_GUARD_UNAVAILABLE",
+      "Kaynak güvenlik denetimi şu anda kullanılamıyor; lütfen tekrar deneyin",
     );
   }
+  return { token, serviceIds: acquired };
+}
+
+async function releaseServiceMutationLocks(serviceIds, token) {
+  const script = `
+    if redis.call("GET", KEYS[1]) == ARGV[1] then
+      return redis.call("DEL", KEYS[1])
+    end
+    return 0
+  `;
+  await Promise.all(serviceIds.map((serviceId) =>
+    redisClient.eval(script, {
+      keys: [serviceMutationKey(serviceId)],
+      arguments: [token],
+    }).catch((error) => console.warn(`[deploy] hizmet kilidi bırakılamadı: ${error.message}`)),
+  ));
+}
+
+/**
+ * Coolify çağrısından önce DB'de geçici yer ayır. Service satırı kilidi,
+ * farklı API replikaları ve connector işlemleri arasındaki kota yarışını da
+ * kapatır; Redis kilidi ise uzun süren dış çağrıları/rebalance'ı sıralar.
+ */
+async function reserveCapacity(userId, service) {
+  return withUser(userId, async (tx) => {
+    const [locked] = await tx`
+      SELECT id, app_quota FROM services WHERE id = ${service.id} FOR UPDATE
+    `;
+    if (!locked) throw new DeployError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
+    await tx`
+      DELETE FROM deployment_capacity_reservations
+      WHERE service_id = ${service.id} AND expires_at <= NOW()
+    `;
+    const [{ deployments, reservations }] = await tx`
+      SELECT
+        (SELECT count(*)::int FROM deployment_capacity_reservations
+         WHERE service_id = ${service.id} AND expires_at > NOW()) AS reservations
+    `;
+    if (deployments + reservations >= locked.app_quota) {
+      throw new DeployError(
+        "QUOTA_EXCEEDED",
+        `Bu hizmette en fazla ${locked.app_quota} uygulama dağıtılabilir`,
+      );
+    }
+    const [reservation] = await tx`
+      INSERT INTO deployment_capacity_reservations (service_id, user_id)
+      VALUES (${service.id}, ${userId})
+      RETURNING id
+    `;
+    return {
+      id: reservation.id,
+      previousCount: deployments,
+      effectiveCount: deployments + reservations + 1,
+    };
+  });
+}
+
+async function releaseCapacity(userId, reservationId) {
+  if (!reservationId) return;
+  await withUser(userId, (tx) => tx`
+    DELETE FROM deployment_capacity_reservations WHERE id = ${reservationId}
+  `).catch((error) => console.warn(`[deploy] kapasite rezervasyonu bırakılamadı: ${error.message}`));
+}
+
+async function consumeCapacity(tx, reservationId) {
+  const rows = await tx`
+    DELETE FROM deployment_capacity_reservations
+    WHERE id = ${reservationId} AND expires_at > NOW()
+    RETURNING id
+  `;
+  if (!rows.length) {
+    throw new DeployError("CAPACITY_RESERVATION_EXPIRED", "Kaynak rezervasyonunun süresi doldu");
+  }
+}
+
+async function applyServiceResourceShare(userId, service, deploymentCount) {
+  const share = deploymentResourceShare(service, deploymentCount);
+  const rows = await withUser(userId, (tx) => tx`
+  `);
+  for (const row of rows) {
+    if (row.resource_kind !== "APPLICATION") continue;
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments
+      SET assigned_cpu = ${share.cpus}, assigned_memory_mb = ${share.memoryMb},
+          assigned_disk_gb = ${share.diskGb}, resource_limits_applied_at = NOW(),
+          updated_at = NOW()
+      WHERE id = ${row.id}
+    `);
+  }
+  return share;
+}
+
+export async function reconcileServiceResources(userId, serviceId) {
+  const service = await findService(userId, serviceId);
+  if (!service || service.plan_kind !== "CONTAINER") return 0;
+  const [{ count }] = await withUser(userId, (tx) => tx`
+  `);
+  if (!count) return 0;
+  await applyServiceResourceShare(userId, service, count);
+  return count;
+}
+
+export async function reconcileAllDeploymentResources() {
+  const owners = await sql`SELECT * FROM deployment_resource_reconcile_owners()`;
+  for (const owner of owners) {
+    const lock = await acquireServiceMutationLocks([owner.service_id]).catch((error) => {
+      if (error.code !== "SERVICE_BUSY") {
+        console.warn(`[deploy] kaynak uzlaştırma kilidi alınamadı (${owner.service_id}): ${error.message}`);
+      }
+      return null;
+    });
+    if (!lock) continue;
+    try {
+      await reconcileServiceResources(owner.user_id, owner.service_id);
+    } catch (error) {
+      console.warn(`[deploy] kaynak limitleri uzlaştırılamadı (${owner.service_id}): ${error.message}`);
+    } finally {
+      await releaseServiceMutationLocks(lock.serviceIds, lock.token);
+    }
+  }
+  return owners.length;
 }
 
 async function ensureProject(userId, service) {
@@ -298,12 +443,29 @@ const installationId = (value) => {
   // Coolify statik Nixpacks imajını Nginx ile ve iç port 80'de çalıştırır.
   const port = isStatic ? 80 : Number(input.port) || 3000;
 
+  const serviceLock = await acquireServiceMutationLocks([service.id]);
+  let reservation = null;
   let appUuid = null;
   let privateKeyUuid = null;
   let deployKeyId = null;
   let webhookId = null;
   let webhookSecret = null;
   try {
+    reservation = await reserveCapacity(userId, service);
+    const resourceShare = await applyServiceResourceShare(
+      userId,
+      service,
+      reservation.effectiveCount,
+    );
+
+    // OAuth kullanıcı jetonu repo seçimini kullanıcı yetkileriyle sınırlar;
+    // Coolify ise klonlamak için aynı installation'a bağlı kendi kaynağını kullanır.
+    const githubAppUuid = githubSource
+      ? await coolify.githubAppForInstallation(githubInstallationId)
+      : null;
+
+    const slug = buildSlug(input.name || repoUrl.split("/").pop());
+
     let created;
     if (gitlabSource) {
       const key = gitlab.generateDeployKey();
@@ -331,6 +493,20 @@ const installationId = (value) => {
 
     appUuid = created?.uuid;
 
+    const rows = await withUser(userId, async (tx) => {
+      await consumeCapacity(tx, reservation.id);
+        INSERT INTO deployments (
+          service_id, user_id, name, repo_url, branch, build_pack, port,
+          source_installation_id,
+          source_deploy_key_id, source_webhook_id, source_webhook_secret_hash,
+          coolify_private_key_uuid, assigned_cpu, assigned_memory_mb, assigned_disk_gb,
+        )
+        VALUES (
+        )
+        RETURNING *
+      `;
+    });
+    reservation = null;
   } catch (error) {
     if (appUuid) await coolify.deleteApplication(appUuid).catch(() => {});
     if (gitlabSource && (deployKeyId || webhookId)) {
@@ -339,7 +515,15 @@ const installationId = (value) => {
       }).catch(() => {});
     }
     if (privateKeyUuid) await coolify.deletePrivateKey(privateKeyUuid).catch(() => {});
+    await releaseCapacity(userId, reservation?.id);
+    reservation = null;
+    await reconcileServiceResources(userId, service.id).catch((rollbackError) => {
+      console.error(`[deploy] kaynak payı geri alınamadı: ${rollbackError.message}`);
+    });
     throw error;
+  } finally {
+    await releaseCapacity(userId, reservation?.id);
+    await releaseServiceMutationLocks(serviceLock.serviceIds, serviceLock.token);
   }
 }
 
@@ -416,78 +600,20 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError(
     );
   }
-
-  const [sourceService, targetService] = await Promise.all([
-  ]);
-  if (!sourceService || !targetService) {
-    throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet bulunamadı");
-  }
-  if (targetService.plan_kind !== "CONTAINER") {
-    throw new DeployError("PLAN_NOT_DEPLOYABLE", "Hedef paket konteyner dağıtımını desteklemiyor");
-  }
-    throw new DeployError("SERVICE_INACTIVE", "Hedef hizmet etkin değil");
-  }
-  }
-  let didMoveInCoolify = false;
-
-  try {
-    if (movedInCoolify) {
-      await coolify.moveApplication(deployment.coolify_app_uuid, targetEnvironment.uuid);
-      didMoveInCoolify = true;
+    );
     }
-  } catch (error) {
-    if (didMoveInCoolify) {
-      await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)
-        .catch((rollbackError) => {
-          console.error(`[deploy] Coolify ortam geri alımı başarısız: ${rollbackError.message}`);
-        });
     }
     });
-    throw error;
   }
 
   return findDeployment(userId, deploymentId);
 }
 
-async function setStatus(userId, deploymentId, status, extra = {}) {
-  let becameLive = false;
-  const notify = await withUser(userId, async (tx) => {
-    const [before] = await tx`
-      FROM deployments d JOIN users u ON u.id = d.user_id
-      WHERE d.id = ${deploymentId}
-      FOR UPDATE OF d
-    `;
-    await tx`
-      UPDATE deployments
-      SET status = ${status},
-          last_error = ${extra.lastError ?? null},
-          -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
-          -- gerçekten yayına çıkıldığında güncellenmeli.
-          last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
-      WHERE id = ${deploymentId}
-    `;
-      : null;
-  });
 
-  // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
-  }
-  // This is intentionally once per user (entity is null): the funnel asks
-  // whether a user reached their first successful deploy, not how many ran.
-  // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
-  // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
-  return findDeployment(userId, deploymentId);
 }
 
-async function syncApplicationMetadata(userId, deployment, application) {
-  const metadata = coolify.applicationMetadata(application);
-  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
-  // Yönetilen GitHub/GitLab kaynaklarında Coolify'ın native anahtarı daima
-  // kapalıdır; paneldeki auto_deploy bizim yetki kontrollü webhook'umuzu açar.
-    ? undefined
-    : metadata.autoDeploy;
 
-
-  try {
+  }
     await withUser(userId, (tx) => tx`
       UPDATE deployments
           custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
@@ -958,30 +1084,7 @@ async function runLifecycleAction(deployment, dependencies, action) {
       wrapped.primaryStopped = action === "stop" && dependency;
       throw wrapped;
     }
-  }
-}
-
-  if (!ACTIONS[action]) throw new DeployError("UNKNOWN_ACTION", "Bilinmeyen işlem");
-
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  if (GATED_ACTIONS.has(action)) {
-    assertServiceOperable(deployment);
-  }
-
-  if (action !== "stop") await acquireBuildSlot(userId, deploymentId);
-  try {
-    const dependencies = await managedLifecycleResources(userId, deploymentId);
-    await runLifecycleAction(deployment, dependencies, action);
-    await recordEvent(
-      userId,
-      deploymentId,
-      action.toUpperCase(),
-      action === "stop" ? "FINISHED" : "QUEUED",
-    );
-  } catch (error) {
-    if (error.primaryStopped) {
-      await setStatus(userId, deploymentId, "STOPPED").catch(() => {});
+    }
   }
 }
 
@@ -1044,15 +1147,43 @@ const MAX_PARALLEL_SYNC = 5;
 
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  const serviceLock = await acquireServiceMutationLocks([deployment.service_id]);
 
-      throw new DeployError(
-        "RESOURCE_DELETE_FAILED",
-        "Kaynaklar kaldırılamadı. Dağıtımları kontrol edip tekrar deneyin.",
-      );
+  try {
+    // Önce Coolify'dan: bizim satır silinip orada konteyner kalırsa kaynak
+    // sızdırırız ve bir daha kimse ona ulaşamaz.
+    await coolify.deleteResource(
+      deployment.coolify_resource_kind,
+      deployment.coolify_app_uuid,
+    ).catch((error) => {
+      // Coolify'da zaten yoksa devam et; başka hatada durmalıyız.
+      if (error.status !== 404) {
+        throw new DeployError(
+          "RESOURCE_DELETE_FAILED",
+          "Kaynaklar kaldırılamadı. Dağıtımları kontrol edip tekrar deneyin.",
+        );
+      }
+    });
+
+    if (deployment.source_provider === "GITLAB") {
+      await gitlab.cleanupRepositoryAccess(userId, {
+        projectId: deployment.source_project_id,
+        deployKeyId: deployment.source_deploy_key_id,
+        webhookId: deployment.source_webhook_id,
+      }).catch((error) => console.warn(`[gitlab] uzak erişim temizlenemedi: ${error.message}`));
+    }
+    if (deployment.coolify_private_key_uuid) {
+      await coolify.deletePrivateKey(deployment.coolify_private_key_uuid).catch(() => {});
     }
 
+    await withUser(userId, (tx) => tx`DELETE FROM deployments WHERE id = ${deploymentId}`);
+    await reconcileServiceResources(userId, deployment.service_id).catch((error) => {
+      console.warn(`[deploy] silme sonrası kaynak payı daha sonra uzlaştırılacak: ${error.message}`);
+    });
+    return true;
+  } finally {
+    await releaseServiceMutationLocks(serviceLock.serviceIds, serviceLock.token);
   }
-
 }
 
 export async function logs(userId, deploymentId, lines = 200) {

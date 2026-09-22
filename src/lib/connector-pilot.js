@@ -4,6 +4,7 @@ import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import sql from "../config/db.js";
+import * as coolify from "./coolify.js";
 
 const execFileAsync = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -380,24 +381,66 @@ export async function rotateCloneToken() {
   const deployment = await sql.begin(async (tx) => {
     await tx`SELECT set_config('app.user_id', ${String(connector.user_id)}, true)`;
     const [service] = await tx`
+      SELECT s.id, s.status, s.app_quota, s.cpu_limit, s.memory_mb, s.disk_gb,
+             p.kind AS plan_kind
       FROM services s JOIN plans p ON p.id = s.plan_id
       WHERE s.id = ${serviceId}
+      FOR UPDATE OF s
     `;
     if (!service || service.plan_kind !== "CONTAINER" || service.status !== "ACTIVE") {
       throw new ConnectorPilotError("CONNECTOR_SERVICE_UNAVAILABLE", "Etkin konteyner hizmeti bulunamadı", 404);
     }
+    await tx`
+      DELETE FROM deployment_capacity_reservations
+      WHERE service_id = ${service.id} AND expires_at <= NOW()
+    `;
+    const [{ deployments, reservations }] = await tx`
+      SELECT
+        (SELECT count(*)::int FROM deployments WHERE service_id = ${service.id}) AS deployments,
+        (SELECT count(*)::int FROM deployment_capacity_reservations
+         WHERE service_id = ${service.id} AND expires_at > NOW()) AS reservations
+    `;
+    if (deployments + reservations >= service.app_quota) {
       throw new ConnectorPilotError("CONNECTOR_QUOTA_EXCEEDED", "Hizmetin dağıtım kotası dolu", 409);
     }
+    const resourceShare = deploymentResourceShare(service, deployments + reservations + 1);
+    await coolify.setApplicationResourceLimits(appUuid, resourceShare);
     const [row] = await tx`
       INSERT INTO deployments (
         service_id, user_id, name, repo_url, branch, build_pack, port, domain,
+        status, auto_deploy, coolify_app_uuid, source_provider,
+        assigned_cpu, assigned_memory_mb, assigned_disk_gb, resource_limits_applied_at
       ) VALUES (
         ${service.id}, ${connector.user_id}, ${displayName},
         ${`connector://pilot/${connector.id}`}, ${connector.branch}, ${buildPack},
+        ${appPort}, ${normalizedDomain}, ${"QUEUED"}, ${false}, ${appUuid}, ${"CONNECTOR"},
+        ${resourceShare.cpus}, ${resourceShare.memoryMb}, ${resourceShare.diskGb}, NOW()
       )
       RETURNING *
     `;
     return row;
+  });
+  await sql.begin(async (tx) => {
+    await tx`SELECT set_config('app.user_id', ${String(connector.user_id)}, true)`;
+    const [service] = await tx`
+    `;
+    const rows = await tx`
+      WHERE service_id = ${serviceId}
+        AND COALESCE(coolify_resource_kind, 'APPLICATION') = 'APPLICATION'
+      ORDER BY created_at
+    `;
+    const share = deploymentResourceShare(service, rows.length);
+    for (const row of rows) {
+      await tx`
+        UPDATE deployments
+        SET assigned_cpu = ${share.cpus}, assigned_memory_mb = ${share.memoryMb},
+            assigned_disk_gb = ${share.diskGb}, resource_limits_applied_at = NOW(),
+            updated_at = NOW()
+        WHERE id = ${row.id}
+      `;
+    }
+  }).catch((error) => {
+    console.warn(`[connector-pilot] hizmet kaynak payı daha sonra uzlaştırılacak: ${error.message}`);
   });
   await audit(connector.id, "DEPLOYMENT_ATTACHED", { deploymentId: deployment.id, serviceId, coolifyAppUuid: appUuid });
   return deployment;

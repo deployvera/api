@@ -14,6 +14,21 @@ const execFileAsync = promisify(execFile);
 const temp = await mkdtemp(path.join(os.tmpdir(), "deployvera-connector-integration-"));
 process.env.CONNECTOR_PILOT_ENABLED = "true";
 process.env.CONNECTOR_MIRROR_ROOT = path.join(temp, "mirrors");
+process.env.COOLIFY_URL = "https://coolify.example.test";
+process.env.COOLIFY_TOKEN = "connector-integration-token";
+process.env.COOLIFY_SERVER_UUID = "connector-integration-server";
+
+const originalFetch = global.fetch;
+const coolifyPatches = [];
+global.fetch = async (url, options = {}) => {
+  if (String(url).startsWith("https://coolify.example.test/api/v1/applications/")) {
+    return new Response(JSON.stringify({ status: "ok" }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  throw new Error(`unexpected integration fetch: ${url}`);
+};
 
 const sql = (await import("../config/db.js")).default;
 const connector = await import("./connector-pilot.js");
@@ -82,6 +97,12 @@ try {
   const [service] = await sql.begin(async (tx) => {
     await tx`SELECT set_config('app.user_id', ${String(user.id)}, true)`;
     return tx`
+      INSERT INTO services (
+        user_id, plan_id, status, unit_price, app_quota,
+        cpu_limit, memory_mb, disk_gb
+      ) VALUES (
+        ${user.id}, ${plan.id}, ${"ACTIVE"}, ${0}, ${1}, 2, 1024, 20
+      ) RETURNING id
     `;
   });
   const deployment = await connector.attachDeployment({
@@ -92,10 +113,14 @@ try {
   });
   assert.equal(deployment.source_provider, "CONNECTOR");
   assert.equal(deployment.auto_deploy, false);
+  assert.ok(coolifyPatches.length >= 1, "connector must apply aggregate resource limits");
+  assert.equal(coolifyPatches.at(-1).limits_cpus, "2");
+  assert.equal(coolifyPatches.at(-1).limits_memory, "1024M");
   assert.equal(await connector.revokePilot(), true);
   await assert.rejects(() => connector.mirrorAsset(issued.cloneToken, "HEAD"), /hazır değil/);
   console.log("✓ connector pilot enrollment, signed sync, mirror and revoke passed");
 } finally {
+  global.fetch = originalFetch;
   await sql.end();
   await rm(temp, { recursive: true, force: true });
 }
