@@ -594,6 +594,13 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
         await redisClient.del(deliveryKey).catch(() => {});
         continue;
       }
+        target.coolify_app_uuid,
+      );
+      if (coolifyInstallationId !== installationId(webhookInstallationId)) {
+        result.denied += 1;
+        await redisClient.del(deliveryKey).catch(() => {});
+        continue;
+      }
       result.queued += 1;
       // Aynı GitHub teslimatının yeniden gönderilmesi ikinci build açmasın.
       await redisClient.set(deliveryKey, "queued", { EX: 86_400 }).catch((error) => {
@@ -769,6 +776,8 @@ export async function reauthorizeLegacyGitHubDeployments() {
       );
     }
   }
+  const verifiedEnabled = await sql`SELECT * FROM github_auto_deploy_recovery_targets(100)`;
+  result.verifiedEnabled = verifiedEnabled.length;
   return result;
 }
 

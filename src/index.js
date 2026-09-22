@@ -2376,6 +2376,7 @@ function scheduleAutoDeployRecovery() {
     const legacyResult = await reauthorizeLegacyGitHubDeployments();
     console.info(
       `[deploy-authz] eski GitHub kayıtları: ${legacyResult.enabled}/${legacyResult.checked} açıldı, ` +
+      `${legacyResult.verifiedEnabled} etkin ve doğrulanabilir kayıt`,
     );
   })().catch((error) => {
     console.error(`[deploy-authz] repo yetki uzlaştırması başarısız: ${error.message}`);
