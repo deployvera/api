@@ -9,6 +9,8 @@ const {
   consumeActionReauth,
   grantAccountReauth,
   consumeAccountReauth,
+  grantAccountReadReauth,
+  checkAccountReadReauth,
   revokeReauth,
 } = await import("./mfa.js");
 
@@ -40,6 +42,24 @@ assert.equal(
 assert.equal(
   await consumeAccountReauth(userId, account.token, "POST", "/database-connections/one/session"),
   true,
+);
+
+await revokeReauth(userId);
+
+const read = await grantAccountReadReauth(userId, "GET", "/deployments/one/sensitive-logs");
+assert.equal(
+  await checkAccountReadReauth(userId, read.token, "GET", "/deployments/one/sensitive-logs"),
+  true,
+);
+assert.equal(
+  await checkAccountReadReauth(userId, read.token, "GET", "/deployments/two/sensitive-logs"),
+  false,
+  "log access must stay bound to one deployment",
+);
+assert.equal(
+  await checkAccountReadReauth(userId, read.token, "GET", "/deployments/one/sensitive-logs"),
+  true,
+  "sanitized log polling grant remains reusable during its short TTL",
 );
 
 await revokeReauth(userId);

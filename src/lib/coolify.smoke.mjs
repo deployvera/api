@@ -71,12 +71,18 @@ const previousSecurityOptFlag = process.env.COOLIFY_SECURITY_OPT_SUPPORTED;
 process.env.CUSTOMER_DISK_QUOTA_ENABLED = "false";
 process.env.COOLIFY_SECURITY_OPT_SUPPORTED = "false";
 const disabledLimits = client.buildResourceLimits(1, 512, 10);
+if (disabledLimits.custom_labels !== undefined) {
   console.error("✗ disk kotası feature flag kapalıyken etkinleşti");
   process.exit(1);
 }
 if (disabledLimits.custom_docker_run_options.includes("--security-opt")) {
   console.error("✗ doğrulanmamış Coolify parser'ına security-opt gönderildi");
   process.exit(1);
+}
+  if (!disabledLimits.custom_docker_run_options.includes(requiredOption)) {
+    console.error(`✗ varsayılan konteyner koruması eksik: ${requiredOption}`);
+    process.exit(1);
+  }
 }
 process.env.COOLIFY_SECURITY_OPT_SUPPORTED = "true";
 const patchedParserLimits = client.buildResourceLimits(1, 512, 10);

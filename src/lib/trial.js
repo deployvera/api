@@ -1,6 +1,8 @@
 import { withUser } from "./db-context.js";
 import { findPlan } from "./services.js";
 import { currencyForCountry } from "./billing-region.js";
+import crypto from "node:crypto";
+import net from "node:net";
 
 // DB'deki trial_days katalog sunumu için kullanılır; bu sabit, bir yönetici
 // yanlışlıkla başka plana süre yazsa bile API'nin deneme açmamasını sağlar.
@@ -68,6 +70,44 @@ export function isDisposableEmail(rawEmail) {
  * yazılamazsa ikisi birden geri alınır, yarım bir "hak yandı ama hizmet
  * yok" durumu oluşmaz.
  */
+function networkPrefix(rawIp) {
+  let value = String(rawIp || "").trim().toLowerCase().replace(/%.+$/, "");
+  if (value.startsWith("::ffff:") && net.isIP(value.slice(7)) === 4) value = value.slice(7);
+  if (net.isIP(value) === 4) {
+    const parts = value.split(".");
+    return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
+  }
+  if (net.isIP(value) === 6) {
+    // Equivalent compressed IPv6 spellings must map to the same /64. Expand
+    // the address before taking the first four hextets.
+    const [leftRaw, rightRaw = ""] = value.split("::");
+    const left = leftRaw ? leftRaw.split(":") : [];
+    const right = rightRaw ? rightRaw.split(":") : [];
+    const missing = 8 - left.length - right.length;
+    const expanded = [...left, ...Array.from({ length: missing }, () => "0"), ...right];
+    return `${expanded.slice(0, 4).map((part) => part.padStart(4, "0")).join(":")}::/64`;
+  }
+  return null;
+}
+
+function riskFingerprint(value) {
+  const pepper = process.env.TRIAL_RISK_PEPPER || process.env.ENCRYPTION_KEY;
+  if (!pepper || !value) return null;
+  return crypto.createHmac("sha256", pepper).update(String(value)).digest("hex");
+}
+
+export function trialRiskContext({ ip, userAgent } = {}) {
+  return {
+    networkFingerprint: riskFingerprint(networkPrefix(ip)),
+    deviceFingerprint: riskFingerprint(String(userAgent || "").slice(0, 1000)) || null,
+  };
+}
+
+export async function createTrialService(
+  userId,
+  userEmail,
+  { planId, label = null, risk = {} } = {},
+) {
   const plan = await findPlan(planId);
   if (!plan) throw new TrialError("PLAN_NOT_FOUND", "Plan bulunamadı");
   if (plan.id !== TRIAL_PLAN_ID || Number(plan.trial_days) !== 14) {
@@ -93,7 +133,27 @@ export function isDisposableEmail(rawEmail) {
     if (recurringPrice == null) {
       throw new TrialError("PLAN_CURRENCY_UNAVAILABLE", "Bu para birimi için fiyat henüz belirlenmedi");
     }
+    const maxPerNetwork = Math.max(1, Math.min(20, Number(process.env.TRIAL_NETWORK_LIMIT) || 3));
+    const windowDays = Math.max(1, Math.min(365, Number(process.env.TRIAL_NETWORK_WINDOW_DAYS) || 30));
+    const [{ trial_claim_reserve_risk: outcome }] = await tx`
+      SELECT trial_claim_reserve_risk(
+        ${userId}, ${canonical}, ${risk.networkFingerprint ?? null},
+        ${risk.deviceFingerprint ?? null}, ${windowDays}, ${maxPerNetwork}
+      ) AS trial_claim_reserve_risk
     `;
+    if (outcome === "RISK_CONTEXT_REQUIRED") {
+      throw new TrialError(
+        "TRIAL_RISK_CONTEXT_REQUIRED",
+        "Deneme güvenlik denetimi tamamlanamadı; lütfen tekrar deneyin",
+      );
+    }
+    if (outcome === "RISK_LIMIT") {
+      throw new TrialError(
+        "TRIAL_RISK_REVIEW",
+        "Bu ağdan kısa sürede çok sayıda deneme başlatıldı; destek ekibiyle iletişime geçin",
+      );
+    }
+    if (outcome !== "RESERVED") {
       throw new TrialError(
         "TRIAL_ALREADY_USED",
         "Bu hesap ya da e-posta adresi için deneme hakkı daha önce kullanılmış",
@@ -121,6 +181,8 @@ export function isDisposableEmail(rawEmail) {
 
 /** Kullanıcının bu hesapla daha önce deneme kullanıp kullanmadığı. */
 export async function hasClaimedTrial(userId) {
+  const [{ trial_claim_exists_for_user: exists }] = await withUser(userId, (tx) => tx`
     SELECT trial_claim_exists_for_user(${userId}) AS trial_claim_exists_for_user
+  `);
   return Boolean(exists);
 }

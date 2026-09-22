@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import postgres from "postgres";
 import sql from "../config/db.js";
 import redisClient from "../config/redis.js";
@@ -7,6 +8,7 @@ import {
   isDisposableEmail,
   createTrialService,
   hasClaimedTrial,
+  trialRiskContext,
   TrialError,
 } from "./trial.js";
 import { invoiceForService } from "./invoices.js";
@@ -23,10 +25,16 @@ const owner = postgres({
 const marker = `trial-smoke-${Date.now()}`;
 const TRIAL_PLAN = "container-basic";
 const INELIGIBLE_TRIAL_PLAN = "container-standard";
+const risk = (value) => ({
+  networkFingerprint: crypto.createHash("sha256").update(`${marker}:${value}`).digest("hex"),
+  deviceFingerprint: crypto.createHash("sha256").update(`${marker}:device:${value}`).digest("hex"),
+});
 
 const makeUser = async (emailLocal) => {
   const email = `${marker}-${emailLocal}@example.invalid`;
   const [{ id }] = await owner`
+    INSERT INTO users (email, password, status, email_verified, country)
+    VALUES (${email}, 'not-a-real-hash', 'ACTIVE', true, 'TR')
     RETURNING id
   `;
   return { id, email };
@@ -46,8 +54,16 @@ try {
   assert.equal(isDisposableEmail("test@ornek-sirket.com"), false);
   console.log("✓ bilinen geçici e-posta alan adları tanınıyor");
 
+  assert.equal(
+    trialRiskContext({ ip: "2001:db8::1", userAgent: "smoke" }).networkFingerprint,
+    trialRiskContext({ ip: "2001:0db8:0000:0000::2", userAgent: "smoke" }).networkFingerprint,
+    "eşdeğer IPv6 yazımları aynı /64 risk ağına düşmeli",
+  );
+  console.log("✓ IPv4 /24 ve kanonik IPv6 /64 risk ağları üretiliyor");
+
   // --- deneme hakkı: bir kez, kalıcı ----------------------------------------
   const first = await makeUser("first");
+  const service = await createTrialService(first.id, first.email, { planId: TRIAL_PLAN, risk: risk("first") });
   assert.equal(service.status, "ACTIVE");
   assert.equal(service.is_trial, true);
   const daysLeft = (new Date(service.period_ends_at) - Date.now()) / 86_400_000;
@@ -56,12 +72,14 @@ try {
   console.log("✓ deneme hizmeti doğrudan ACTIVE ve is_trial=true açılıyor");
 
   await assert.rejects(
+    () => createTrialService(first.id, first.email, { planId: TRIAL_PLAN, risk: risk("first") }),
     (error) => error instanceof TrialError && error.code === "TRIAL_ALREADY_USED",
   );
   console.log("✓ aynı hesap ikinci kez deneme alamıyor");
 
   const ineligible = await makeUser("ineligible");
   await assert.rejects(
+    () => createTrialService(ineligible.id, ineligible.email, { planId: INELIGIBLE_TRIAL_PLAN, risk: risk("ineligible") }),
     (error) => error instanceof TrialError && error.code === "PLAN_NOT_TRIAL_ELIGIBLE",
   );
   console.log("✓ deneme yalnızca Konteyner Başlangıç paketinde açılıyor");
@@ -71,6 +89,7 @@ try {
   const variantEmail = `${localPart}+another@example.invalid`;
   const second = await makeUser("second");
   await assert.rejects(
+    () => createTrialService(second.id, variantEmail, { planId: TRIAL_PLAN, risk: risk("second") }),
     (error) => error instanceof TrialError && error.code === "TRIAL_ALREADY_USED",
   );
   console.log("✓ +etiket varyasyonuyla farklı hesaptan ikinci deneme engelleniyor");
@@ -78,10 +97,32 @@ try {
   // Geçici e-posta domaini: DB'ye hiç dokunmadan reddedilmeli.
   const third = await makeUser("third");
   await assert.rejects(
+    () => createTrialService(third.id, "throwaway@mailinator.com", { planId: TRIAL_PLAN, risk: risk("third") }),
     (error) => error instanceof TrialError && error.code === "EMAIL_DISPOSABLE",
   );
   assert.equal(await hasClaimedTrial(third.id), false, "reddedilen deneme hak yakmamalı");
   console.log("✓ geçici e-posta adresiyle deneme başlatılamıyor");
+
+  // Aynı ağdan hesap çiftliği: varsayılan 30 günlük pencerede ilk üç
+  // denemeye izin verilir, dördüncü destek incelemesine yönlendirilir.
+  const sharedNetworkRisk = risk("shared-network");
+  for (let index = 1; index <= 3; index += 1) {
+    const candidate = await makeUser(`network-${index}`);
+    await createTrialService(candidate.id, candidate.email, {
+      planId: TRIAL_PLAN,
+      risk: { ...sharedNetworkRisk, deviceFingerprint: risk(`device-${index}`).deviceFingerprint },
+    });
+  }
+  const blockedCandidate = await makeUser("network-4");
+  await assert.rejects(
+    () => createTrialService(blockedCandidate.id, blockedCandidate.email, {
+      planId: TRIAL_PLAN,
+      risk: { ...sharedNetworkRisk, deviceFingerprint: risk("device-4").deviceFingerprint },
+    }),
+    (error) => error instanceof TrialError && error.code === "TRIAL_RISK_REVIEW",
+  );
+  assert.equal(await hasClaimedTrial(blockedCandidate.id), false, "risk reddi deneme hakkını yakmamalı");
+  console.log("✓ aynı ağdaki seri deneme hesapları sınırlandırılıyor");
 
   // --- API katmanı: askıya alınan/deneme dolmuş hizmette start/restart -----
   const [deployment] = await owner`
@@ -91,8 +132,11 @@ try {
   `;
 
   // Coolify bu ortamda yapılandırılmamış: ACTIVE hizmette engellenmeden
+  // geçip yaşam döngüsü katmanının altyapı hatasına düşmesi durum kontrolünü
+  // aştığını gösterir.
   await assert.rejects(
     () => controlDeployment(first.id, deployment.id, "start"),
+    (error) => error instanceof DeployError && error.code === "RESOURCE_CONTROL_FAILED",
     "ACTIVE hizmette start, durum kontrolünü aşıp Coolify'a ulaşmalı",
   );
 
@@ -108,8 +152,10 @@ try {
     (error) => error instanceof DeployError && error.code === "TRIAL_PAYMENT_REQUIRED",
   );
   // `stop` hiçbir zaman durum koşuluna takılmamalı — Coolify'a ulaşmaya
+  // çalışıp orada (yapılandırılmadığı için) altyapı hatası almalı.
   await assert.rejects(
     () => controlDeployment(first.id, deployment.id, "stop"),
+    (error) => error instanceof DeployError && error.code === "RESOURCE_CONTROL_FAILED",
     "stop durum koşuluna takılmamalı",
   );
   console.log("✓ askıya alınmış denemede start/restart TRIAL_PAYMENT_REQUIRED ile durduruluyor, stop serbest");
@@ -162,6 +208,7 @@ try {
       SELECT id FROM users WHERE email LIKE ${`${marker}-%`}
     )
   `;
+  await owner`DELETE FROM trial_claims WHERE email_canonical LIKE ${`${marker}-%`}`;
   await owner`DELETE FROM users WHERE email LIKE ${`${marker}-%`}`;
   await Promise.all([owner.end(), sql.end(), redisClient.quit()]);
 }

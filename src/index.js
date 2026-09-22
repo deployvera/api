@@ -550,6 +550,10 @@ router.post("/webhooks/gitlab/deploy", gitlabDeployWebhookLimiter, async (req, r
   }
 });
 
+// İki BAĞIMSIZ kova gerekir: birleşik IP+hesap anahtarı, saldırgan IP
+// değiştirdiğinde aynı hesaba sınırsız deneme hakkı verirdi.
+const loginIpLimiter = rateLimit({ name: "login-ip", max: 30, windowSeconds: 900, keyFrom: clientIp });
+const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSeconds: 900, keyFrom: normalizedEmail });
 
 
   try {
@@ -623,11 +627,6 @@ const newsletterLimiter = rateLimit({
   return res.status(202).json({ status: "Subscribed" });
 });
 
-      return res.status(202).json({ status: "Message received" });
-    }
-    if (
-      name.length < 2 || name.length > 100 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 ||
       subject.length < 3 || subject.length > 160 ||
       message.length < 10 || message.length > 5000
     ) {
@@ -731,6 +730,9 @@ const newsletterLimiter = rateLimit({
     res.status(500).json({ status: "Error registering user", error: error.message });
   }
 });
+
+const otpVerifyIpLimiter = rateLimit({ name: "otp-verify-ip", max: 30, windowSeconds: 900, keyFrom: clientIp });
+const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10, windowSeconds: 900, keyFrom: normalizedEmail });
 
   const { email, otp } = req.body;
   const purpose = "REGISTER";
@@ -873,6 +875,9 @@ const newsletterLimiter = rateLimit({
  * İptal edilmiş bir jeton yeniden sunulursa çalınmış kabul edilir ve o
  * girişten türeyen tüm jetonlar düşer — ayrıntı için lib/refresh-tokens.js.
  */
+const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds: 900, keyFrom: clientIp });
+
+router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
 
   if (!refreshToken) {
     return res.status(401).json({ status: "Missing refresh token", code: "NO_REFRESH" });
@@ -1050,6 +1055,8 @@ async function completeLogin(req, res, account, remember) {
 
 // --------------------------------------------- iki adımlı doğrulama ---
 
+const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, keyFrom: clientIp });
+const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
   try {
@@ -1137,6 +1144,8 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
 
 // ------------------------------------------------------- şifre sıfırlama ---
 
+const resetCompleteIpLimiter = rateLimit({ name: "reset-complete-ip", max: 20, windowSeconds: 3600, keyFrom: clientIp });
+const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("token") });
 
 /**
  * Sıfırlama bağlantısı ister.
@@ -1170,6 +1179,9 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
 });
 
 /** Girişte zorunlu şifre değişikliği; bitince oturum açılıyor. */
+const changePasswordIpLimiter = rateLimit({ name: "login-change-ip", max: 20, windowSeconds: 3600, keyFrom: clientIp });
+const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("changeToken") });
+
   try {
 
     const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
@@ -1206,6 +1218,11 @@ const accountReauthLimiter = rateLimit({
   keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
 
+function canonicalSensitiveReadScope(method, path) {
+  if (String(method).toUpperCase() !== "GET") return null;
+  return match ? `/deployments/${match[1]}/sensitive-logs` : null;
+}
+
 function normalizeRequestedScope(body, { adminAction = false } = {}) {
   const method = String(body?.method || "").toUpperCase();
   const path = String(body?.path || "");
@@ -1218,6 +1235,8 @@ function normalizeRequestedScope(body, { adminAction = false } = {}) {
   if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
     throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
   }
+  const sensitiveReadPath = canonicalSensitiveReadScope(method, path);
+  return { method, path: sensitiveReadPath || path, reusable: Boolean(sensitiveReadPath) };
 }
 
 router.post(
@@ -1238,6 +1257,9 @@ router.post(
       }
 
       const scope = normalizeRequestedScope(req.body);
+      const grant = scope.reusable
+        ? await mfa.grantAccountReadReauth(req.user.id, scope.method, scope.path)
+        : await mfa.grantAccountReauth(req.user.id, scope.method, scope.path);
     } catch (error) {
       if (error instanceof mfa.MfaError || error instanceof ResetError) {
         return res.status(400).json({ status: error.message, code: error.code });
@@ -1251,6 +1273,20 @@ router.post(
 async function requireAccountReauth(req, res, next) {
   try {
     const scope = admin.actionScope(req);
+    const sensitiveReadPath = canonicalSensitiveReadScope(scope.method, scope.path);
+    const accepted = sensitiveReadPath
+      ? await mfa.checkAccountReadReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          sensitiveReadPath,
+        )
+      : await mfa.consumeAccountReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          scope.path,
+        );
     if (accepted) return next();
     return res.status(401).json({
       status: "Recent account verification required",
@@ -1286,62 +1322,46 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-  try {
-    res.json({
-    });
-  }
-});
 
-
-  }
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-    });
-  } catch (error) {
-  }
-});
-
-
-
-
-
-
-
-  try {
-
-  }
-});
-
-
-  try {
-    }
-    ]);
-  } catch (error) {
-  }
-});
-
-
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-});
 
 /**
- *
  */
+
+
   try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+    }
+  }
+});
+
+});
+
+  try {
+});
+
+  try {
+});
+
+  try {
+
+  }
+});
+
+
+
+  try {
+  } catch (error) {
+  }
+});
+
+
+
+
   } catch (error) {
   }
 });
@@ -1350,37 +1370,19 @@ router.post("/password-policy", requireAuth, async (req, res) => {
  *
  */
   try {
-    const service = await createTrialService(req.user.id, req.user.email, {
-      planId: req.body.planId,
-      label: req.body.label ?? null,
+
     });
-    void recordMarketingEvent(req.user.id, "trial_started", service.id);
-    const plan = await findPlan(service.plan_id);
-    void sendAdminTrialStartedMail({
-      user: req.user,
-      service,
-      planName: plan?.name?.tr ?? service.plan_id,
-      trialEndsAt: service.period_ends_at,
-    }).catch((error) => {
-      console.warn(`[mail] deneme başlangıcı yönetici bildirimi gönderilemedi: ${error.message}`);
-    });
-    res.status(201).json({ status: "Trial started", service });
   } catch (error) {
-    if (error instanceof TrialError) {
-      return res.status(400).json({ status: error.message, code: error.code });
-    }
-    console.error("[trial] başlatılamadı:", error);
-    res.status(500).json({ status: "Error starting trial", error: error.message });
   }
 });
 
-router.get("/services/:id", requireAuth, async (req, res) => {
   try {
-    if (!service) {
-      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
-    }
   } catch (error) {
-    res.status(500).json({ status: "Error loading service", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
   }
 });
 
@@ -2066,26 +2068,17 @@ router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUn
 
 /** Derlemeyi tetikler (yeniden dağıt). */
   try {
-      force: req.body?.force === true,
-    });
-    res.json({ status: "Deployment triggered", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-/** Seçili dalda yapılan push'ların otomatik olarak yayınlanmasını aç/kapat. */
-router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["enabled"]), async (req, res) => {
-  if (typeof req.body.enabled !== "boolean") {
-    return res.status(400).json({ status: "enabled must be boolean", code: "AUTO_DEPLOY_INVALID" });
-  }
   try {
   } catch (error) {
     deployErrorResponse(res, error);
   }
 });
 
-/** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -2128,6 +2121,7 @@ router.post("/deployments/:id/sync", requireAuth, requirePrivilegedAccountUnlock
   }
 });
 
+router.get("/deployments/:id/logs", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentProviderReadLimiter, async (req, res) => {
   try {
     const lines = Math.min(Number(req.query.lines) || 200, 1000);
   } catch (error) {
@@ -2179,6 +2173,7 @@ router.get("/deployments/:id/repository-commits", requireAuth, requirePrivileged
 });
 
 /** Tek derlemenin kaydı — asıl kayıt metni burada. */
+router.get("/deployments/:id/builds/:buildId", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentProviderReadLimiter, async (req, res) => {
   try {
     res.json({
       status: "ok",
@@ -2428,6 +2423,27 @@ function scheduleDeploymentMonitor() {
   setInterval(() => void run(), DEPLOYMENT_MONITOR_INTERVAL_MS);
 }
 
+const RESOURCE_RECONCILE_INTERVAL_MS = Math.max(
+  60 * 60 * 1000,
+  Number(process.env.RESOURCE_RECONCILE_INTERVAL_MS || 6 * 60 * 60 * 1000),
+);
+
+function scheduleDeploymentResourceReconciler() {
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+    } catch (error) {
+      console.error(`[deploy] kaynak uzlaştırması başarısız: ${error.message}`);
+    } finally {
+      running = false;
+    }
+  };
+  void run();
+  setInterval(() => void run(), RESOURCE_RECONCILE_INTERVAL_MS);
+}
+
 const AUTO_DEPLOY_RECOVERY_ENABLED = process.env.AUTO_DEPLOY_RECOVERY_ENABLED !== "false";
 const boundedInterval = (value, fallback, minimum) => {
   const parsed = Number(value || fallback);
@@ -2536,5 +2552,6 @@ function scheduleAutoDeployRecovery() {
   void verifyConnection();
   scheduleBillingCron();
   scheduleDeploymentMonitor();
+  scheduleDeploymentResourceReconciler();
   scheduleAutoDeployRecovery();
 });

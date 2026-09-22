@@ -45,6 +45,7 @@ const unlockKey = (userId) => `admin:unlock:${userId}`;
 const reauthKey = (userId) => `admin:reauth:${userId}`;
 const actionReauthKey = (userId) => `admin:reauth-action:${userId}`;
 const accountReauthKey = (userId) => `account:reauth-action:${userId}`;
+const accountReadReauthKey = (userId) => `account:reauth-read:${userId}`;
 const attemptsKey = (userId) => `mfa:attempts:${userId}`;
 
 const MAX_ATTEMPTS = 5;
@@ -227,6 +228,10 @@ export async function checkReauth(userId, token) {
 export const grantAccountReauth = (userId, method, path) =>
   grantScopedReauth(accountReauthKey(userId), method, path);
 
+/** Five-minute reusable grant for polling one deployment's sanitized logs. */
+export const grantAccountReadReauth = (userId, method, path) =>
+  grantScopedReauth(accountReadReauthKey(userId), method, path);
+
 const CONSUME_SCOPED_GRANT = `
   local stored = redis.call('GET', KEYS[1])
     redis.call('DEL', KEYS[1])
@@ -243,6 +248,17 @@ const CONSUME_SCOPED_GRANT = `
 export const consumeAccountReauth = (userId, token, method, path) =>
   consumeScopedReauth(accountReauthKey(userId), token, method, path);
 
+export async function checkAccountReadReauth(userId, token, method, path) {
+  if (!token) return false;
+  const stored = await redisClient.get(accountReadReauthKey(userId));
+  if (!stored) return false;
+  const expected = scopedGrantValue(token, method, path);
+  const left = Buffer.from(stored);
+  const right = Buffer.from(expected);
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
   reauthKey(userId),
   actionReauthKey(userId),
   accountReauthKey(userId),
+  accountReadReauthKey(userId),

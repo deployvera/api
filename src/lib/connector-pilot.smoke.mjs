@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 
+process.env.ENCRYPTION_KEY ||= "0000000000000000000000000000000000000000000000000000000000000000";
+const { normalizePrivateRepository, signaturePayload } = await import("./connector-pilot.js");
+
 assert.equal(
   normalizePrivateRepository("ssh://git@192.168.10.7/project.git"),
   "ssh://git@192.168.10.7/project.git",
