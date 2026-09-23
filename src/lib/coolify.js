@@ -237,13 +237,36 @@ export async function ensureProjectEnvironment(projectUuid) {
 
 // -------------------------------------------------------- veritabanları ---
 
+const CGROUP_PARENT = /^deployvera-dv[0-9a-f]{32}\.slice$/;
+
+function resourcePoolDockerOption({ resourcePool = false, cgroupParent } = {}) {
+  if (!resourcePool) return null;
+  if (
+    process.env.SERVICE_RESOURCE_POOLS_ENABLED !== "true" ||
+    process.env.COOLIFY_CGROUP_PARENT_SUPPORTED !== "true"
+  ) {
+    throw new TypeError("Service resource pools are not verified on this host");
+  }
+  if (!CGROUP_PARENT.test(String(cgroupParent || ""))) {
+    throw new TypeError("Invalid service cgroup parent");
+  }
+  return `--cgroup-parent=${cgroupParent}`;
+}
+
+const databaseLimits = ({ cpus, memoryMb, resourcePool = false, cgroupParent } = {}) => {
+  const memory = memoryMb ? `${Number(memoryMb)}M` : process.env.MANAGED_DATABASE_MEMORY_LIMIT || "512M";
+  const poolOption = resourcePoolDockerOption({ resourcePool, cgroupParent });
   return {
+    limits_cpus: cpus ? String(Number(cpus)) : process.env.MANAGED_DATABASE_CPU_LIMIT || "0.5",
     limits_memory: memory,
     limits_memory_swap: memory,
     limits_memory_swappiness: 0,
+    ...(poolOption ? { custom_docker_run_options: poolOption } : {}),
   };
 };
 
+export function buildManagedDatabasePayload({
+}) {
   const common = {
     project_uuid: projectUuid,
     environment_name: ENVIRONMENT,
@@ -252,6 +275,7 @@ export async function ensureProjectEnvironment(projectUuid) {
     // Kimlik bilgileri önce PATCH ile kesinleştirilip sonra başlatılır.
     // Özellikle MongoDB create şeması parolayı belgelemiyor.
     instant_deploy: false,
+    ...databaseLimits({ cpus, memoryMb, resourcePool, cgroupParent }),
   };
 
   if (engine === "POSTGRESQL") {
@@ -282,6 +306,14 @@ export function createManagedDatabase(input) {
 
 export const getManagedDatabase = (uuid) => request(`/databases/${uuid}`);
 export const listManagedDatabaseResources = () => request("/databases");
+export const setManagedDatabaseResourceLimits = (
+  uuid,
+  { cpus, memoryMb, resourcePool = false, cgroupParent },
+) => request(`/databases/${uuid}`, {
+  method: "PATCH",
+  body: databaseLimits({ cpus, memoryMb, resourcePool, cgroupParent }),
+  timeoutMs: 30_000,
+});
 }
 export const startManagedDatabase = (uuid) =>
   request(`/databases/${uuid}/start`, { method: "POST", timeoutMs: 30_000 });
@@ -310,13 +342,26 @@ export const deleteManagedDatabase = (uuid) =>
 const memoryLimit = (megabytes) => (megabytes ? `${megabytes}M` : undefined);
 const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 /**
+ */
+const runtimeHardening = ({ resourcePool = false, cgroupParent } = {}) => {
+  const poolOption = resourcePoolDockerOption({ resourcePool, cgroupParent });
+  return [
+    "--init",
+    ...(process.env.COOLIFY_SECURITY_OPT_SUPPORTED === "true"
+      ? ["--security-opt=no-new-privileges:true"]
+      : []),
+    ...(poolOption ? [poolOption] : []),
+  ].join(" ");
+};
 
+export function buildResourceLimits(cpus, memoryMb, diskGb, pool = {}) {
   const memory = memoryLimit(memoryMb);
   return {
     ...(cpuLimit(cpus) ? { limits_cpus: cpuLimit(cpus) } : {}),
     ...(memory ? { limits_memory: memory, limits_memory_swap: memory } : {}),
     // Süreçlerin gereksiz Linux capabilities ile başlamasını engeller;
     // parser doğrulandıysa setuid/setgid ile ayrıcalık kazanımı da kapanır.
+    custom_docker_run_options: runtimeHardening(pool),
     // Coolify's custom label field is a base64-encoded, proxy-managed label
     // set. Overwriting it with a quota label can remove Traefik routes, while
     // --label is not in the supported custom Docker option allowlist. Disk
@@ -409,6 +454,8 @@ export function applicationMetadata(application) {
   cpus,
   memoryMb,
   diskGb,
+  resourcePool = false,
+  cgroupParent,
 }) {
     method: "POST",
     body: {
@@ -420,6 +467,7 @@ export function applicationMetadata(application) {
       name,
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
+      ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
     },
 }
@@ -438,6 +486,8 @@ export function applicationMetadata(application) {
   cpus,
   memoryMb,
   diskGb,
+  resourcePool = false,
+  cgroupParent,
 }) {
   if (!githubAppUuid) throw new CoolifyError(0, "Coolify GitHub App kaynağı seçilmedi");
   const repository = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
@@ -450,6 +500,7 @@ export function applicationMetadata(application) {
       git_branch: branch,
       build_pack: buildPack,
       name,
+      ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
       // GitHub push yalnız DeployVera'nın kullanıcı+installation yetkisi
       // doğrulayan webhook katmanından geçer; Coolify doğrudan tetiklemez.
@@ -468,6 +519,7 @@ export function applicationMetadata(application) {
       git_branch: branch,
       build_pack: buildPack,
       name,
+      ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
       // GitLab webhook'u da güncel müşteri erişimini API'de doğrular.
       is_auto_deploy_enabled: false,
@@ -513,6 +565,7 @@ export const moveApplication = (uuid, environmentUuid) =>
   });
 
 /** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
+  uuid,
     method: "PATCH",
     body: {
     },

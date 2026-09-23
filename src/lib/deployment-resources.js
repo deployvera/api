@@ -1,4 +1,28 @@
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function serviceCgroupParent(serviceId) {
+  if (!UUID.test(String(serviceId || ""))) throw new TypeError("Invalid service id for cgroup");
+  return `deployvera-dv${String(serviceId).replaceAll("-", "").toLowerCase()}.slice`;
+}
+
+export function serviceResourcePoolActive(service, env = process.env) {
+  if (env.SERVICE_RESOURCE_POOLS_ENABLED !== "true") return false;
+  if (env.COOLIFY_CGROUP_PARENT_SUPPORTED !== "true") return false;
+  if (service?.resource_pool_state !== "ACTIVE" || !service?.resource_pool_activated_at) return false;
+  const cpu = Number(service.cpu_limit);
+  const memory = Number(service.memory_mb);
+  return Number(service.resource_pool_cpu_limit) === cpu &&
+    Number(service.resource_pool_memory_mb) === memory &&
+    Number.isFinite(cpu) && cpu > 0 && Number.isInteger(memory) && memory > 0;
+}
+
+export function serviceResourcePoolMutationsBlocked(service) {
+}
+
 /**
+ * Hizmet CPU/RAM değerleri aggregate haktır. Host parent cgroup'u ACTIVE diye
+ * doğrulanmadıkça her deployment eşit hard ceiling alır. ACTIVE durumda child
+ * konteyner planın tamamına kadar burst edebilir; toplamı parent slice keser.
  */
   const count = Math.max(1, Math.trunc(Number(deploymentCount) || 1));
   const divide = (value, precision = 0) => {
@@ -9,6 +33,9 @@
     return Math.floor((numeric / count) * factor) / factor;
   };
 
+  const pooled = forcePool || serviceResourcePoolActive(service);
+  const cpus = pooled ? Number(service.cpu_limit) : divide(service.cpu_limit, 2);
+  const memoryMb = pooled ? Number(service.memory_mb) : divide(service.memory_mb);
 
   // Coolify/Docker cannot enforce a useful zero-sized allocation.  Refuse the
   // operation instead of silently creating an effectively unlimited workload.
@@ -22,4 +49,9 @@
     throw new Error("SERVICE_DISK_ALLOCATION_TOO_SMALL");
   }
 
+  return {
+    cpus,
+    memoryMb,
+    diskGb,
+  };
 }

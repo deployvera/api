@@ -5,6 +5,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 import sql from "../config/db.js";
 import * as coolify from "./coolify.js";
+import {
+  deploymentResourceShare,
+  serviceResourcePoolMutationsBlocked,
+} from "./deployment-resources.js";
 
 const execFileAsync = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -378,10 +382,13 @@ export async function rotateCloneToken() {
   `;
   if (!connector) throw new ConnectorPilotError("CONNECTOR_NOT_FOUND", "Etkin Connector bulunamadı", 404);
 
+  let attachedResourcePool = false;
   const deployment = await sql.begin(async (tx) => {
     await tx`SELECT set_config('app.user_id', ${String(connector.user_id)}, true)`;
     const [service] = await tx`
       SELECT s.id, s.status, s.app_quota, s.cpu_limit, s.memory_mb, s.disk_gb,
+             s.resource_pool_state, s.resource_pool_activated_at,
+             s.resource_pool_cpu_limit, s.resource_pool_memory_mb,
              p.kind AS plan_kind
       FROM services s JOIN plans p ON p.id = s.plan_id
       WHERE s.id = ${serviceId}
@@ -389,6 +396,13 @@ export async function rotateCloneToken() {
     `;
     if (!service || service.plan_kind !== "CONTAINER" || service.status !== "ACTIVE") {
       throw new ConnectorPilotError("CONNECTOR_SERVICE_UNAVAILABLE", "Etkin konteyner hizmeti bulunamadı", 404);
+    }
+    if (serviceResourcePoolMutationsBlocked(service)) {
+      throw new ConnectorPilotError(
+        "RESOURCE_POOL_MAINTENANCE",
+        "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
+        409,
+      );
     }
     await tx`
       DELETE FROM deployment_capacity_reservations
@@ -404,6 +418,7 @@ export async function rotateCloneToken() {
       throw new ConnectorPilotError("CONNECTOR_QUOTA_EXCEEDED", "Hizmetin dağıtım kotası dolu", 409);
     }
     const resourceShare = deploymentResourceShare(service, deployments + reservations + 1);
+    attachedResourcePool = resourceShare.resourcePool;
     await coolify.setApplicationResourceLimits(appUuid, resourceShare);
     const [row] = await tx`
       INSERT INTO deployments (
@@ -420,9 +435,17 @@ export async function rotateCloneToken() {
     `;
     return row;
   });
+  if (attachedResourcePool) {
+    // Connector kaynağı önceden var olan bir Coolify uygulamasıdır. Parent
+    // ayarı yalnız PATCH ile çalışan konteynere geçmez; DB sahiplik kaydı
+    // oluştuktan sonra recreate edilerek host denetimine alınır.
+    await coolify.restartApplication(appUuid);
+  }
   await sql.begin(async (tx) => {
     await tx`SELECT set_config('app.user_id', ${String(connector.user_id)}, true)`;
     const [service] = await tx`
+      SELECT id, cpu_limit, memory_mb, disk_gb, resource_pool_state,
+      FROM services WHERE id = ${serviceId}
     `;
     const rows = await tx`
       WHERE service_id = ${serviceId}

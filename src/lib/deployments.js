@@ -19,6 +19,10 @@ import {
 import { recordMarketingEvent } from "./marketing.js";
 import { lifecycleTargets } from "./deployment-lifecycle.js";
 import { deploymentHistoryContainsCommit } from "./github-deploy-webhook.js";
+import {
+  deploymentResourceShare,
+  serviceResourcePoolMutationsBlocked,
+} from "./deployment-resources.js";
 
 /**
  * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
@@ -392,6 +396,12 @@ const installationId = (value) => {
   }
     throw new DeployError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
+  if (serviceResourcePoolMutationsBlocked(service)) {
+    throw new DeployError(
+      "RESOURCE_POOL_MAINTENANCE",
+      "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
+    );
+  }
 
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
@@ -535,6 +545,7 @@ const installationId = (value) => {
  */
 export async function findDeployment(userId, deploymentId) {
   const rows = await withUser(userId, (tx) => tx`
+           s.resource_pool_state AS service_resource_pool_state,
            (auth_user_role(${userId}) = 'admin') AS user_is_admin
     FROM deployments d JOIN services s ON s.id = d.service_id
     WHERE d.id = ${deploymentId}
@@ -600,7 +611,9 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError(
     );
   }
+    throw new DeployError(
     );
+  }
     }
     }
     });
@@ -614,6 +627,8 @@ export async function updateDeployment(userId, deploymentId, input) {
 
 
   }
+
+  try {
     await withUser(userId, (tx) => tx`
       UPDATE deployments
           custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
@@ -646,6 +661,14 @@ export async function updateDeployment(userId, deploymentId, input) {
  * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
  * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
+  if (serviceResourcePoolMutationsBlocked({
+    resource_pool_state: deployment.service_resource_pool_state,
+  })) {
+    throw new DeployError(
+      "RESOURCE_POOL_MAINTENANCE",
+      "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
+    );
+  }
   // Yönetici hesabının geçmişte ücretli açılmış kendi hizmeti ödeme cron'u
   // tarafından askıya alınmış olabilir. Bu hesaplar zaten MFA yönetim
   // kilidinden geçiyor; yalnızca böyle bir SUSPENDED hizmet için istisna

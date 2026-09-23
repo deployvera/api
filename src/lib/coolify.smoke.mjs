@@ -10,6 +10,7 @@
  * Bu denetim çağrı yerlerini kaynaktan okuyup her birinin karşılığının
  * gerçekten dışa aktarıldığını doğruluyor. `npm test` ile çalışır.
  */
+import assert from "node:assert/strict";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
@@ -68,6 +69,8 @@ if (missing.length > 0) {
 
 const previousDiskQuotaFlag = process.env.CUSTOMER_DISK_QUOTA_ENABLED;
 const previousSecurityOptFlag = process.env.COOLIFY_SECURITY_OPT_SUPPORTED;
+const previousResourcePoolsFlag = process.env.SERVICE_RESOURCE_POOLS_ENABLED;
+const previousCgroupParentFlag = process.env.COOLIFY_CGROUP_PARENT_SUPPORTED;
 process.env.CUSTOMER_DISK_QUOTA_ENABLED = "false";
 process.env.COOLIFY_SECURITY_OPT_SUPPORTED = "false";
 const disabledLimits = client.buildResourceLimits(1, 512, 10);
@@ -101,6 +104,25 @@ if (invalidLimits.custom_labels !== undefined || invalidLimits.custom_docker_run
   console.error("✗ geçersiz disk kotası payload'a eklendi");
   process.exit(1);
 }
+
+process.env.SERVICE_RESOURCE_POOLS_ENABLED = "true";
+process.env.COOLIFY_CGROUP_PARENT_SUPPORTED = "true";
+const cgroupParent = "deployvera-dv0123456789abcdef0123456789abcdef.slice";
+const pooledLimits = client.buildResourceLimits(4, 8192, 120, {
+  resourcePool: true,
+  cgroupParent,
+});
+if (!pooledLimits.custom_docker_run_options.includes(`--cgroup-parent=${cgroupParent}`)) {
+  console.error("✗ hizmet kaynak havuzu parent cgroup seçeneğine çevrilemedi");
+  process.exit(1);
+}
+assert.throws(
+  () => client.buildResourceLimits(4, 8192, 120, {
+    resourcePool: true,
+    cgroupParent: "../../system.slice",
+  }),
+  /Invalid service cgroup parent/,
+);
 
 const dynamicMode = client.buildApplicationMode({ buildPack: "nixpacks", port: 3000 });
 if (dynamicMode.ports_exposes !== "3000" || dynamicMode.is_static !== undefined) {
@@ -169,6 +191,19 @@ if (
   console.error("✗ MongoDB oluşturma yükü güvenli biçimde üretilemedi");
   process.exit(1);
 }
+const pooledPostgres = client.buildManagedDatabasePayload({
+  projectUuid: "project", name: "db-pooled", databaseName: "app",
+  username: "deployvera", password: "secret", engine: "POSTGRESQL",
+  cpus: 4, memoryMb: 8192, resourcePool: true, cgroupParent,
+});
+if (
+  pooledPostgres.limits_cpus !== "4" || pooledPostgres.limits_memory !== "8192M" ||
+  pooledPostgres.limits_memory_swap !== "8192M" ||
+  pooledPostgres.custom_docker_run_options !== `--cgroup-parent=${cgroupParent}`
+) {
+  console.error("✗ yönetilen veritabanı hizmet kaynak havuzuna bağlanamadı");
+  process.exit(1);
+}
 
 if (client.managedDomainFor("example-app", "apps.deployvera.com") !== "https://example-app.apps.deployvera.com") {
   console.error("✗ yönetilen müşteri alan adı HTTPS olarak üretilmedi");
@@ -182,6 +217,10 @@ if (previousDiskQuotaFlag === undefined) delete process.env.CUSTOMER_DISK_QUOTA_
 else process.env.CUSTOMER_DISK_QUOTA_ENABLED = previousDiskQuotaFlag;
 if (previousSecurityOptFlag === undefined) delete process.env.COOLIFY_SECURITY_OPT_SUPPORTED;
 else process.env.COOLIFY_SECURITY_OPT_SUPPORTED = previousSecurityOptFlag;
+if (previousResourcePoolsFlag === undefined) delete process.env.SERVICE_RESOURCE_POOLS_ENABLED;
+else process.env.SERVICE_RESOURCE_POOLS_ENABLED = previousResourcePoolsFlag;
+if (previousCgroupParentFlag === undefined) delete process.env.COOLIFY_CGROUP_PARENT_SUPPORTED;
+else process.env.COOLIFY_CGROUP_PARENT_SUPPORTED = previousCgroupParentFlag;
 
 const githubApps = [
   { uuid: "template", app_id: 42, installation_id: 100 },

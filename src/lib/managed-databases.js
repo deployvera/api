@@ -1,9 +1,16 @@
 import crypto from "crypto";
 import { encrypt, decrypt } from "../config/crypto.js";
+import redisClient from "../config/redis.js";
 import { withUser } from "./db-context.js";
 import { findService } from "./services.js";
 import * as coolify from "./coolify.js";
+import {
+  deploymentResourceShare,
+  serviceResourcePoolMutationsBlocked,
+} from "./deployment-resources.js";
 
+const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
+const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
 const ACTIONS = {
   start: coolify.startManagedDatabase,
   stop: coolify.stopManagedDatabase,
@@ -20,6 +27,40 @@ export class ManagedDatabaseError extends Error {
     this.name = "ManagedDatabaseError";
     this.code = code;
   }
+}
+
+  const token = crypto.randomBytes(24).toString("base64url");
+  let acquired;
+  try {
+    acquired = await redisClient.set(serviceMutationKey(serviceId), token, {
+      NX: true,
+      EX: SERVICE_MUTATION_LOCK_TTL_SECONDS,
+    });
+  } catch (error) {
+    console.error("[database] hizmet kaynak kilidi alınamadı:", error);
+    throw new ManagedDatabaseError(
+      "RESOURCE_GUARD_UNAVAILABLE",
+      "Kaynak güvenlik denetimi şu anda kullanılamıyor; lütfen tekrar deneyin",
+    );
+  }
+  if (acquired !== "OK") {
+    throw new ManagedDatabaseError(
+      "SERVICE_BUSY",
+      "Bu hizmette başka bir kaynak işlemi sürüyor; lütfen biraz sonra tekrar deneyin",
+    );
+  }
+  return token;
+}
+
+  await redisClient.eval(`
+    if redis.call("GET", KEYS[1]) == ARGV[1] then
+      return redis.call("DEL", KEYS[1])
+    end
+    return 0
+  `, {
+    keys: [serviceMutationKey(serviceId)],
+    arguments: [token],
+  }).catch((error) => console.warn(`[database] hizmet kilidi bırakılamadı: ${error.message}`));
 }
 
 function normalizeName(input) {
@@ -149,46 +190,102 @@ export async function listAllManagedDatabases(userId) {
   return { databases: synced.map(publicRow), quotaPerService: managedDatabaseQuota() };
 }
 
-  try {
-      // Aynı hizmette paralel iki istek ayrı ayrı kotayı geçemesin.
-      await tx`SELECT pg_advisory_xact_lock(hashtext(${`managed-db:${serviceId}`}))`;
-      const [{ count }] = await tx`
-        SELECT count(*)::int AS count FROM managed_databases WHERE service_id = ${serviceId}
-      `;
-        throw new ManagedDatabaseError(
-          "DATABASE_QUOTA_EXCEEDED",
-        );
-      }
-      return tx`
-        INSERT INTO managed_databases (
-        ) VALUES (
-        ) RETURNING *
-      `;
-    });
-  } catch (error) {
-    if (error?.code === "23505") {
-      throw new ManagedDatabaseError("DATABASE_NAME_TAKEN", "Bu hizmette aynı adlı veritabanı var");
-    }
-    throw error;
+export async function createManagedDatabase(userId, serviceId, input = {}) {
+  let service = await findService(userId, serviceId);
+  if (!service) throw new ManagedDatabaseError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
+  if (service.plan_kind !== "CONTAINER") {
+    throw new ManagedDatabaseError("DATABASE_PLAN_UNSUPPORTED", "Bu hizmet veritabanı desteklemiyor");
   }
-
-  } catch (error) {
-    throw error;
-  }
-}
-
     throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
+  if (serviceResourcePoolMutationsBlocked(service)) {
+    throw new ManagedDatabaseError(
+      "RESOURCE_POOL_MAINTENANCE",
+      "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
+    );
   }
 
-    try {
+  const serviceLockToken = await acquireServiceMutationLock(serviceId);
+  try {
+    // İlk okuma ile dağıtık kilit arasındaki yarışta havuz ATTACHING/ERROR
+    // olmuş olabilir; dış sağlayıcı çağrısından önce tekrar doğrula.
+    service = await findService(userId, serviceId);
+      throw new ManagedDatabaseError(
+        "RESOURCE_POOL_MAINTENANCE",
+        "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
+      );
     }
+
+    const engine = String(input.engine || "").toUpperCase();
+      throw new ManagedDatabaseError(
+        "DATABASE_ENGINE_INVALID",
+      );
+    }
+    const name = normalizeName(input.name);
+    const databaseName = databaseNameFor(name);
+    const password = crypto.randomBytes(30).toString("base64url");
+    const encryptedPassword = encrypt(password, "managed_databases.password");
+
+    }
+
+    let created;
+    try {
+      const providerName = `db-${reservation.id.slice(0, 8)}-${databaseName}`.slice(0, 63);
+      // ACTIVE parent cgroup toplam CPU/RAM'i kestiği için yeni DB boş hizmet
+      // kapasitesine kadar burst edebilir. Pool aktif değilse mevcut dar DB
+      // varsayılanları korunur; yarım cgroup kurulumuna güvenilmez.
+      const poolAllocation = deploymentResourceShare(service, 1);
+      created = await coolify.createManagedDatabase({
+        projectUuid,
+        name: providerName,
+        databaseName,
+        username,
+        password,
+        engine,
+        ...(poolAllocation.resourcePool ? poolAllocation : {}),
+      });
+      const providerUuid = await resolveCreatedDatabaseUuid(created, providerName);
+      if (!providerUuid) {
+        throw new ManagedDatabaseError("DATABASE_PROVIDER_ERROR", "Veritabanı kimliği alınamadı");
+      }
+      created = { ...(created || {}), uuid: providerUuid };
+      await coolify.updateManagedDatabaseCredentials(providerUuid, {
+        databaseName,
+        username,
+        password,
+        engine,
+      });
+      await coolify.startManagedDatabase(providerUuid);
+      const rows = await withUser(userId, (tx) => tx`
+        UPDATE managed_databases
+        WHERE id = ${reservation.id}
+        RETURNING *
+      `);
+      return publicRow(rows[0]);
+    } catch (error) {
+      if (created?.uuid) await coolify.deleteManagedDatabase(created.uuid).catch(() => {});
+      await withUser(userId, (tx) => tx`
+        DELETE FROM managed_databases WHERE id = ${reservation.id}
+      `).catch(() => {});
+      throw error;
+    }
+  } finally {
+    await releaseServiceMutationLock(serviceId, serviceLockToken);
   }
 }
 
   const row = await findOwn(userId, id);
   }
-    throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazır değil");
+  }
+
+    }
+  }
+}
+
+  const row = await findOwn(userId, id);
+    throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
+  }
+  }
   }
 
   const provider = await coolify.getManagedDatabase(row.coolify_uuid);
@@ -205,12 +302,58 @@ export async function controlManagedDatabase(userId, id, action) {
   const row = await findOwn(userId, id);
     throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
+  if (action !== "stop" && serviceResourcePoolMutationsBlocked(row)) {
+    throw new ManagedDatabaseError(
+      "RESOURCE_POOL_MAINTENANCE",
+      "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
+    );
+  }
     throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazırlanıyor");
+  }
+  if (action === "stop") {
+    return publicRow(await setStatus(userId, row.id, "STOPPED"));
+  }
+
+  const serviceLockToken = await acquireServiceMutationLock(row.service_id);
+  try {
+    const current = await findOwn(userId, id);
+    if (serviceResourcePoolMutationsBlocked(current)) {
+      throw new ManagedDatabaseError(
+        "RESOURCE_POOL_MAINTENANCE",
+        "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
+      );
+    }
+    return publicRow(await setStatus(userId, current.id, "PROVISIONING"));
+  } finally {
+    await releaseServiceMutationLock(row.service_id, serviceLockToken);
   }
 }
 
   const row = await findOwn(userId, id);
+  if (serviceResourcePoolMutationsBlocked(row)) {
+    throw new ManagedDatabaseError(
+      "RESOURCE_POOL_MAINTENANCE",
+      "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
+    );
+  }
+  const serviceLockToken = await acquireServiceMutationLock(row.service_id);
+  try {
+    const current = await findOwn(userId, id);
+    if (serviceResourcePoolMutationsBlocked(current)) {
+      throw new ManagedDatabaseError(
+        "RESOURCE_POOL_MAINTENANCE",
+        "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
+      );
     }
+      try {
+        await coolify.deleteManagedDatabase(current.coolify_uuid);
+      } catch (error) {
+        if (error?.status !== 404) throw error;
+      }
+    }
+    await withUser(userId, (tx) => tx`DELETE FROM managed_databases WHERE id = ${id}`);
+  } finally {
+    await releaseServiceMutationLock(row.service_id, serviceLockToken);
   }
 }
 
