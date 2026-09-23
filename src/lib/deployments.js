@@ -546,6 +546,7 @@ const installationId = (value) => {
 export async function findDeployment(userId, deploymentId) {
   const rows = await withUser(userId, (tx) => tx`
            s.resource_pool_state AS service_resource_pool_state,
+           s.disk_pool_state AS service_disk_pool_state,
            (auth_user_role(${userId}) = 'admin') AS user_is_admin
     FROM deployments d JOIN services s ON s.id = d.service_id
     WHERE d.id = ${deploymentId}
@@ -626,7 +627,6 @@ export async function updateDeployment(userId, deploymentId, input) {
 }
 
 
-  }
 
   try {
     await withUser(userId, (tx) => tx`
@@ -663,6 +663,7 @@ export async function updateDeployment(userId, deploymentId, input) {
  */
   if (serviceResourcePoolMutationsBlocked({
     resource_pool_state: deployment.service_resource_pool_state,
+    disk_pool_state: deployment.service_disk_pool_state,
   })) {
     throw new DeployError(
       "RESOURCE_POOL_MAINTENANCE",

@@ -60,7 +60,6 @@ export function normalizePrivateRepository(value) {
     url = new URL(input);
   } catch {
   }
-  }
   const host = url.hostname.toLowerCase();
   const privateName = !host.includes(".") || /\.(?:local|lan|internal|home\.arpa)$/.test(host);
   if (!privateIpv4 && !privateName) {
@@ -389,6 +388,7 @@ export async function rotateCloneToken() {
       SELECT s.id, s.status, s.app_quota, s.cpu_limit, s.memory_mb, s.disk_gb,
              s.resource_pool_state, s.resource_pool_activated_at,
              s.resource_pool_cpu_limit, s.resource_pool_memory_mb,
+             s.disk_pool_state, s.disk_pool_activated_at, s.disk_pool_disk_gb,
              p.kind AS plan_kind
       FROM services s JOIN plans p ON p.id = s.plan_id
       WHERE s.id = ${serviceId}
@@ -445,6 +445,8 @@ export async function rotateCloneToken() {
     await tx`SELECT set_config('app.user_id', ${String(connector.user_id)}, true)`;
     const [service] = await tx`
       SELECT id, cpu_limit, memory_mb, disk_gb, resource_pool_state,
+             resource_pool_activated_at, resource_pool_cpu_limit, resource_pool_memory_mb,
+             disk_pool_state, disk_pool_activated_at, disk_pool_disk_gb
       FROM services WHERE id = ${serviceId}
     `;
     const rows = await tx`

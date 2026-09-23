@@ -17,13 +17,30 @@ export function serviceResourcePoolActive(service, env = process.env) {
 }
 
 export function serviceResourcePoolMutationsBlocked(service) {
+    ["ATTACHING", "ERROR"].includes(String(service?.disk_pool_state || ""));
+}
+
+export function serviceDiskPoolActive(service, env = process.env) {
+  if (env.SERVICE_DISK_POOLS_ENABLED !== "true") return false;
+  if (service?.disk_pool_state !== "ACTIVE" || !service?.disk_pool_activated_at) return false;
+  const disk = Number(service.disk_gb);
+  return Number(service.disk_pool_disk_gb) === disk &&
+    Number.isInteger(disk) && disk > 0;
 }
 
 /**
  * Hizmet CPU/RAM değerleri aggregate haktır. Host parent cgroup'u ACTIVE diye
  * doğrulanmadıkça her deployment eşit hard ceiling alır. ACTIVE durumda child
  * konteyner planın tamamına kadar burst edebilir; toplamı parent slice keser.
+ * Disk host tarafından aynı hizmetin bütün writable/volume ağaçlarına ortak
+ * XFS project quota ile ACTIVE yapılmışsa aynı biçimde burst eder; aksi hâlde
+ * güvenli eşit paylaşım korunur.
  */
+export function deploymentResourceShare(
+  service,
+  deploymentCount,
+  { forcePool = false, forceDiskPool = false } = {},
+) {
   const count = Math.max(1, Math.trunc(Number(deploymentCount) || 1));
   const divide = (value, precision = 0) => {
     if (value == null) return null;
@@ -34,8 +51,10 @@ export function serviceResourcePoolMutationsBlocked(service) {
   };
 
   const pooled = forcePool || serviceResourcePoolActive(service);
+  const diskPooled = forceDiskPool || serviceDiskPoolActive(service);
   const cpus = pooled ? Number(service.cpu_limit) : divide(service.cpu_limit, 2);
   const memoryMb = pooled ? Number(service.memory_mb) : divide(service.memory_mb);
+  const diskGb = diskPooled ? Number(service.disk_gb) : divide(service.disk_gb);
 
   // Coolify/Docker cannot enforce a useful zero-sized allocation.  Refuse the
   // operation instead of silently creating an effectively unlimited workload.
@@ -53,5 +72,6 @@ export function serviceResourcePoolMutationsBlocked(service) {
     cpus,
     memoryMb,
     diskGb,
+    diskPool: diskPooled,
   };
 }
