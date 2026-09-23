@@ -201,6 +201,9 @@ export const listAudit = async (limit = 100) => {
   return rows.map((row) => ({ ...row, detail: normalizeAuditDetail(row.detail) }));
 };
 
+  return rows.map((row) => ({ ...row, detail: normalizeAuditDetail(row.detail) }));
+};
+
 // --- raporlar ---
 //
 // Hepsi SECURITY DEFINER fonksiyonlar üzerinden: uygulama rolü tablolara

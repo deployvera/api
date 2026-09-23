@@ -39,6 +39,7 @@ import {
   clearRefreshCookie,
 } from "./lib/cookies.js";
 
+import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
@@ -330,6 +331,7 @@ app.get(/^\/api\/connector\/git\/repo\.git\/(.+)$/, async (req, res) => {
   }
 });
 app.use(express.json({ limit: "64kb" }));
+app.use(userActivityMiddleware);
 
 app.use("/api", router);
 const port = process.env.PORT || 3000;
@@ -627,8 +629,6 @@ const newsletterLimiter = rateLimit({
   return res.status(202).json({ status: "Subscribed" });
 });
 
-      subject.length < 3 || subject.length > 160 ||
-      message.length < 10 || message.length > 5000
     ) {
       return res.status(400).json({ status: "Invalid contact form", code: "CONTACT_INVALID" });
     }
@@ -1327,7 +1327,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 /**
  */
 
-
   try {
   } catch (error) {
   }
@@ -1354,12 +1353,12 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 
 
-  try {
-  } catch (error) {
-  }
+    }
+
+
 });
 
-
+  try {
 
 
   } catch (error) {
@@ -1370,7 +1369,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
  *
  */
   try {
-
     });
   } catch (error) {
   }

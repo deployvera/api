@@ -1,0 +1,37 @@
+import sql from "../config/db.js";
+import { clientIp } from "./rate-limit.js";
+import {
+  activityAction, activityRoute, activityTarget, requestPath,
+} from "./activity-classification.js";
+
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+export async function recordUserActivity(req, statusCode) {
+  const path = requestPath(req);
+  const target = activityTarget(req, path);
+  await sql`
+    SELECT record_user_activity(
+      ${req.user.id}, ${req.user.email}, ${req.user.role || "user"},
+      ${statusCode < 400}, ${statusCode}, ${req.method}, ${activityRoute(req, path)},
+      ${clientIp(req)}, ${req.headers["user-agent"] || null}
+    )
+  `;
+}
+
+/**
+ * Auth middlewareleri rota içinde çalıştığı için req.user yanıt tamamlanana
+ * kadar oluşur. Dinleyici başta kaydolur, finish anında yalnız doğrulanmış
+ * kullanıcıların yazma işlemlerini kaydeder. Kayıt hatası kullanıcı işlemini
+ * geri almaz; sunucu alarmına dönüşür.
+ */
+export function userActivityMiddleware(req, res, next) {
+  res.once("finish", () => {
+    const path = requestPath(req);
+    const deniedAdminAccess = path.startsWith("/admin/") && req.user && !req.admin;
+    if (!req.user || (!MUTATING_METHODS.has(req.method) && !deniedAdminAccess) || (path.startsWith("/admin/") && req.admin)) return;
+    void recordUserActivity(req, res.statusCode).catch((error) => {
+      console.error(`[activity] ${req.method} ${path} kaydedilemedi:`, error.message);
+    });
+  });
+  next();
+}

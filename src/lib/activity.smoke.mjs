@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import { activityAction, activityRoute, activityTarget, requestPath } from "./activity-classification.js";
+
+const request = (method, url, params = {}) => ({
+  method,
+  originalUrl: `/api${url}?token=must-not-be-logged`,
+  params,
+  route: { path: url.replace(params.id || "__never__", ":id") },
+});
+
+{
+  const req = request("POST", "/deployments/123/deploy", { id: "123" });
+  assert.equal(requestPath(req), "/deployments/123/deploy");
+  assert.equal(activityAction(requestPath(req)), "DEPLOYMENT_DEPLOY");
+  assert.deepEqual(activityTarget(req), { type: "deployment", id: "123" });
+  assert.equal(activityRoute(req), "/deployments/:id/deploy");
+}
+
+assert.equal(activityAction("/change-password"), "PASSWORD_CHANGE");
+assert.equal(activityAction("/admin/users"), "ADMIN_ACCESS_DENIED");
+assert.equal(activityAction("/deployments/x/envs/bulk"), "ENV_UPDATE");
+assert.equal(activityAction("/unknown-write"), "USER_MUTATION");
+assert.equal(requestPath({ originalUrl: "/api/me?password=secret" }), "/me");
+
+console.log("activity smoke: routes are classified without query/body data");
