@@ -71,6 +71,16 @@ await requireAuth({ headers: {} }, response, () => {
 assert.equal(responseStatus, 401);
 assert.equal(responseBody.code, "NO_SESSION");
 
+let concealed = false;
+await requireAuth(
+  { headers: {} },
+  {},
+  () => { throw new Error("Gizlenen istekte next çağrılmamalı"); },
+  () => { concealed = true; return "not-found"; },
+);
+assert.equal(concealed, true);
+assert.equal(requireAuth.length, 3, "özel ret yanıtı Express middleware imzasını değiştirmemeli");
+
 let cookie;
 const cleared = [];
 const cookieResponse = {

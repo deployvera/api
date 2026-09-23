@@ -87,22 +87,32 @@ export function verifyToken(token) {
 }
 
 /**
+ * Jetonu doğrulayıp `req.user`'a koyar; yoksa varsayılan olarak 401 döner.
+ * Yönetim katmanı dördüncü argümanda kendi 404 yanıtını verebilir. Rest
+ * parametresi Function.length'e dahil olmadığı için Express bu fonksiyonu
+ * hâlâ üç parametreli normal middleware olarak görür.
  *
  * ÖNEMLİ: Express, dört parametreli middleware fonksiyonlarını hata yakalayıcı
  * (`err, req, res, next`) kabul edip normal isteklerde atlar. Bu fonksiyonun
  * imzası bu nedenle kesinlikle üç parametreli kalmalıdır.
  */
+export async function requireAuth(req, res, next, ...options) {
+  const reject = typeof options[0] === "function"
+    ? options[0]
+    : () => res.status(401).json({ status: "Unauthorized", code: "NO_SESSION" });
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
   const payload = token ? verifyToken(token) : null;
 
   if (!payload) {
+    return reject();
   }
 
   try {
     // Eski sürümden kalmış jti'siz jetonlar yalnız kendi kısa ömürleri
     // boyunca kabul edilir; yeni jetonların tümü anında iptal edilebilir.
     if (await accessTokenRevocationLookup(payload)) {
+      if (options[0]) return reject();
       return res.status(401).json({ status: "Session has ended", code: "SESSION_REVOKED" });
     }
   } catch (error) {
