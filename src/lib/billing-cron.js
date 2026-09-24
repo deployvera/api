@@ -189,6 +189,11 @@ async function remindExpiringComplimentaryServices() {
     const trialsSuspended = await suspendExpiredTrials();
     const complimentaryReminded = await remindExpiringComplimentaryServices();
     const complimentarySuspended = await suspendExpiredComplimentaryServices();
+    const [{ cleanup_stale_unverified_users: staleUsersDeleted }] = await sql`
+      SELECT cleanup_stale_unverified_users(NOW() - interval '72 hours')
+    `;
+    return {
+    };
   });
   if (!locked.acquired) {
     const summary = {

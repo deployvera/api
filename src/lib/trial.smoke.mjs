@@ -54,6 +54,9 @@ try {
   assert.equal(isDisposableEmail("test@ornek-sirket.com"), false);
   console.log("✓ bilinen geçici e-posta alan adları tanınıyor");
 
+  const [campaignPlan] = await owner`SELECT trial_days FROM plans WHERE id = ${TRIAL_PLAN}`;
+  await owner`UPDATE plans SET trial_days = 14 WHERE id = ${TRIAL_PLAN}`;
+
   assert.equal(
     trialRiskContext({ ip: "2001:db8::1", userAgent: "smoke" }).networkFingerprint,
     trialRiskContext({ ip: "2001:0db8:0000:0000::2", userAgent: "smoke" }).networkFingerprint,

@@ -141,6 +141,26 @@ export function requireAdminActionReauth(req, res, next) {
 export const counts = async () => {
 };
 
+export const listUsers = ({ limit = 50, offset = 0, search = null, scope = "VERIFIED" } = {}) =>
+  sql`SELECT * FROM admin_list_users(${limit}, ${offset}, ${search}, ${scope})`;
+
+export async function designPartnerPilotStatus() {
+  const [row] = await sql`SELECT * FROM design_partner_pilot_status()`;
+  return row ?? { total: 3, claimed: 0, remaining: 3 };
+}
+
+export const listDesignPartnerPilots = () =>
+  sql`SELECT * FROM admin_list_design_partner_pilots()`;
+
+export async function grantDesignPartnerPilot(adminId, userId, input) {
+  const [row] = await sql`
+    SELECT admin_grant_design_partner_pilot(
+      ${adminId}, ${userId}, ${input.projectName}, ${input.repoUrl},
+      ${input.stack ?? null}, ${input.targetLaunchDate ?? null}::date
+    ) AS result
+  `;
+  return row?.result;
+}
 
 /**
  * Tek kullanıcı. Kimlik/vergi numarası rutin yönetici yanıtına eklenmez.

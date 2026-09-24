@@ -95,6 +95,13 @@ import {
 } from "./lib/profile.js";
 import {
 import {
+  createTrialService,
+  hasClaimedTrial,
+  trialRiskContext,
+  isDisposableEmail,
+  TrialError,
+} from "./lib/trial.js";
+import { isPracticalEmailAddress, normalizeEmailAddress } from "./lib/email-address.js";
 import {
   listManagedDatabases,
   listAllManagedDatabases,
@@ -629,6 +636,25 @@ const newsletterLimiter = rateLimit({
   return res.status(202).json({ status: "Subscribed" });
 });
 
+router.post(
+  "/contact",
+  publicContactLimiter,
+  reqBody(["name", "email", "subject", "message"]),
+  async (req, res) => {
+    const name = String(req.body.name || "").trim();
+    const email = String(req.body.email || "").trim().toLowerCase();
+    const subject = String(req.body.subject || "").trim();
+    const message = String(req.body.message || "").trim();
+
+    // Görünmez alanı bot doldurursa posta üretmeden başarılı görünür.
+    if (String(req.body.website || "").trim()) {
+      return res.status(202).json({ status: "Message received" });
+    }
+    if (
+      name.length < 2 || name.length > 100 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 ||
+      subject.length < 3 || subject.length > 160 ||
+      message.length < 10 || message.length > 5000
     ) {
       return res.status(400).json({ status: "Invalid contact form", code: "CONTACT_INVALID" });
     }
@@ -643,7 +669,6 @@ const newsletterLimiter = rateLimit({
   },
 );
 
-  const {
     password,
     name = null,
     surname = null,
@@ -657,6 +682,14 @@ const newsletterLimiter = rateLimit({
     socialSecurityNumber = null,
     marketingConsent = false,
   } = req.body;
+  const email = normalizeEmailAddress(rawEmail);
+
+  if (!isPracticalEmailAddress(email)) {
+    return res.status(400).json({ status: "Invalid email", code: "EMAIL_INVALID" });
+  }
+  if (isDisposableEmail(email)) {
+    return res.status(400).json({ status: "Disposable email is not allowed", code: "EMAIL_DISPOSABLE" });
+  }
 
   if (typeof password !== "string" || password.length < MIN_LENGTH) {
     return res.status(400).json({
@@ -1322,46 +1355,44 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+  try {
+  }
+});
 
+});
 
-/**
- */
+  }
+});
+
+/** Public campaign capacity; contains no customer identity. */
+router.get("/design-partner-pilot", async (_req, res) => {
+  try {
+    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
+  } catch (error) {
+    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
+  }
+});
 
   try {
   } catch (error) {
   }
 });
 
+
+
+
+
+
+
+
   try {
-  } catch (error) {
+
+  }
+});
+
+
+  try {
     }
-  }
-});
-
-});
-
-  try {
-});
-
-  try {
-});
-
-  try {
-
-  }
-});
-
-
-
-    }
-
-
-});
-
-  try {
-
-
-  } catch (error) {
   }
 });
 
@@ -1369,6 +1400,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
  *
  */
   try {
+
     });
   } catch (error) {
   }
