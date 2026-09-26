@@ -16,6 +16,27 @@ export class TicketError extends Error {
 
 const clean = (value) => String(value ?? "").trim();
 
+// Older clients could submit their translation keys while the feedback dialog
+// was loading. Keep those keys out of customer-facing ticket subjects.
+const LEGACY_FEEDBACK_KINDS = {
+  "fb.kindIdea": "Öneri",
+  "fb.kindIssue": "Sorun bildirimi",
+  "fb.kindPraise": "Geri bildirim",
+};
+
+function normalizeLegacyFeedback(input) {
+  const subject = clean(input.subject);
+  const match = subject.match(/^\[fb\.subjectPrefix\]\s+(fb\.kind(?:Idea|Issue|Praise))$/);
+  if (!match || !LEGACY_FEEDBACK_KINDS[match[1]]) return input;
+
+  const kind = LEGACY_FEEDBACK_KINDS[match[1]];
+  const message = clean(input.message).replace(
+    new RegExp(`^fb\\.kind\\s+${match[1].replace('.', '\\.')}(?:\\n\\n)?`),
+    `Tür: ${kind}\n\n`,
+  );
+  return { ...input, subject: `[Geri bildirim] ${kind}`, message };
+}
+
 function validateBody(value) {
   const body = clean(value);
   if (!body || body.length > 10000) throw new TicketError("TICKET_MESSAGE_INVALID");
@@ -47,6 +68,13 @@ export async function findTicket(userId, ticketId) {
 }
 
 export async function createTicket(userId, input, { customerEmail } = {}) {
+  const normalizedInput = normalizeLegacyFeedback(input);
+  const department = clean(normalizedInput.department).toUpperCase();
+  const priority = clean(normalizedInput.priority || "NORMAL").toUpperCase();
+  const subject = clean(normalizedInput.subject);
+  const body = validateBody(normalizedInput.message);
+  const serviceId = normalizedInput.serviceId ? clean(normalizedInput.serviceId) : null;
+  const deploymentId = normalizedInput.deploymentId ? clean(normalizedInput.deploymentId) : null;
   if (!DEPARTMENTS.has(department)) throw new TicketError("TICKET_DEPARTMENT_INVALID");
   if (!PRIORITIES.has(priority)) throw new TicketError("TICKET_PRIORITY_INVALID");
   if (subject.length < 3 || subject.length > 160) throw new TicketError("TICKET_SUBJECT_INVALID");
