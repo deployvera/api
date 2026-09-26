@@ -346,6 +346,10 @@ const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 const runtimeHardening = ({ resourcePool = false, cgroupParent } = {}) => {
   const poolOption = resourcePoolDockerOption({ resourcePool, cgroupParent });
   return [
+    // `--init` reaps zombies. Do not drop every Linux capability globally:
+    // Nginx and some otherwise normal web runtimes need a small set while
+    // starting, and a universal drop causes successful builds to crash-loop.
+    // Runtime-specific profiles can follow once verified for each build pack.
     "--init",
     ...(process.env.COOLIFY_SECURITY_OPT_SUPPORTED === "true"
       ? ["--security-opt=no-new-privileges:true"]

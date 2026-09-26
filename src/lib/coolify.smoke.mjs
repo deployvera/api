@@ -82,6 +82,7 @@ if (disabledLimits.custom_docker_run_options.includes("--security-opt")) {
   console.error("✗ doğrulanmamış Coolify parser'ına security-opt gönderildi");
   process.exit(1);
 }
+for (const requiredOption of ["--init"]) {
   if (!disabledLimits.custom_docker_run_options.includes(requiredOption)) {
     console.error(`✗ varsayılan konteyner koruması eksik: ${requiredOption}`);
     process.exit(1);
