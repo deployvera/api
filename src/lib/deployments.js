@@ -637,6 +637,10 @@ export async function updateDeployment(userId, deploymentId, input) {
 }
 
 
+          custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
+          auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
+          updated_at = NOW()
+      WHERE id = ${deployment.id}
     `);
   } catch (error) {
     // Coolify'da elle aynı alan adı birden fazla kaynağa yazılmışsa benzersiz
