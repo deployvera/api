@@ -145,6 +145,15 @@ export function buildSlug(name) {
   return normalized;
 }
 
+function normalizeNodeVersion(input) {
+  if (input === undefined || input === null || input === "auto") return null;
+  const version = String(input).trim();
+  if (!["20", "22"].includes(version)) {
+    throw new DeployError("NODE_VERSION_INVALID", "Node.js sürümü otomatik, 20 veya 22 olmalı");
+  }
+  return version;
+}
+
 const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
 const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
 
@@ -502,6 +511,8 @@ const installationId = (value) => {
     }
 
     appUuid = created?.uuid;
+    // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
+    // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
 
     const rows = await withUser(userId, async (tx) => {
       await consumeCapacity(tx, reservation.id);
@@ -609,12 +620,11 @@ export async function updateDeployment(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   }
+
     throw new DeployError(
     );
   }
-    throw new DeployError(
     );
-  }
     }
     }
     });
@@ -627,14 +637,6 @@ export async function updateDeployment(userId, deploymentId, input) {
 }
 
 
-
-  try {
-    await withUser(userId, (tx) => tx`
-      UPDATE deployments
-          custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
-          auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
-          updated_at = NOW()
-      WHERE id = ${deployment.id}
     `);
   } catch (error) {
     // Coolify'da elle aynı alan adı birden fazla kaynağa yazılmışsa benzersiz
