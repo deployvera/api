@@ -16,6 +16,11 @@
  * oturuma yazılmış tek değerle kurulur.
  */
 
+// launch.php ve Mongo yöneticisi kendi bilet/oturum akışını yürütür. Mongo
+// sayfasını burada engellemek, bileti index.php'ye ulaşmadan tüketilmiş gibi
+// gösterirdi. Yalnız bu kesin yol istisnadır; Adminer'ın diğer tüm yolları
+// aşağıdaki hedef zorlamasına tabidir.
+$script = $_SERVER['SCRIPT_NAME'] ?? '';
     return;
 }
 
