@@ -1,4 +1,7 @@
 import crypto from "crypto";
+import mongodb from "mongodb";
+
+const { EJSON, MongoClient } = mongodb;
 import { encrypt, decrypt } from "../config/crypto.js";
 import redisClient from "../config/redis.js";
 import { withUser } from "./db-context.js";
@@ -274,19 +277,64 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
   }
 }
 
+/** Salt-okunur MongoDB gezgini: kullanıcının kendi yönetilen veritabanında
+ * koleksiyon ve en fazla 50 belgeyi gösterir. Bağlantı URI'si asla yanıtta
+ * dönmez; sorgu doğrudan DeployVera sunucusundan iç ağ üzerinden yapılır. */
+export async function browseManagedMongoDatabase(userId, id, collectionName = null) {
   const row = await findOwn(userId, id);
+  if (row.engine !== "MONGODB") {
+    throw new ManagedDatabaseError("DATABASE_EXPLORER_UNSUPPORTED", "Gezgin yalnız MongoDB için kullanılabilir");
   }
+    throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazır değil");
   }
 
+  const { uri } = await managedDatabaseConnection(userId, id);
+  const client = new MongoClient(uri, {
+    serverSelectionTimeoutMS: 5_000,
+    connectTimeoutMS: 5_000,
+    maxPoolSize: 1,
+  });
+  try {
+    await client.connect();
+    const database = client.db(row.database_name);
+    const collections = await database.listCollections({}, { nameOnly: true }).toArray();
+    const names = collections.map((entry) => entry.name).filter((name) => typeof name === "string").sort();
+    const selected = collectionName == null ? null : String(collectionName);
+    if (selected != null && !names.includes(selected)) {
+      throw new ManagedDatabaseError("DATABASE_COLLECTION_NOT_FOUND", "Koleksiyon bulunamadı");
     }
+    const documents = selected
+      ? await database.collection(selected).find({}, { limit: 50 }).sort({ _id: -1 }).toArray()
+      : [];
+    return {
+      collections: names,
+      collection: selected,
+      documents: documents.map((document) => EJSON.stringify(document, { relaxed: true })),
+      limit: 50,
+    };
+  } catch (error) {
+    if (error instanceof ManagedDatabaseError) throw error;
+    console.warn(`[mongo-explorer] bağlantı kurulamadı (${row.id}): ${error.message}`);
+    throw new ManagedDatabaseError("DATABASE_EXPLORER_UNAVAILABLE", "MongoDB gezgini şu anda veritabanına bağlanamadı");
+  } finally {
+    await client.close().catch(() => {});
   }
 }
 
+export async function managedDatabaseConnection(userId, id) {
   const row = await findOwn(userId, id);
     throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
+    throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazırlanıyor");
   }
+
+  const providedUri = provider?.internal_db_url || provider?.internalDbUrl || provider?.internal_url;
   }
+
+  const password = decrypt(row.password_encrypted, "managed_databases.password");
+}
+
+  const row = await findOwn(userId, id);
 
   const provider = await coolify.getManagedDatabase(row.coolify_uuid);
   const parsed = adminerConnectionFromCoolify(provider);

@@ -107,6 +107,7 @@ import {
   listAllManagedDatabases,
   createManagedDatabase,
   managedDatabaseConnection,
+  browseManagedMongoDatabase,
   issueManagedDatabaseSession,
   controlManagedDatabase,
   removeManagedDatabase,
@@ -669,6 +670,8 @@ router.post(
   },
 );
 
+  const {
+    email: rawEmail,
     password,
     name = null,
     surname = null,
@@ -1748,6 +1751,21 @@ router.get(
   managedDatabaseMutationLimiter,
   async (req, res) => {
     try {
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+router.get(
+  "/managed-databases/:id/explorer",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  requireAccountReauth,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+      const collection = typeof req.query.collection === "string" ? req.query.collection : null;
     } catch (error) {
       managedDatabaseErrorResponse(res, error);
     }
