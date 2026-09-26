@@ -329,9 +329,15 @@ export async function managedDatabaseConnection(userId, id) {
   }
 
   const providedUri = provider?.internal_db_url || provider?.internalDbUrl || provider?.internal_url;
+    throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Bağlantı bilgisi hazırlanamadı");
   }
+}
 
+  const row = await findOwn(userId, id);
+  if (row.engine !== "MONGODB") throw new ManagedDatabaseError("DATABASE_ADMIN_UNSUPPORTED", "Bu yönetim ekranı yalnız MongoDB için kullanılabilir");
+  if (!row.coolify_uuid || row.status !== "RUNNING") throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazır değil");
   const password = decrypt(row.password_encrypted, "managed_databases.password");
+  if (!password) throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Bağlantı bilgisi hazırlanamadı");
 }
 
   const row = await findOwn(userId, id);

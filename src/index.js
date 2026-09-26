@@ -109,6 +109,7 @@ import {
   managedDatabaseConnection,
   browseManagedMongoDatabase,
   issueManagedDatabaseSession,
+  issueManagedMongoSession,
   controlManagedDatabase,
   removeManagedDatabase,
   removeAllManagedDatabasesForService,
@@ -685,7 +686,6 @@ router.post(
     socialSecurityNumber = null,
     marketingConsent = false,
   } = req.body;
-  const email = normalizeEmailAddress(rawEmail);
 
   if (!isPracticalEmailAddress(email)) {
     return res.status(400).json({ status: "Invalid email", code: "EMAIL_INVALID" });
@@ -1769,6 +1769,17 @@ router.get(
     } catch (error) {
       managedDatabaseErrorResponse(res, error);
     }
+  },
+);
+
+router.post(
+  "/managed-databases/:id/mongo-session",
+  requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+      if (!base) return res.status(503).json({ status: "Mongo admin panel not configured", code: "ADMINER_NOT_CONFIGURED" });
+      res.json({ status: "ok", url: `${base}/mongo/?ticket=${encodeURIComponent(ticket)}`, expiresInSeconds });
+    } catch (error) { managedDatabaseErrorResponse(res, error); }
   },
 );
 
