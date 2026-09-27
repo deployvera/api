@@ -11,6 +11,7 @@ RUN apt-get update \
         libpq-dev \
         default-mysql-client \
     && docker-php-ext-install pdo_pgsql pdo_mysql mysqli \
+    && docker-php-ext-enable redis \
     && apt-get purge -y --auto-remove \
 
 # auto_prepend_file: enforce-prepend.php HER PHP isteğinden önce çalışır —
