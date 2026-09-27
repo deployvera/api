@@ -1,3 +1,4 @@
+import { startCompass } from './compass.mjs';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { fork } from 'node:child_process';
@@ -6,11 +7,13 @@ import { createClient } from 'redis';
 const redis = createClient({ socket: { host: process.env.REDIS_HOST, port: Number(process.env.REDIS_PORT || 6379) }, password: process.env.REDIS_PASSWORD || undefined, database: Number(process.env.REDIS_DB || 0) });
 redis.on('error', () => console.error('Mongo management ticket store unavailable'));
 await redis.connect();
+const stopCompass = await startCompass(redis);
 const sessions = new Map();
 const ttl = Math.min(1800, Number(process.env.DB_ADMIN_SESSION_TTL_SECONDS || 1800));
 const fail = (res, status, text) => { res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(text); };
 const drop = (id) => { const session = sessions.get(id); sessions.delete(id); session?.worker.kill(); };
 setInterval(() => { for (const [id, s] of sessions) if (s.expires <= Date.now()) drop(id); }, 10000).unref();
+process.on('SIGTERM', async () => { for (const id of sessions.keys()) drop(id); await stopCompass?.(); process.exit(); });
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'https://db.deployvera.com');

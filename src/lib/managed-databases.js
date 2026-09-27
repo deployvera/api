@@ -129,6 +129,7 @@ async function ensureProject(userId, service) {
   `);
 }
 
+export async function findOwn(userId, id) {
   const rows = await withUser(userId, (tx) => tx`
     FROM managed_databases md
     JOIN services s ON s.id = md.service_id
@@ -333,11 +334,17 @@ export async function managedDatabaseConnection(userId, id) {
   }
 }
 
+export async function managedMongoTarget(userId, id) {
   const row = await findOwn(userId, id);
   if (row.engine !== "MONGODB") throw new ManagedDatabaseError("DATABASE_ADMIN_UNSUPPORTED", "Bu yönetim ekranı yalnız MongoDB için kullanılabilir");
   if (!row.coolify_uuid || row.status !== "RUNNING") throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazır değil");
   const password = decrypt(row.password_encrypted, "managed_databases.password");
   if (!password) throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Bağlantı bilgisi hazırlanamadı");
+  return { host: row.coolify_uuid, port: 27017, databaseName: row.database_name, username: row.username, password };
+}
+
+export async function issueManagedMongoSession(userId, id) {
+  return issueMongoAdminTicket(await managedMongoTarget(userId, id));
 }
 
   const row = await findOwn(userId, id);

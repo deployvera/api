@@ -116,3 +116,35 @@ The vendored `webpack.upstream.mjs` is from mongo-express v1.1.0-rc-4
 compiled browser assets, so these are built in the Node stage. Dependency versions
 are locked. `node mongo-express/integration.mjs` tests against disposable MongoDB
 on localhost:27019 and Redis on localhost:6389 (see the test for credentials).
+
+## Temporary Compass access
+
+Mongo Express remains available. The panel can also create a 30-minute TLS TCP
+session on `db.deployvera.com:27100-27109`, restricted to the API-observed client
+IP and a generated `readWrite` user in the selected database. IP changes require
+new access. No application connection string is changed. No Mongo port is
+published directly. The gateway forwards only an authorized session's port to
+its internal database. Close/expiry destroys open sockets and drops the user.
+A new session for the same account/database closes the previous one. Ten sessions
+and twenty proxied connections per session are the current capacity ceiling.
+
+API ownership uses the existing RLS lookup; creating access requires scoped
+password/2FA reauthentication. Status and revoke also check ownership. Secrets
+live in memory and short-lived Redis request/response records, not browser
+storage. Restart disconnects sessions; as with Mongo Express, abrupt termination
+may leave an orphan database user, but no external route or saved password.
+Redis failure disconnects sessions rather than keeping access open.
+
+Deployment prerequisite: export only the db.deployvera.com certificate using
+`scripts/ops/export-compass-certificate.py`, schedule it hourly to follow ACME
+renewals, and mount `/data/deployvera/compass-tls` read-only at `/run/compass-tls`.
+Never mount the ACME account store. Publish the above port range to the gateway
+container, preserving the source IP; do not proxy it through an HTTP load balancer.
+No certificate/disabled mount means Compass stays disabled. API returns 503.
+Removing port mappings and the panel button disables the feature on rollback.
+
+Regression: run `node adminer/mongo-express/compass.integration.mjs` with disposable
+Mongo 8.2 at localhost:27019 (testadmin/test-only), Redis at localhost:6389, and
+`TEST_TLS_DIR` containing tls.pem (key+cert) and cert.pem (test CA), SAN localhost.
+The check performs CRUD, rejects access to another database and from a wrong IP,
+and verifies both revoke and expiry terminate already-connected clients.

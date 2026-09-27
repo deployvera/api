@@ -43,6 +43,7 @@ RUN { \
 COPY mongo-proxy.conf /etc/apache2/conf-available/mongo-proxy.conf
 COPY start.sh /usr/local/bin/start-db-admin
 RUN chmod +x /usr/local/bin/start-db-admin
+ENV COMPASS_TLS_DIR=/run/compass-tls
 CMD ["start-db-admin"]
 
 # Adminer'ın kendi dosya güncelleme kontrolü/eklenti sistemi burada devre

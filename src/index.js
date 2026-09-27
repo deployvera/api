@@ -1,3 +1,4 @@
+import { compassSession } from './lib/compass-session.js';
 import express from "express";
 import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
@@ -1771,6 +1772,18 @@ router.get(
     }
   },
 );
+
+for (const [method, action] of [["post", "open"], ["delete", "close"], ["get", "status"]]) {
+  router[method]("/managed-databases/:id/compass", requireAuth, requirePrivilegedAccountUnlock,
+    ...(method === "post" ? [requireAccountReauth] : []), managedDatabaseMutationLimiter,
+    async (req, res) => {
+      res.set("Cache-Control", "no-store");
+      catch (error) {
+        if (error.message === "COMPASS_UNAVAILABLE") return res.status(503).json({ code: "COMPASS_UNAVAILABLE", status: "Temporary connection unavailable. Please try again." });
+        managedDatabaseErrorResponse(res, error);
+      }
+    });
+}
 
 router.post(
   "/managed-databases/:id/mongo-session",
