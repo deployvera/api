@@ -96,3 +96,23 @@ yeniden indirip üzerine yazmak yeterli — `enforce-prepend.php`/`launch.php`
 Adminer'ın iç koduna dokunmuyor, yalnızca `auto_prepend_file` ile dışarıdan
 davranışını sınırlıyor; bu yüzden sürüm güncellemesi bu güvenlik katmanını
 bozmaz.
+
+## Mongo Express
+
+`/mongo/?ticket=…` consumes the existing Mongo ticket from Redis and starts an
+isolated Mongo Express process, restricted to that ticket's database. Its opaque
+URL also requires a separate HttpOnly/Secure cookie. Sessions expire after at
+most 30 minutes; at most 10 management processes run concurrently. The worker
+creates a temporary `readWrite` user in the target database and removes it on
+normal session expiry/shutdown. A hard server crash can leave an orphaned
+`dv_browser_*` user; its random password is never persisted or sent to the browser.
+
+Apache continues serving Adminer, proxying only `/mongo/` to a loopback Node
+gateway. MongoDB is not exposed to the public network. Mongo Express's connection
+editor is disabled, and mutation requests require same-origin plus its CSRF token.
+
+The vendored `webpack.upstream.mjs` is from mongo-express v1.1.0-rc-4
+(commit a674cf11f0f94f1806c250cd24be6dc74c5e533c, MIT); the npm package omits its
+compiled browser assets, so these are built in the Node stage. Dependency versions
+are locked. `node mongo-express/integration.mjs` tests against disposable MongoDB
+on localhost:27019 and Redis on localhost:6389 (see the test for credentials).
