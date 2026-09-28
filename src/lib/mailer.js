@@ -112,7 +112,9 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
   const tr = lang !== "en";
 
     ? "DeployVera hesabınızı açmak için aşağıdaki kodu girin."
+    : "Enter the code below to activate your DeployVera account.");
     ? "Bu isteği siz yapmadıysanız bu e-postayı yok sayabilirsiniz."
+    : "If you didn't request this, you can safely ignore this email.");
 
   const text = `${title}\n\n${lead}\n\n${otp}\n\n${expiry}\n${ignore}\n`;
 
@@ -156,7 +158,9 @@ export function resetTemplate({ link, minutes, lang, theme }) {
   const tr = lang !== "en";
 
     ? "Aşağıdaki bağlantıdan yeni bir şifre belirleyebilirsiniz."
+    : "Use the link below to choose a new password.");
     ? `Bağlantı ${minutes} dakika geçerli ve yalnızca bir kez kullanılabilir.`
+    : `The link is valid for ${minutes} minutes and can be used once.`);
     ? "Bu isteği siz yapmadıysanız hiçbir şey yapmanıza gerek yok; şifreniz değişmez."
 
   const text = `${title}\n\n${lead}\n\n${link}\n\n${expiry}\n${ignore}\n`;
@@ -202,9 +206,12 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
 
   const lead = byAdmin
       ? "Hesabınızın şifresi DeployVera ekibi tarafından sıfırlandı. Yeni şifreniz size ayrıca iletilecek; ilk girişte kendi şifrenizi belirlemeniz istenecek."
+      : "Your account password was reset by the DeployVera team. Your new password will be shared separately, and you'll be asked to set your own at first sign-in.")
       ? "Hesabınızın şifresi az önce değiştirildi. Tüm cihazlardaki oturumlarınız kapatıldı."
+      : "Your account password was just changed. All your sessions were signed out.");
 
     ? "Bu işlemi siz yapmadıysanız hemen bizimle iletişime geçin."
+    : "If this wasn't you, contact us immediately.");
 
   const text = `${title}\n\n${lead}\n\n${warn}\n`;
 
@@ -232,6 +239,7 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
 }
 
 /** Başarılı yeni oturum bildirimi: hesap ele geçirmeyi erken fark ettirir. */
+  const locale = lang === "de" ? "de-DE" : lang === "fr" ? "fr-FR" : lang === "zh" ? "zh-CN" : lang === "en" ? "en-US" : "tr-TR";
   const copy = lang === "zh"
     ? {
         title: "账户登录提醒",
@@ -240,6 +248,19 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
         device: "浏览器 / 设备",
         button: "检查账户安全",
       }
+    : (lang === "de" ? {
+          title: "Neue Anmeldung auf Ihrem Konto",
+          hello: `Guten Tag${name ? ` ${name}` : ""},`,
+          time: "Anmeldezeit",
+          ip: "IP-Adresse",
+          device: "Browser / Gerät",
+          button: "Kontosicherheit prüfen",
+        } : lang === "fr" ? {
+          title: "Nouvelle connexion à votre compte",
+          hello: `Bonjour${name ? ` ${name}` : ""},`,
+          time: "Heure de connexion",
+          ip: "Adresse IP",
+        } : lang === "en"
       ? {
           title: "New sign-in to your account",
           hello: `Hello${name ? ` ${name}` : ""},`,
@@ -257,6 +278,7 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
           ip: "IP adresi",
           device: "Tarayıcı / cihaz",
           button: "Hesap güvenliğini incele",
+        });
   const parsedDate = new Date(signedInAt);
   const time = Number.isNaN(parsedDate.getTime())
     ? "—"
@@ -397,12 +419,14 @@ const money = (amount, currency = "TRY") => {
 export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
   const tr = lang !== "en";
     ? "Hizmetiniz için fatura oluşturuldu. Ayrıntıları panelinizden görüntüleyebilirsiniz."
+    : "An invoice was created for your service. You can view the details in your panel.");
 
 
   const html = layout({
     theme,
     lang,
     body: (c) => `
+      ${invoiceRows(c, invoice, lang)}
   });
 
 }
@@ -410,12 +434,14 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
 /** Ödeme alındı bildirimi. */
   const tr = lang !== "en";
     ? "Ödemeniz onaylandı ve hizmetiniz etkinleştirildi. Teşekkür ederiz."
+    : "Your payment is confirmed and your service is active. Thank you.");
 
 
   const html = layout({
     theme,
     lang,
     body: (c) => `
+      ${invoiceRows(c, invoice, lang)}
   });
 
 }
@@ -435,6 +461,7 @@ ${panelUrl}
     theme,
     lang,
     body: (c) => `
+      ${invoiceRows(c, invoice, lang)}
   });
 
 }
@@ -442,6 +469,7 @@ ${panelUrl}
 /** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
   const tr = lang !== "en";
     ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
+    : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
 
   const text = `${title}
 
@@ -454,6 +482,7 @@ ${panelUrl}
     theme,
     lang,
     body: (c) => `
+      ${invoiceRows(c, invoice, lang)}
   });
 
   return {
@@ -499,6 +528,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 /** Destek ekibi yanıt verdiğinde müşteriye gönderilen bildirim. */
   const tr = lang !== "en";
     ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
+    : `DeployVera replied to your ticket ${number}, “${ticket.subject}”.`);
   const text = `${title}\n\n${lead}\n\n${reply}\n\n${panelUrl}\n`;
   const html = layout({
     theme,
@@ -556,7 +586,6 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
     theme: "auto",
     lang: "tr",
     body: (c) => `
-  });
     from: { name: FROM_NAME, address: FROM },
     replyTo: { name: String(name).slice(0, 100), address: email },
     subject: `[İletişim] ${safeSubject}`,

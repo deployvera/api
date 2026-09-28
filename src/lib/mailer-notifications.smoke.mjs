@@ -101,3 +101,26 @@ assert.doesNotMatch(complimentary.html, /Blog <unsafe>/);
 });
 
 console.log("mailer notification smoke: ok");
+
+const { otpTemplate, resetTemplate, passwordChangedTemplate, invoiceTemplate, paymentTemplate, overdueTemplate, suspendedTemplate } = await import("./mailer.js");
+for (const lang of ["de", "fr"]) {
+  const otp = otpTemplate({ otp: "123456", minutes: 10, lang });
+  assert.match(otp.html, new RegExp(`<html lang="${lang}">`));
+  assert.match(otp.text, lang === "de" ? /10 Minuten/ : /10 minutes/);
+  assert.match(otp.text, /123456/);
+  const reset = resetTemplate({ lang, minutes: 15, link: "https://example.com/reset?a=1&b=2" });
+  assert.match(reset.html, /reset\?a=1&amp;b=2/);
+  assert.match(reset.text, /15/);
+  const changed = passwordChangedTemplate({ lang });
+  const args = { lang, invoice: { number: "TEST-42", subtotal: 100, tax: 20, total: 120, currency: "EUR" }, panelUrl: "https://example.com/invoice" };
+  for (const template of [invoiceTemplate, paymentTemplate, overdueTemplate, suspendedTemplate]) {
+    const result = template(args);
+    assert.match(result.text, /TEST-42/);
+    assert.match(result.html, lang === "de" ? /Rechnungsnummer/ : /N° de facture/);
+    assert.doesNotMatch(result.html, /Fatura no|Ara toplam/);
+  }
+    assert.match(result.html, /App &lt;unsafe&gt;/);
+    assert.doesNotMatch(result.html, /App <unsafe>/);
+  }
+}
+console.log("German/French customer mail templates: ok");
