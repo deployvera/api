@@ -154,6 +154,14 @@ function normalizeNodeVersion(input) {
   return version;
 }
 
+function normalizePhpVersion(input) {
+  if (input === undefined || input === null || input === "auto") return null;
+  if (!["8.2", "8.3", "8.4"].includes(input)) {
+    throw new DeployError("PHP_VERSION_INVALID", "PHP sürümü otomatik, 8.2, 8.3 veya 8.4 olmalı");
+  }
+  return input;
+}
+
 const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
 const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
 
@@ -452,7 +460,9 @@ const installationId = (value) => {
       throw error;
     }
   }
+  const phpVersion = buildPack === "nixpacks" ? normalizePhpVersion(input.phpVersion) : null;
   const isStatic = input.isStatic === true;
+  if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP için statik site modunu kapatın");
   if (isStatic && !STATIC_BUILD_PACKS.has(buildPack)) {
     throw new DeployError(
       "STATIC_BUILD_PACK_INVALID",
@@ -513,6 +523,7 @@ const installationId = (value) => {
     appUuid = created?.uuid;
     // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
+    if (phpVersion) await coolify.setEnv(appUuid, "DEPLOYVERA_PHP_VERSION", phpVersion);
 
     const rows = await withUser(userId, async (tx) => {
       await consumeCapacity(tx, reservation.id);
@@ -620,11 +631,11 @@ export async function updateDeployment(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   }
-
+    );
+  }
     throw new DeployError(
     );
   }
-    );
     }
     }
     });
@@ -637,6 +648,8 @@ export async function updateDeployment(userId, deploymentId, input) {
 }
 
 
+  }
+      UPDATE deployments
           custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
           auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
           updated_at = NOW()
