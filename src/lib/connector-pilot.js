@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import sql from "../config/db.js";
@@ -74,6 +75,7 @@ export function normalizePrivateRepository(value) {
     throw new ConnectorPilotError("CONNECTOR_REPOSITORY_INVALID", "HTTP(S) repo adresinde kullanıcı adı taşınamaz");
   }
   const host = url.hostname.toLowerCase();
+  const privateIpv4 = isIP(host) === 4 && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host);
   const privateName = !host.includes(".") || /\.(?:local|lan|internal|home\.arpa)$/.test(host);
   if (!privateIpv4 && !privateName) {
     throw new ConnectorPilotError(

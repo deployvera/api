@@ -4,6 +4,7 @@ services:
     restart: "no"
     environment:
       DEPLOYVERA_API_URL: ${DEPLOYVERA_API_URL:?required}
+      CONNECTOR_ENROLLMENT_CODE: ${CONNECTOR_ENROLLMENT_CODE:-}
       CONNECTOR_REPOSITORY: ${CONNECTOR_REPOSITORY:?required}
       CONNECTOR_BRANCH: ${CONNECTOR_BRANCH:-main}
     volumes:

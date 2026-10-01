@@ -14,6 +14,7 @@ assert.equal(
 );
 assert.throws(() => normalizePrivateRepository("ssh://192.168.10.7/project.git?command=bad"));
 assert.throws(() => normalizePrivateRepository("http://git:secret@192.168.10.7/project.git"));
+assert.throws(() => normalizePrivateRepository("http://10.attacker.example/project.git"));
 assert.throws(() => normalizePrivateRepository("ssh://git@github.com/project.git"));
 assert.equal(normalizePrivateRepository("ssh://git@gitserver/project.git"), "ssh://git@gitserver/project.git");
 

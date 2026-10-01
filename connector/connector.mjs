@@ -38,6 +38,7 @@ function validateConfiguration() {
   if (!/^[a-z0-9][a-z0-9._/-]*$/i.test(branch) || branch.includes("..") || branch.includes("//")) {
     throw new Error("CONNECTOR_BRANCH geçersiz");
   }
+  return repo;
 }
 
 async function requestJson(url, options) {
