@@ -2134,11 +2134,8 @@ router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUn
   try {
     res.json({ status: "Deployment moved", deployment });
   } catch (error) {
-    deployErrorResponse(res, error);
-  }
 });
 
-/** Derlemeyi tetikler (yeniden dağıt). */
   try {
   } catch (error) {
     deployErrorResponse(res, error);
@@ -2384,6 +2381,9 @@ router.post(
 /**
  * Kullanıcının tüm dağıtımları.
  *
+ * `?sync=1` verildiğinde kullanıcının tüm kayıtları önce Coolify'dan
+ * tazelenir. Panel yoklaması böylece eski bir başarısız/durdurulmuş durum
+ * göstermeden çalışan konteynerin gerçek durumunu sunar.
  */
 router.get("/deployments", requireAuth, async (req, res) => {
   try {
