@@ -721,8 +721,7 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
-
-  try {
+  }
 }
 
 /**
@@ -1127,6 +1126,10 @@ async function runLifecycleAction(deployment, dependencies, action) {
       wrapped.primaryStopped = action === "stop" && dependency;
       throw wrapped;
     }
+}
+
+  try {
+    );
     }
   }
 }
@@ -1159,7 +1162,6 @@ export async function syncStatus(userId, deploymentId) {
     });
   }
 
-  // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
     await releaseBuildSlot(userId, deploymentId);
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
       WHERE id = (
@@ -1172,12 +1174,49 @@ export async function syncStatus(userId, deploymentId) {
   return findDeployment(userId, deploymentId);
 }
 
+/** Liste yenilemesi için kullanıcının tüm dağıtımlarını Coolify'dan tazeler. */
 const MAX_PARALLEL_SYNC = 5;
+const STATUS_SYNC_LOCK_TTL_SECONDS = 60;
+const statusSyncKey = (userId) => `deploy:status-sync:${userId}`;
 
+async function syncRows(userId, rows) {
+  for (let start = 0; start < rows.length; start += MAX_PARALLEL_SYNC) {
+    await Promise.all(rows.slice(start, start + MAX_PARALLEL_SYNC).map((row) =>
       syncStatus(userId, row.id).catch((error) => {
         console.warn(`[deploy] ${row.id} senkronize edilemedi: ${error.message}`);
       }),
+    ));
+  }
   return listDeployments(userId);
+}
+
+  const token = crypto.randomUUID();
+  let acquired;
+  try {
+    acquired = await redisClient.set(statusSyncKey(userId), token, {
+      NX: true,
+      EX: STATUS_SYNC_LOCK_TTL_SECONDS,
+    });
+  } catch (error) {
+    console.warn(`[deploy] durum yenileme kilidi alınamadı: ${error.message}`);
+  }
+  if (acquired !== "OK") return listDeployments(userId);
+
+  try {
+  } finally {
+    await redisClient.eval(`
+      if redis.call("GET", KEYS[1]) == ARGV[1] then
+        return redis.call("DEL", KEYS[1])
+      end
+      return 0
+    `, {
+      keys: [statusSyncKey(userId)],
+      arguments: [token],
+    }).catch((error) => console.warn(`[deploy] durum yenileme kilidi bırakılamadı: ${error.message}`));
+  }
+}
+
+  const rows = await listDeployments(userId);
 }
 
   // Coolify'ı ani paralel isteklerle boğmamak için kullanıcıları sırayla işleriz.
