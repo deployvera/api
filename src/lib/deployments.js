@@ -23,6 +23,11 @@ import {
   deploymentResourceShare,
   serviceResourcePoolMutationsBlocked,
 } from "./deployment-resources.js";
+import {
+  internalGiteaCloneUrl,
+  normalizeRepositoryUrl,
+  repositoryCloneUrl,
+} from "./repository-url.js";
 
 /**
  * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
@@ -90,11 +95,23 @@ export class DeployError extends Error {
   }
 }
 
+export { repositoryCloneUrl };
 
+async function internalGiteaAllowed(userId) {
+  const [result] = await sql`SELECT internal_gitea_user_allowed(${userId}::uuid) AS allowed`;
+  return result?.allowed === true;
+}
 
-
-  }
-
+/**
+ * Depo adresi Coolify üzerinden `git clone`'a gidiyor. Çok kiracılı mevcut
+ * ürün yalnız yapılandırılmış sağlayıcıları destekliyor; keyfi bir hosta izin
+ * vermek Coolify worker'ını iç ağa karşı SSRF/port tarama aracına çevirirdi.
+ */
+export function normalizeRepoUrl(input) {
+  return normalizeRepositoryUrl(input, {
+    gitlabHost: gitlab.host(),
+    errorFactory: (code, message) => new DeployError(code, message),
+  });
 }
 
 function normalizeBranch(input) {
@@ -424,6 +441,11 @@ const installationId = (value) => {
   }
   const githubSource = source === "github";
   const gitlabSource = source === "gitlab";
+  const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
+    throw new DeployError("SOURCE_PROVIDER_INVALID", "Kurum içi depo normal depo alanından eklenmeli");
+  }
+    throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
+  }
   let githubInstallationId = null;
   let gitlabRepository = null;
   if (githubSource) {
@@ -517,6 +539,7 @@ const installationId = (value) => {
       created = await createApplication({
         projectUuid,
         ...(githubAppUuid ? { githubAppUuid } : {}),
+        name: slug, repoUrl: repositoryCloneUrl(repoUrl), branch, buildPack, port, isStatic, isSpa: isStatic,
       });
     }
 
@@ -595,6 +618,12 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
   }
 
+  const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
+    throw new DeployError("SOURCE_PROVIDER_INVALID", "Kurum içi depo normal depo alanından eklenmeli");
+  }
+    throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
+  }
+  let coolifyRepo = repositoryCloneUrl(repoUrl);
   let githubInstallationId = deployment.source_installation_id;
     }
   } else if (provider === "GITLAB") {
@@ -627,28 +656,140 @@ export async function updateDeployment(userId, deploymentId, input) {
 }
 
 /**
+ * Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır.
+ *
+ * Sahiplik yalnız RLS'li sorgularla doğrulanır. Coolify kaynağı özel move
+ * uç noktasıyla hedef projenin production ortamına alınır ve hedef hizmet
+ * limitleri uygulanır. Sonraki adım başarısız olursa hem gerçek Coolify
+ * ortamı hem çalışma limitleri eski hâline getirilir.
  */
+export async function moveDeployment(userId, deploymentId, targetServiceId) {
+  if (!UUID.test(String(targetServiceId || ""))) {
+    throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet geçersiz");
+  }
+
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.service_id === targetServiceId) return deployment;
+  if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
+    throw new DeployError("DEPLOYMENT_MOVE_BLOCKED", "Derleme sürerken dağıtım taşınamaz");
   }
-    );
-  }
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
     throw new DeployError(
+      "DEPLOYMENT_MOVE_UNSUPPORTED",
+      "Çoklu konteyner bağlantı dağıtımları henüz başka hizmete taşınamaz",
     );
   }
+
+  const [sourceService, targetService] = await Promise.all([
+  ]);
+  if (!sourceService || !targetService) {
+    throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet bulunamadı");
+  }
+  if (targetService.plan_kind !== "CONTAINER") {
+    throw new DeployError("PLAN_NOT_DEPLOYABLE", "Hedef paket konteyner dağıtımını desteklemiyor");
+  }
+    throw new DeployError("SERVICE_INACTIVE", "Hedef hizmet etkin değil");
+  }
+  if (
+  ) {
+    );
+  }
+  const serviceLock = await acquireServiceMutationLocks([sourceService.id, targetService.id]);
+  let reservation = null;
+  let sourceEnvironmentUuid = null;
+  let movedInCoolify = false;
+  let didMoveInCoolify = false;
+  let movedInDatabase = false;
+
+  try {
+    const targetShare = await applyServiceResourceShare(
+      targetService,
+      reservation.effectiveCount,
+    );
+      coolify.getApplication(deployment.coolify_app_uuid),
+    ]);
+    if (!sourceEnvironmentUuid) {
     }
-    }
+    const targetEnvironment = await coolify.ensureProjectEnvironment(targetProjectUuid);
+    movedInCoolify = sourceEnvironmentUuid !== targetEnvironment.uuid;
+    await withUser(userId, async (tx) => {
+      await consumeCapacity(tx, reservation.id);
+      await tx`
+        UPDATE deployments
+        SET service_id = ${targetService.id}, assigned_cpu = ${targetShare.cpus},
+            assigned_memory_mb = ${targetShare.memoryMb}, assigned_disk_gb = ${targetShare.diskGb},
+            resource_limits_applied_at = NOW(), updated_at = NOW()
+        WHERE id = ${deploymentId}
+      `;
     });
+    movedInDatabase = true;
+    reservation = null;
+    // Taşıma yeni ortamda yeniden başlatma tetikler. Eski LIVE kaydını
+    // korursak liste gerçek sağlayıcı durumunu yoklamaz ve erişilemeyen
+    // uygulama "Yayında" görünür. STARTING, sonraki liste yenilemelerinin
+    // sağlayıcıdan durumu uzlaştırmasını garanti eder.
+    await setStatus(userId, deploymentId, "STARTING");
+  } catch (error) {
+    if (didMoveInCoolify) {
+      await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)
+        .catch((rollbackError) => {
+          console.error(`[deploy] Coolify ortam geri alımı başarısız: ${rollbackError.message}`);
+        });
+    }
+    reservation = null;
+      console.error(`[deploy] kaynak geri alımı başarısız: ${rollbackError.message}`);
+    });
+      console.error(`[deploy] hedef kaynak geri alımı başarısız: ${rollbackError.message}`);
+    });
+    throw error;
+  } finally {
+    await releaseServiceMutationLocks(serviceLock.serviceIds, serviceLock.token);
   }
 
   return findDeployment(userId, deploymentId);
 }
 
+async function setStatus(userId, deploymentId, status, extra = {}) {
+  let becameLive = false;
+  const notify = await withUser(userId, async (tx) => {
+    const [before] = await tx`
+      FROM deployments d JOIN users u ON u.id = d.user_id
+      WHERE d.id = ${deploymentId}
+      FOR UPDATE OF d
+    `;
+    await tx`
+      UPDATE deployments
+      SET status = ${status},
+          last_error = ${extra.lastError ?? null},
+          -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
+          -- gerçekten yayına çıkıldığında güncellenmeli.
+          last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
+      WHERE id = ${deploymentId}
+    `;
+      : null;
+  });
 
+  // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
+  }
+  // This is intentionally once per user (entity is null): the funnel asks
+  // whether a user reached their first successful deploy, not how many ran.
+  // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
+  // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
+  return findDeployment(userId, deploymentId);
 }
 
+async function syncApplicationMetadata(userId, deployment, application) {
+  const metadata = coolify.applicationMetadata(application);
+  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  // Yönetilen GitHub/GitLab kaynaklarında Coolify'ın native anahtarı daima
+  // kapalıdır; paneldeki auto_deploy bizim yetki kontrollü webhook'umuzu açar.
+    ? undefined
+    : metadata.autoDeploy;
 
-  }
+
+  try {
+    await withUser(userId, (tx) => tx`
       UPDATE deployments
           custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
           auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
