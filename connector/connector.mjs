@@ -26,6 +26,14 @@ function validateConfiguration() {
   }
   required("CONNECTOR_REPOSITORY", repository);
   const repo = new URL(repository);
+  if (!["ssh:", "http:", "https:"].includes(repo.protocol) || !repo.hostname || !repo.pathname) {
+    throw new Error("CONNECTOR_REPOSITORY ssh://, http:// veya https:// adresi olmalı");
+  }
+  if (repo.protocol === "ssh:" && !repo.username) {
+    throw new Error("SSH repo adresinde kullanıcı adı gerekli");
+  }
+  if (repo.protocol !== "ssh:" && (repo.username || repo.password)) {
+    throw new Error("HTTP(S) repo adresinde kimlik bilgisi taşınamaz");
   }
   if (!/^[a-z0-9][a-z0-9._/-]*$/i.test(branch) || branch.includes("..") || branch.includes("//")) {
     throw new Error("CONNECTOR_BRANCH geçersiz");
@@ -63,6 +71,7 @@ async function identity() {
 }
 
 async function sync() {
+  const repo = validateConfiguration();
   const state = await identity();
   if (state.repositoryUrl !== repository) {
     throw new Error("Kayıtlı repo ile CONNECTOR_REPOSITORY farklı; yönetici yeni kayıt kodu üretmeli");
@@ -74,6 +83,10 @@ async function sync() {
     // Sabit argüman dizisi kullanılır; repo adresi hiçbir zaman shell'e verilmez.
     await execFileAsync("git", ["clone", "--mirror", repository, mirror], {
       timeout: 10 * 60_000,
+      env: {
+        ...process.env,
+        ...(repo.protocol === "ssh:" ? { GIT_SSH_COMMAND: SSH_COMMAND } : {}),
+      },
       maxBuffer: 8 * 1024 * 1024,
     });
     const ref = `refs/heads/${branch}`;
