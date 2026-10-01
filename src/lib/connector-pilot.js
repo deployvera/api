@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import sql from "../config/db.js";
@@ -52,6 +53,9 @@ function normalizeBranch(value) {
 /**
  * Bu adres yalnız Connector'ın müşteri LAN'ında kullanacağı izin girdisidir;
  * API/Coolify hiçbir zaman bu adrese bağlanmaz. Pilot yine de tek, açıkça
+ * yapılandırılmış kurum içi depoyla sınırlı olsun diye biçimi dar tutuyoruz.
+ * Public repolar için HTTP(S) desteklenir; kimlik bilgisi taşıyan URL'ler
+ * hiçbir koşulda kabul edilmez.
  */
 export function normalizePrivateRepository(value) {
   const input = String(value || "").trim();
@@ -59,8 +63,19 @@ export function normalizePrivateRepository(value) {
   try {
     url = new URL(input);
   } catch {
+    throw new ConnectorPilotError("CONNECTOR_REPOSITORY_INVALID", "Repo URL'si geçersiz");
+  }
+  if (!["ssh:", "http:", "https:"].includes(url.protocol) || !url.hostname || !url.pathname || url.password || url.hash || url.search) {
+    throw new ConnectorPilotError("CONNECTOR_REPOSITORY_INVALID", "Repo ssh://, http:// veya https:// biçiminde olmalı");
+  }
+  if (url.protocol === "ssh:" && !url.username) {
+    throw new ConnectorPilotError("CONNECTOR_REPOSITORY_INVALID", "SSH kullanıcı adı gerekli");
+  }
+  if (url.protocol !== "ssh:" && url.username) {
+    throw new ConnectorPilotError("CONNECTOR_REPOSITORY_INVALID", "HTTP(S) repo adresinde kullanıcı adı taşınamaz");
   }
   const host = url.hostname.toLowerCase();
+  const privateIpv4 = isIP(host) === 4 && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host);
   const privateName = !host.includes(".") || /\.(?:local|lan|internal|home\.arpa)$/.test(host);
   if (!privateIpv4 && !privateName) {
     throw new ConnectorPilotError(
