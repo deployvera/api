@@ -6,6 +6,7 @@ import { findService, listDeployments } from "./services.js";
 import * as coolify from "./coolify.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
+import * as gitea from "./gitea.js";
 import { sanitizeBuildLog } from "./build-log-sanitizer.js";
 import redisClient from "../config/redis.js";
 import sql from "../config/db.js";
@@ -356,6 +357,11 @@ const installationId = (value) => {
  */
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   try {
+      if (!(await internalGiteaAllowed(userId))) {
+        throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
+      }
+      return null;
+    }
     if (provider === "GITHUB") {
       const repository = await github.assertRepositoryAccess(userId, deployment.repo_url);
       const authorizedInstallationId = installationId(repository.installationId);
@@ -693,9 +699,8 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   }
   if (
   ) {
+      "RESOURCE_POOL_MAINTENANCE",
     );
-  }
-  const serviceLock = await acquireServiceMutationLocks([sourceService.id, targetService.id]);
   let reservation = null;
   let sourceEnvironmentUuid = null;
   let movedInCoolify = false;
@@ -943,6 +948,30 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   return result;
 }
 
+/** İmzalı Gitea push'u aynı repo+dalı kullanan yetkili dağıtımlara iletir. */
+  const result = { matched: targets.length, queued: 0, duplicates: 0, failed: 0 };
+  for (const target of targets) {
+    const key = `gitea:deploy-delivery:${deliveryId}:${target.deployment_id}`;
+    try {
+      const accepted = await redisClient.set(key, "processing", { NX: true, EX: 300 });
+      if (accepted !== "OK") {
+        result.duplicates += 1;
+        continue;
+      }
+      await recordEvent(target.user_id, target.deployment_id, "DEPLOY", "QUEUED", `Gitea push ${commit.slice(0, 7)}`)
+        .catch((error) => console.warn(`[gitea-webhook] olay kaydı yazılamadı: ${error.message}`));
+      await setStatus(target.user_id, target.deployment_id, "BUILDING")
+        .catch((error) => console.warn(`[gitea-webhook] deployment durumu güncellenemedi: ${error.message}`));
+      result.queued += 1;
+    } catch (error) {
+      result.failed += 1;
+      await redisClient.del(key).catch(() => {});
+      console.error(`[gitea-webhook] ${target.deployment_id} kuyruğa alınamadı: ${error.message}`);
+    }
+  }
+  return result;
+}
+
 /**
  * GitHub teslimatı kaybolursa dal HEAD'i ile Coolify geçmişini karşılaştırıp
  * eksik build'i telafi eder. Webhook hızlı yol, bu işlev dayanıklılık ağıdır.
@@ -1018,6 +1047,7 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
 
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
     deployment.coolify_app_uuid,
+    managedAutoDeploy ? false : enabled,
   );
   await withUser(userId, (tx) => tx`
     UPDATE deployments SET auto_deploy = ${Boolean(enabled)}, updated_at = NOW()
@@ -1266,7 +1296,6 @@ async function runLifecycleAction(deployment, dependencies, action) {
       // kapanmıştır. Panelin onu hâlâ LIVE göstermesine izin verme.
       wrapped.primaryStopped = action === "stop" && dependency;
       throw wrapped;
-    }
 }
 
   try {
@@ -1303,6 +1332,7 @@ export async function syncStatus(userId, deploymentId) {
     });
   }
 
+  // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
     await releaseBuildSlot(userId, deploymentId);
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
       WHERE id = (
@@ -1504,10 +1534,12 @@ export async function listRollbackOptions(userId, deploymentId) {
 }
 
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  if (internalGiteaCloneUrl(deployment.repo_url)) return "GITEA";
   if (provider === "GITHUB" && deployment.repo_url) return "GITHUB";
   if (provider === "GITLAB" && deployment.source_project_id) return "GITLAB";
   throw new DeployError(
     "COMMIT_DEPLOY_UNSUPPORTED",
+    "Commit geçmişinden dağıtım yalnız desteklenen Git sağlayıcılarında kullanılabilir",
   );
 }
 
@@ -1519,6 +1551,10 @@ export async function listRollbackOptions(userId, deploymentId) {
   }
 
   try {
+    if (provider === "GITHUB") {
+    }
+    if (provider === "GITLAB") {
+    }
   } catch (error) {
     }
     throw error;

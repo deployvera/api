@@ -87,6 +87,7 @@ import {
   pushCoordinates,
   verifyGitHubWebhookSignature,
 } from "./lib/github-deploy-webhook.js";
+import { giteaPushCoordinates, verifyGiteaWebhookSignature } from "./lib/gitea-deploy-webhook.js";
 import {
   assertPurchaseProfileComplete,
   getBillingProfile,
@@ -259,6 +260,7 @@ app.use((req, res, next) => {
 // byte dizisini görmelidir. Bu tek endpoint dışında genel JSON limiti geçerli.
 app.use("/api/webhooks/github/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use("/api/webhooks/gitlab/deploy", express.raw({ type: "application/json", limit: "1mb" }));
+app.use("/api/webhooks/gitea/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 
 function connectorError(res, error) {
   if (error instanceof ConnectorPilotError) {
@@ -562,6 +564,44 @@ router.post("/webhooks/gitlab/deploy", gitlabDeployWebhookLimiter, async (req, r
   }
 });
 
+const giteaDeployWebhookLimiter = rateLimit({
+  name: "gitea-deploy-webhook", max: 60, windowSeconds: 60, keyFrom: clientIp,
+});
+
+router.post("/webhooks/gitea/deploy", giteaDeployWebhookLimiter, async (req, res) => {
+  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  let payload;
+  try {
+    payload = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return res.status(400).json({ status: "Invalid webhook payload", code: "WEBHOOK_PAYLOAD_INVALID" });
+  }
+  const push = giteaPushCoordinates(payload);
+  if (!push) return res.status(202).json({ status: "Ignored push" });
+
+  const deliveryId = req.get("X-Gitea-Delivery");
+  if (!deliveryId || !/^[a-f0-9-]{16,}$/i.test(deliveryId)) {
+    return res.status(400).json({ status: "Invalid delivery id", code: "WEBHOOK_DELIVERY_INVALID" });
+  }
+  try {
+    if (result.failed > 0) {
+      return res.status(503).json({
+        status: "Some deployments could not be queued", code: "DEPLOYMENT_BACKEND_UNAVAILABLE",
+        queued: result.queued, failed: result.failed,
+      });
+    }
+    console.info(`[gitea-webhook] ${deliveryId} ${push.fullName}@${push.branch}: ${result.queued} kuyruk, ${result.duplicates} tekrar`);
+    return res.status(202).json({
+      status: result.queued > 0 ? "Deployment queued" : "No matching deployment",
+      queued: result.queued,
+      duplicates: result.duplicates,
+    });
+  } catch (error) {
+    console.error(`[gitea-webhook] deployment queue failed: ${error.message}`);
+    return res.status(503).json({ status: "Deployment infrastructure unavailable", code: "DEPLOYMENT_BACKEND_UNAVAILABLE" });
+  }
+});
+
 // İki BAĞIMSIZ kova gerekir: birleşik IP+hesap anahtarı, saldırgan IP
 // değiştirdiğinde aynı hesaba sınırsız deneme hakkı verirdi.
 const loginIpLimiter = rateLimit({ name: "login-ip", max: 30, windowSeconds: 900, keyFrom: clientIp });
@@ -687,6 +727,7 @@ router.post(
     socialSecurityNumber = null,
     marketingConsent = false,
   } = req.body;
+  const email = normalizeEmailAddress(rawEmail);
 
   if (!isPracticalEmailAddress(email)) {
     return res.status(400).json({ status: "Invalid email", code: "EMAIL_INVALID" });
@@ -694,18 +735,10 @@ router.post(
   if (isDisposableEmail(email)) {
     return res.status(400).json({ status: "Disposable email is not allowed", code: "EMAIL_DISPOSABLE" });
   }
-
-  if (typeof password !== "string" || password.length < MIN_LENGTH) {
-    return res.status(400).json({
-      status: `Şifre en az ${MIN_LENGTH} karakter olmalı`,
-      code: "PASSWORD_TOO_SHORT",
-      minLength: MIN_LENGTH,
     });
   }
 
   try {
-    // Şifreli sütunlarda eşitlik sorgusu çalışmaz; çakışmayı kör indeks
-    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
     const phoneHash = phoneIndex(phone);
     const nationalIdHash = nationalIdIndex(socialSecurityNumber);
 
@@ -1366,6 +1399,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   }
+
 });
 
 /** Public campaign capacity; contains no customer identity. */
@@ -1397,14 +1431,20 @@ router.get("/design-partner-pilot", async (_req, res) => {
 
   try {
     }
+    ]);
+  } catch (error) {
   }
 });
 
-/**
- *
- */
+
   try {
 
+
+  } catch (error) {
+  }
+});
+
+  try {
     });
   } catch (error) {
   }
@@ -1415,14 +1455,8 @@ router.get("/design-partner-pilot", async (_req, res) => {
   }
 });
 
-  try {
-  } catch (error) {
-  }
-});
 
 /**
- * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
- * gelir, tutar plandan okunur.
  */
 const serviceOrderLimiter = rateLimit({
   name: "service-order", max: 6, windowSeconds: 3600,
