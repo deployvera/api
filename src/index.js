@@ -1130,7 +1130,6 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
-  try {
     await mfa.verify(userId, req.body.code);
 
     // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
@@ -1431,66 +1430,19 @@ router.get("/design-partner-pilot", async (_req, res) => {
   }
 });
 
-
-
-  try {
-    }
-    ]);
-  } catch (error) {
-  }
-});
-
-
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
 /**
- *
  */
-router.post("/services/trial", requireAuth, trialIpLimiter, trialUserLimiter, reqBody(["planId"]), async (req, res) => {
-  try {
-    const service = await createTrialService(req.user.id, req.user.email, {
-      planId: req.body.planId,
-      label: req.body.label ?? null,
-      risk: trialRiskContext({ ip: clientIp(req), userAgent: req.get("user-agent") }),
-    });
-    void recordMarketingEvent(req.user.id, "trial_started", service.id);
-    const plan = await findPlan(service.plan_id);
-    void sendAdminTrialStartedMail({
-      user: req.user,
-      service,
-      planName: plan?.name?.tr ?? service.plan_id,
-      trialEndsAt: service.period_ends_at,
-    }).catch((error) => {
-      console.warn(`[mail] deneme başlangıcı yönetici bildirimi gönderilemedi: ${error.message}`);
-    });
-    res.status(201).json({ status: "Trial started", service });
-  } catch (error) {
-    if (error instanceof TrialError) {
-      return res.status(400).json({ status: error.message, code: error.code });
     }
-    console.error("[trial] başlatılamadı:", error);
-    res.status(500).json({ status: "Error starting trial", error: error.message });
-  }
-});
 
-router.get("/services/:id", requireAuth, async (req, res) => {
+
+
   try {
-    if (!service) {
-      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+      return res.status(400).json({
+      });
     }
+
+
   } catch (error) {
-    res.status(500).json({ status: "Error loading service", error: error.message });
   }
 });
 
