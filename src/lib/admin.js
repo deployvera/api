@@ -28,6 +28,10 @@ import * as iyzico from "./iyzico.js";
 const notFound = (res) => res.status(404).json({ status: "Not found" });
 
 export function requireAdmin(req, res, next) {
+  // Yalnız tam, iptal edilebilir cihaz kimliği; MobileRead bu kapıyı açamaz.
+  if (String(req.headers.authorization || "").startsWith("Mobile ")) {
+    return requireMobileAdmin(req, res, next);
+  }
   requireAuth(req, res, async () => {
     try {
       const [row] = await sql`SELECT auth_user_role(${req.user.id}) AS role`;
@@ -113,6 +117,7 @@ export function requireAdminActionReauth(req, res, next) {
       await logAdmin(req, "SENSITIVE_ACTION_AUTHORIZED", {
         targetType: "route",
         targetId: req.params?.id ?? null,
+        detail: { ...scope, ...(req.mobileDevice ? { mobileDeviceId: req.mobileDevice.id } : {}) },
       });
       return next();
     } catch (error) {
