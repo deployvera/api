@@ -602,6 +602,11 @@ export async function findDeployment(userId, deploymentId) {
     FROM deployments d JOIN services s ON s.id = d.service_id
     WHERE d.id = ${deploymentId}
   `);
+  const deployment = rows[0];
+  return deployment && {
+    commit_deploy_supported:
+      Boolean(internalGiteaCloneUrl(deployment.repo_url)),
+  };
 }
 
 /**
@@ -701,6 +706,8 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   ) {
       "RESOURCE_POOL_MAINTENANCE",
     );
+  }
+  const serviceLock = await acquireServiceMutationLocks([sourceService.id, targetService.id]);
   let reservation = null;
   let sourceEnvironmentUuid = null;
   let movedInCoolify = false;
@@ -867,7 +874,8 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
-  }
+
+  try {
 }
 
 /**
@@ -958,6 +966,9 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
         result.duplicates += 1;
         continue;
       }
+      await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
+        console.warn(`[gitea-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
+      });
       await recordEvent(target.user_id, target.deployment_id, "DEPLOY", "QUEUED", `Gitea push ${commit.slice(0, 7)}`)
         .catch((error) => console.warn(`[gitea-webhook] olay kaydı yazılamadı: ${error.message}`));
       await setStatus(target.user_id, target.deployment_id, "BUILDING")
@@ -1296,15 +1307,86 @@ async function runLifecycleAction(deployment, dependencies, action) {
       // kapanmıştır. Panelin onu hâlâ LIVE göstermesine izin verme.
       wrapped.primaryStopped = action === "stop" && dependency;
       throw wrapped;
-}
-
-  try {
-    );
     }
   }
 }
 
+  if (!ACTIONS[action]) throw new DeployError("UNKNOWN_ACTION", "Bilinmeyen işlem");
 
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (GATED_ACTIONS.has(action)) {
+    assertServiceOperable(deployment);
+  }
+
+  if (action !== "stop") await acquireBuildSlot(userId, deploymentId);
+  try {
+    const dependencies = await managedLifecycleResources(userId, deploymentId);
+    await runLifecycleAction(deployment, dependencies, action);
+    await recordEvent(
+      userId,
+      deploymentId,
+      action.toUpperCase(),
+      action === "stop" ? "FINISHED" : "QUEUED",
+    );
+  } catch (error) {
+    if (error.primaryStopped) {
+      await setStatus(userId, deploymentId, "STOPPED").catch(() => {});
+      await recordEvent(
+        userId,
+        deploymentId,
+        action.toUpperCase(),
+        "FAILED",
+        "Ana uygulama durdu; bağlı kaynaklardan en az biri yönetilemedi.",
+      ).catch(() => {});
+    }
+    if (action !== "stop") await releaseBuildSlot(userId, deploymentId);
+    throw error;
+  }
+  if (action === "stop") await releaseBuildSlot(userId, deploymentId);
+
+  // Coolify'da start/restart bir dağıtım kuyruğa alıyor, konteyneri anında
+  // ayağa kaldırmıyor. Durumu QUEUED yapıyoruz ki panel yoklamayı sürdürsün
+  // ve gerçek ilerleme syncStatus üzerinden gelsin.
+  return setStatus(userId, deploymentId, action === "stop" ? "STOPPED" : "QUEUED");
+}
+
+/**
+ * Bir hizmetin çalışan tüm dağıtımlarını en iyi çaba ile durdurur.
+ *
+ * Hizmet askıya alındığında (yönetici elle ya da ödeme gecikmesi yüzünden
+ * cron) müşteri konteynerleri kullanmaya devam edemesin diye çağrılıyor.
+ * Coolify'a ulaşılamayan bir dağıtım diğerlerini engellemesin diye
+ * `allSettled` kullanılıyor — durum değişikliği veritabanında kalıcı
+ * olmalı, dış servisin o an ayakta olmasına bağlı olmamalı.
+ */
+export async function stopAllForService(userId, serviceId) {
+  const rows = await withUser(userId, (tx) => tx`
+  `);
+  const targets = rows.filter((d) => !["STOPPED", "FAILED"].includes(d.status));
+
+  const results = await Promise.allSettled(
+    targets.map((d) => control(userId, d.id, "stop")),
+  );
+  results.forEach((result, index) => {
+    if (result.status === "rejected") {
+      console.warn(`[deploy] durdurulamadı (${targets[index].id}): ${result.reason?.message}`);
+    }
+  });
+
+/**
+ * Coolify'daki gerçek durumu okuyup bizim kaydı günceller.
+ *
+ * Yalnızca uygulama durumuna bakmak yetmiyor ve bu bir tuzak: Coolify'da
+ * "start" çağrısı konteyneri başlatmakla kalmıyor, tam bir dağıtım kuyruğa
+ * alıyor ("Deployment request queued"). O dağıtım sürerken uygulama hâlâ
+ * `exited` görünüyor. Sadece ona bakan bir eşleme, işlem daha başlamadan
+ * "durduruldu" der; panel de geçiş hali kalmadı sanıp yoklamayı bırakır ve
+ * konteyner ayağa kalksa bile ekran güncellenmez.
+ *
+ * Bu yüzden önce son DAĞITIM kaydına bakıyoruz (sırada/sürüyor/bitti),
+ * uygulama durumunu ancak dağıtım bittiğinde belirleyici sayıyoruz.
+ */
 export async function syncStatus(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -1550,8 +1632,6 @@ export async function listRollbackOptions(userId, deploymentId) {
     throw new DeployError("COMMIT_DEPLOY_UNSUPPORTED", "Bu kaynak türünde commit seçilemez");
   }
 
-  try {
-    if (provider === "GITHUB") {
     }
     if (provider === "GITLAB") {
     }
@@ -1564,8 +1644,14 @@ export async function listRollbackOptions(userId, deploymentId) {
 async function resolveRepositoryCommit(userId, deployment, ref) {
   const provider = commitProvider(deployment);
   try {
+    if (provider === "GITHUB") return await github.repositoryCommit(userId, deployment.repo_url, ref);
+    if (provider === "GITLAB") return await gitlab.repositoryCommit(userId, deployment.source_project_id, ref);
+    return await gitea.repositoryCommit(deployment.repo_url, ref);
   } catch (error) {
       throw new DeployError(
+        ["GITEA_UNAVAILABLE", "GITEA_NOT_CONFIGURED"].includes(error.code)
+          ? error.code
+          : ["GITHUB_REPO_FORBIDDEN", "GITLAB_REPO_FORBIDDEN", "GITEA_REPO_FORBIDDEN"].includes(error.code)
           ? error.code
           : "COMMIT_NOT_FOUND",
         error.message,
@@ -1586,6 +1672,7 @@ export async function deployRepositoryCommit(userId, deploymentId, ref) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
+  await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
     throw new DeployError("COMMIT_DEPLOY_UNSUPPORTED", "Bu kaynak türünde commit seçilemez");
   }
