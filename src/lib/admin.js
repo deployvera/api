@@ -234,6 +234,8 @@ export const listServices = ({ limit = 100, offset = 0, status = null } = {}) =>
   sql`SELECT * FROM admin_list_services(${limit}, ${offset}, ${status})`;
 
 
+export const listDatabases = () => sql`SELECT * FROM admin_database_inventory()`;
+
 export const listInvoices = ({ limit = 100, offset = 0, status = null } = {}) =>
   sql`SELECT * FROM admin_list_invoices(${limit}, ${offset}, ${status})`;
 
