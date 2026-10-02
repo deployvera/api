@@ -739,6 +739,7 @@ router.post(
   }
 
   try {
+    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
     const phoneHash = phoneIndex(phone);
     const nationalIdHash = nationalIdIndex(socialSecurityNumber);
 
@@ -1392,14 +1393,16 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+  try {
+    res.json({
     });
   }
 });
 
+});
 
   }
 
-});
 });
 
 /** Public campaign capacity; contains no customer identity. */
@@ -1446,18 +1449,12 @@ router.get("/design-partner-pilot", async (_req, res) => {
   }
 });
 
-});
-
-/**
- *
- */
   try {
   } catch (error) {
   }
 });
 
 /**
- * 14 günlük ücretsiz deneme açar.
  *
  */
 router.post("/services/trial", requireAuth, trialIpLimiter, trialUserLimiter, reqBody(["planId"]), async (req, res) => {
