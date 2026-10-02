@@ -439,6 +439,17 @@ export function applicationMetadata(application) {
   };
 }
 
+/** Yeni bir kaynak adayı, çalışan uygulamanın derleme modunu aynen kullanır. */
+export function applicationBuildSettings(application) {
+  const exposedPort = Number(String(application?.ports_exposes || "").split(",")[0]);
+  return {
+    buildPack: String(application?.build_pack || "nixpacks"),
+    isStatic,
+    publishDirectory: application?.publish_directory || undefined,
+    port: isStatic ? 80 : (Number.isInteger(exposedPort) && exposedPort > 0 ? exposedPort : 3000),
+  };
+}
+
 /**
  * Herkese açık bir git deposundan uygulama oluşturur.
  *
@@ -460,6 +471,7 @@ export function applicationMetadata(application) {
   diskGb,
   resourcePool = false,
   cgroupParent,
+  autoDeploy = true,
 }) {
     method: "POST",
     body: {
@@ -473,6 +485,7 @@ export function applicationMetadata(application) {
       // süreci bütün düğümü düşürür.
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
+      is_auto_deploy_enabled: Boolean(autoDeploy),
     },
 }
 

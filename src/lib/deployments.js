@@ -22,6 +22,8 @@ import { lifecycleTargets } from "./deployment-lifecycle.js";
 import { deploymentHistoryContainsCommit } from "./github-deploy-webhook.js";
 import {
   deploymentResourceShare,
+  serviceCgroupParent,
+  serviceResourcePoolActive,
   serviceResourcePoolMutationsBlocked,
 } from "./deployment-resources.js";
 import {
@@ -674,6 +676,9 @@ export async function updateDeployment(userId, deploymentId, input) {
  * Destek ekibinin müşterinin yerine değiştirebileceği kaynaklar bilinçli
  * olarak public veya kurum içi Gitea ile sınırlıdır. Özel GitHub/GitLab
  * bağlantıları müşterinin OAuth yetkisidir; bir yönetici bu yetkiyi devralıp
+ * başka özel depoya yönlendiremez. Coolify API, GitHub App ile oluşturulmuş
+ * mevcut bir uygulamanın kaynak türünü public/Gitea'ya dönüştürmez; bunun
+ * yerine ayrı bir Gitea dağıtımı oluşturulmalıdır.
  */
 export async function updateAdminPublicDeploymentSource(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
@@ -691,8 +696,16 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
 
   const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
   const githubToGitea = provider === "GITHUB" && internalGiteaSource;
+  if (githubToGitea && (repoChanged || branchChanged)) {
+    throw new DeployError(
+      "REPOSITORY_CHANGE_UNSUPPORTED",
+      "GitHub App uygulaması Gitea kaynağına yerinde dönüştürülemez; Gitea geçişini başlatın",
+    );
+  }
+  if (provider !== "PUBLIC" && (repoChanged || branchChanged)) {
     throw new DeployError(
       "ADMIN_PRIVATE_SOURCE_FORBIDDEN",
+      "Özel GitHub/GitLab kaynağı yönetici tarafından değiştirilemez",
     );
   }
   if (internalGiteaSource) {
@@ -723,8 +736,200 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
   await withUser(userId, (tx) => tx`
     UPDATE deployments
     SET name = ${name}, repo_url = ${repoUrl}, branch = ${branch},
+        source_provider = ${provider},
+        source_project_id = ${deployment.source_project_id},
+        source_installation_id = ${deployment.source_installation_id},
+        updated_at = NOW()
     WHERE id = ${deploymentId}
   `);
+  return findDeployment(userId, deploymentId);
+}
+
+const sourceMigrationOpenStates = ["BUILDING", "READY", "CUTTING_OVER"];
+
+function migrationDomains(application, deployment) {
+  const domains = coolify.applicationMetadata(application).domains || [];
+  if (domains.length) return domains;
+  return [deployment.domain, deployment.custom_domain]
+    .filter(Boolean)
+    .map((value) => String(value));
+}
+
+async function findSourceMigration(userId, deploymentId) {
+  const rows = await withUser(userId, (tx) => tx`
+    SELECT * FROM deployment_source_migrations
+    WHERE deployment_id = ${deploymentId}
+    ORDER BY created_at DESC
+    LIMIT 1
+  `);
+  return rows[0] || null;
+}
+
+/**
+ * Coolify GitHub App kaynağını public/Gitea kaynağına yerinde çeviremiyor.
+ * Bu yüzden önce alan adı olmayan bir aday kurulur; çalıştığı görüldükten sonra
+ * alan adları tek kesitte adaya aktarılır. Eski uygulama silinmez, yalnız
+ * durdurulur; gerektiğinde Coolify üzerinden incelenebilir.
+ */
+export async function startAdminGiteaSourceMigration(userId, deploymentId, input) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
+    throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken kaynak geçirilemez");
+  }
+  if (!internalGiteaCloneUrl(normalizeRepoUrl(input.repoUrl))) {
+    throw new DeployError("SOURCE_MIGRATION_TARGET_INVALID", "Geçiş hedefi kurum içi Gitea deposu olmalı");
+  }
+  if (!(await internalGiteaAllowed(userId))) {
+    throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
+  }
+  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  if (provider === "PUBLIC") {
+    throw new DeployError("SOURCE_MIGRATION_UNNEEDED", "Bu kaynak zaten doğrudan düzenlenebilir");
+  }
+  const current = await findSourceMigration(userId, deploymentId);
+  if (current && sourceMigrationOpenStates.includes(current.status)) {
+    throw new DeployError("SOURCE_MIGRATION_IN_PROGRESS", "Bu dağıtım için zaten açık bir kaynak geçişi var");
+  }
+
+  const repoUrl = normalizeRepoUrl(input.repoUrl);
+  const branch = normalizeBranch(input.branch);
+  const service = await findService(userId, deployment.service_id);
+    throw new DeployError("SERVICE_INACTIVE", "Hizmet etkin değil");
+  }
+  const serviceLock = await acquireServiceMutationLocks([service.id]);
+  let candidateUuid = null;
+  let migrationId = null;
+  try {
+      coolify.getApplication(deployment.coolify_app_uuid),
+      ensureProject(userId, service),
+    ]);
+    const settings = coolify.applicationBuildSettings(sourceApplication);
+    const sourceDomains = migrationDomains(sourceApplication, deployment);
+    if (!sourceDomains.length) {
+      throw new DeployError("SOURCE_MIGRATION_DOMAIN_MISSING", "Geçirilecek alan adı bulunamadı");
+    }
+    const resourcePool = serviceResourcePoolActive(service);
+    const candidate = await coolify.createPublicApplication({
+      projectUuid,
+      name: `${buildSlug(deployment.name)}-gitea-${crypto.randomBytes(3).toString("hex")}`,
+      repoUrl: repositoryCloneUrl(repoUrl),
+      branch,
+      ...settings,
+      cpus: deployment.assigned_cpu,
+      memoryMb: deployment.assigned_memory_mb,
+      diskGb: deployment.assigned_disk_gb,
+      resourcePool,
+      ...(resourcePool ? { cgroupParent: serviceCgroupParent(service.id) } : {}),
+      autoDeploy: false,
+    });
+    candidateUuid = candidate?.uuid;
+
+    const envs = await coolify.listEnvs(deployment.coolify_app_uuid);
+    for (const env of Array.isArray(envs) ? envs : []) {
+      if (typeof env?.key !== "string" || typeof env?.value !== "string") {
+        throw new DeployError("SOURCE_MIGRATION_ENV_COPY_FAILED", "Mevcut ortam değişkenleri güvenle kopyalanamadı");
+      }
+    }
+    const candidateApplication = await coolify.getApplication(candidateUuid);
+    const candidateDomains = migrationDomains(candidateApplication, { domain: null, custom_domain: null });
+    const [migration] = await withUser(userId, (tx) => tx`
+      INSERT INTO deployment_source_migrations (
+        deployment_id, user_id, candidate_app_uuid, source_repo_url, source_branch,
+        source_domains, candidate_domains, status
+      ) VALUES (
+        ${deployment.id}, ${userId}, ${candidateUuid}, ${repoUrl}, ${branch},
+        ${sourceDomains}, ${candidateDomains}, ${"BUILDING"}
+      )
+      RETURNING *
+    `);
+    migrationId = migration.id;
+    return { ...migration, temporary_domain: candidateDomains[0] || null };
+  } catch (error) {
+    if (migrationId) {
+      await withUser(userId, (tx) => tx`
+        DELETE FROM deployment_source_migrations WHERE id = ${migrationId}
+      `).catch(() => {});
+    }
+    if (candidateUuid) await coolify.deleteApplication(candidateUuid).catch(() => {});
+    throw error;
+  } finally {
+    await releaseServiceMutationLocks(serviceLock.serviceIds, serviceLock.token);
+  }
+}
+
+export async function getAdminSourceMigration(userId, deploymentId) {
+  const migration = await findSourceMigration(userId, deploymentId);
+  if (!migration || !sourceMigrationOpenStates.includes(migration.status)) return migration;
+  const candidate = await coolify.getApplication(migration.candidate_app_uuid);
+  if (nextStatus !== migration.status) {
+    await withUser(userId, (tx) => tx`
+      UPDATE deployment_source_migrations SET status = ${nextStatus}, updated_at = NOW()
+      WHERE id = ${migration.id}
+    `);
+  }
+  return { ...migration, status: nextStatus, temporary_domain: migration.candidate_domains?.[0] || null };
+}
+
+export async function completeAdminSourceMigration(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  const migration = await getAdminSourceMigration(userId, deploymentId);
+  if (!migration) throw new DeployError("SOURCE_MIGRATION_NOT_FOUND", "Açık kaynak geçişi bulunamadı");
+  if (migration.status !== "READY") {
+    throw new DeployError("SOURCE_MIGRATION_NOT_READY", "Gitea adayı henüz çalışır durumda değil");
+  }
+  const domains = Array.isArray(migration.source_domains) ? migration.source_domains : [];
+
+  const serviceLock = await acquireServiceMutationLocks([deployment.service_id]);
+  let sourceDomainsRemoved = false;
+  let candidateDomainsSet = false;
+  try {
+    await withUser(userId, (tx) => tx`
+      UPDATE deployment_source_migrations SET status = ${"CUTTING_OVER"}, updated_at = NOW()
+      WHERE id = ${migration.id}
+    `);
+    await coolify.setApplicationDomains(deployment.coolify_app_uuid, []);
+    sourceDomainsRemoved = true;
+    await coolify.setApplicationDomains(migration.candidate_app_uuid, domains);
+    candidateDomainsSet = true;
+    await coolify.setApplicationAutoDeploy(migration.candidate_app_uuid, false);
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments
+      SET repo_url = ${migration.source_repo_url}, branch = ${migration.source_branch},
+          coolify_app_uuid = ${migration.candidate_app_uuid}, source_provider = ${"PUBLIC"},
+          source_project_id = NULL, source_installation_id = NULL,
+          source_deploy_key_id = NULL, source_webhook_id = NULL,
+          source_webhook_secret_hash = NULL, coolify_private_key_uuid = NULL,
+          auto_deploy = TRUE, status = ${"LIVE"}, last_error = NULL, updated_at = NOW()
+      WHERE id = ${deployment.id}
+    `);
+    await withUser(userId, (tx) => tx`
+      UPDATE deployment_source_migrations
+      SET status = ${"COMPLETED"}, completed_at = NOW(), updated_at = NOW()
+      WHERE id = ${migration.id}
+    `);
+  } catch (error) {
+    if (candidateDomainsSet) {
+      await coolify.setApplicationDomains(migration.candidate_app_uuid, migration.candidate_domains || [])
+        .catch((rollbackError) => console.error(`[deploy] Gitea aday alan adı geri alınamadı: ${rollbackError.message}`));
+    }
+    if (sourceDomainsRemoved) {
+      await coolify.setApplicationDomains(deployment.coolify_app_uuid, domains)
+        .catch((rollbackError) => console.error(`[deploy] eski alan adı geri alınamadı: ${rollbackError.message}`));
+    }
+    await withUser(userId, (tx) => tx`
+      UPDATE deployment_source_migrations
+      SET status = ${"FAILED"}, last_error = ${error.message}, updated_at = NOW()
+      WHERE id = ${migration.id}
+    `).catch(() => {});
+    throw error;
+  } finally {
+    await releaseServiceMutationLocks(serviceLock.serviceIds, serviceLock.token);
+  }
+  await coolify.stopApplication(deployment.coolify_app_uuid).catch((error) => {
+    console.warn(`[deploy] eski kaynak geçiş sonrası durdurulamadı: ${error.message}`);
+  });
   return findDeployment(userId, deploymentId);
 }
 
@@ -799,6 +1004,11 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     });
     movedInDatabase = true;
     reservation = null;
+    // Taşıma yeni ortamda yeniden başlatma tetikler. Eski LIVE kaydını
+    // korursak liste gerçek sağlayıcı durumunu yoklamaz ve erişilemeyen
+    // uygulama "Yayında" görünür. STARTING, sonraki liste yenilemelerinin
+    // sağlayıcıdan durumu uzlaştırmasını garanti eder.
+    await setStatus(userId, deploymentId, "STARTING");
   } catch (error) {
     if (didMoveInCoolify) {
       await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)
@@ -890,10 +1100,6 @@ async function syncApplicationMetadata(userId, deployment, application) {
  * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
  * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
-  if (serviceResourcePoolMutationsBlocked({
-    resource_pool_state: deployment.service_resource_pool_state,
-    disk_pool_state: deployment.service_disk_pool_state,
-  })) {
     throw new DeployError(
       "RESOURCE_POOL_MAINTENANCE",
       "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
@@ -1229,6 +1435,7 @@ function assertCustomDomainEligible(deployment) {
     throw error;
   }
 
+  if (deployment.custom_domain === canonical) {
   }
 
   await redisClient.set(
@@ -1430,8 +1637,10 @@ export async function stopAllForService(userId, serviceId) {
 
   const results = await Promise.allSettled(
     targets.map((d) => control(userId, d.id, "stop")),
+  );
   results.forEach((result, index) => {
     if (result.status === "rejected") {
+      console.warn(`[deploy] durdurulamadı (${targets[index].id}): ${result.reason?.message}`);
     }
   });
   return results;
@@ -1477,7 +1686,6 @@ export async function syncStatus(userId, deploymentId) {
     });
   }
 
-  // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
     await releaseBuildSlot(userId, deploymentId);
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
       WHERE id = (
@@ -1699,6 +1907,8 @@ export async function listRollbackOptions(userId, deploymentId) {
   // bağlanma hatası verirken aynı kaydın deploy işlemi çalışıyordu.
   await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
+  try {
+    if (provider === "GITHUB") {
     }
     if (provider === "GITLAB") {
     }

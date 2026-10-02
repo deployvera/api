@@ -738,16 +738,6 @@ router.post(
     });
   }
 
-  try {
-    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
-    const phoneHash = phoneIndex(phone);
-    const nationalIdHash = nationalIdIndex(socialSecurityNumber);
-
-    const [{ auth_identity_exists: exists }] = await sql`
-      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
-    `;
-
-    if (exists) {
       return res.status(400).json({
         status: "User already exists",
         code: "IDENTITY_TAKEN",
@@ -1392,87 +1382,66 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-  try {
-    res.json({
-    });
-  }
-});
 
-});
+/**
+ */
 
-  }
-
-});
-
-/** Public campaign capacity; contains no customer identity. */
-router.get("/design-partner-pilot", async (_req, res) => {
-  try {
-    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
-  } catch (error) {
-    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
-  }
-});
 
   try {
   } catch (error) {
   }
 });
 
+  try {
+  } catch (error) {
+    }
+  }
+});
 
-
-
-
-
-
+});
 
   try {
+  }
+});
 
+  try {
+    }
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
   }
 });
 
 /**
  */
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+
+  } catch (error) {
+  }
+});
+
+/**
+ */
+
     }
 
-
-
   try {
-      return res.status(400).json({
-      });
-    }
-
-
   } catch (error) {
   }
 });
-
-/**
- * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
- * gelir, tutar plandan okunur.
- */
-const serviceOrderLimiter = rateLimit({
-  name: "service-order", max: 6, windowSeconds: 3600,
-  keyFrom: (req) => req.user.id,
-});
-
-/**
- * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
- * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
- * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
- */
-async function requirePrivilegedAccountUnlock(req, res, next) {
-  try {
-    if (role !== "admin") return next();
-    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
-    return res.status(403).json({
-      status: "Admin account must unlock the management area first",
-      code: "ADMIN_UNLOCK_REQUIRED",
-    });
-  } catch (error) {
-    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
-    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
-  }
-}
 
 router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
   const { planId, billingCycle, label } = req.body;
