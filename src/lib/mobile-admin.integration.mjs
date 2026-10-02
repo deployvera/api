@@ -8,6 +8,7 @@ const mobile = await import("./admin-mobile.js");
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), database: process.env.DB_NAME,
   user: process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
 const base = "http://127.0.0.1:15839/api";
+const server = spawn(process.execPath, ["src/index.js"], { env: { ...process.env, PORT: "15839", BILLING_CRON_ENABLED: "false", ADMIN_PUSH_ENABLED: "false" }, stdio: ["ignore", "pipe", "pipe"] });
 let logs = ""; server.stdout.on("data", (v) => { logs = (logs + v).slice(-3000); }); server.stderr.on("data", (v) => { logs = (logs + v).slice(-3000); });
 let ids = [];
   const response = await fetch(base + path, { method, headers: { Authorization: `${read ? "MobileRead" : "Mobile"} ${token}`,
@@ -22,6 +23,10 @@ try {
   const dashboard = await request("/mobile/admin/dashboard", enrolled.dashboardToken, "GET", undefined, undefined, true);
   assert.equal(dashboard.status, 200); assert.ok("users" in dashboard.body.counts); assert.equal("revenue_total" in dashboard.body.counts, false);
   assert.equal((await request("/admin/users", enrolled.dashboardToken, "GET", undefined, undefined, true)).status, 404);
+  assert.equal((await request("/mobile/admin/push", enrolled.dashboardToken, "GET", undefined, undefined, true)).status, 200);
+  assert.equal((await request("/mobile/admin/push", enrolled.dashboardToken, "PUT", { token: "ExpoPushToken[test_token_123456]" }, undefined, true)).status, 401);
+  assert.equal((await request("/mobile/admin/push", enrolled.token, "PUT", { token: "ExpoPushToken[test_token_123456]" })).status, 401);
+  assert.equal((await request("/mobile/admin/push", enrolled.token, "PUT", { token: "ExpoPushToken[test_token_123456]" }, pushGrant.body.token)).status, 200);
   }
   const target = `/admin/users/${ids[1]}/status`;
   assert.equal((await request(target, enrolled.token, "POST", { status: "ACTIVE" })).status, 401);

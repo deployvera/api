@@ -43,6 +43,7 @@ export const dashboardCounts = (counts) => Object.fromEntries([
     await tx`UPDATE admin_mobile_pairings SET consumed_at = now() WHERE id = ${pairing.id}`;
     await tx`
       UPDATE admin_mobile_devices
+      SET revoked_at = now(), revoked_reason = 'REPLACED_BY_NEW_DEVICE', push_token = NULL
       WHERE admin_id = ${pairing.admin_id} AND revoked_at IS NULL
     `;
     const [created] = await tx`
@@ -104,6 +105,7 @@ export async function createDashboardSession(req) {
 export async function revokeOwnDevice(req) {
   await sql`
     UPDATE admin_mobile_devices
+    SET revoked_at = now(), revoked_reason = 'REVOKED_FROM_DEVICE', push_token = NULL
     WHERE id = ${req.mobileDevice.id} AND admin_id = ${req.admin.id} AND revoked_at IS NULL
   `;
 }

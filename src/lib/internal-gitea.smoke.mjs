@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 
 process.env.INTERNAL_GITEA_PUBLIC_ORIGIN = "http://192.168.10.7:81";
+process.env.INTERNAL_GITEA_CLONE_ORIGIN = "http://ubuntu.example.ts.net:8092";
 
 const publicUrl = "http://192.168.10.7:81/acme/control-panel.git";
 assert.equal(normalizeRepositoryUrl(publicUrl), "http://192.168.10.7:81/acme/control-panel");
+assert.equal(repositoryCloneUrl(normalizeRepositoryUrl(publicUrl)), "http://ubuntu.example.ts.net:8092/acme/control-panel.git");
 assert.equal(normalizeRepositoryUrl("https://github.com/openai/openai-node.git"), "https://github.com/openai/openai-node");
 assert.throws(
   () => normalizeRepositoryUrl("http://192.168.10.8:81/acme/control-panel.git"),

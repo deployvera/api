@@ -1,0 +1,79 @@
+import sql from "../config/db.js";
+import { withUser } from "./db-context.js";
+
+export const validPushToken = (token) => typeof token === "string" && /^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]{10,200}\]$/.test(token);
+}
+
+export async function registerPush(deviceId, token) {
+  if (token !== null && !validPushToken(token)) return false;
+  await sql.begin(async (tx) => {
+    if (token) await tx`UPDATE admin_mobile_devices SET push_token = NULL WHERE push_token = ${token} AND id <> ${deviceId}`;
+    await tx`UPDATE admin_mobile_devices SET push_token = ${token}, push_registered_at = now() WHERE id = ${deviceId} AND revoked_at IS NULL`;
+  });
+  return true;
+}
+export async function pushStatus(deviceId) {
+  const [device] = await sql`SELECT push_token IS NOT NULL AS enabled, push_registered_at FROM admin_mobile_devices WHERE id = ${deviceId}`;
+  const [latest] = await sql`SELECT status, last_error, created_at FROM admin_mobile_push_queue WHERE device_id = ${deviceId} ORDER BY created_at DESC LIMIT 1`;
+  return { ...device, latest: latest || null };
+}
+export async function enqueueTest(deviceId) {
+  await sql`INSERT INTO admin_mobile_push_queue(device_id, kind) SELECT id, 'TEST' FROM admin_mobile_devices WHERE id = ${deviceId} AND revoked_at IS NULL AND push_token IS NOT NULL`;
+}
+
+async function expoRequest(endpoint, body) {
+  const response = await fetch(`https://exp.host/--/api/v2/push/${endpoint}`, {
+    method: "POST", signal: AbortSignal.timeout(12_000),
+    headers: { "Content-Type": "application/json", ...(process.env.EXPO_ACCESS_TOKEN ? { Authorization: `Bearer ${process.env.EXPO_ACCESS_TOKEN}` } : {}) },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(`PUSH_HTTP_${response.status}`);
+  return response.json();
+}
+
+export async function deliverPushQueue() {
+  // Row locks keep multiple API replicas from sending the same queued event.
+  await sql.begin(async (tx) => {
+    const events = await tx`SELECT q.*, d.admin_id, d.push_token, d.revoked_at FROM admin_mobile_push_queue q
+      JOIN admin_mobile_devices d ON d.id = q.device_id
+      WHERE q.status IN ('QUEUED','ACCEPTED') AND q.next_attempt_at <= now()
+      ORDER BY q.created_at LIMIT 10 FOR UPDATE OF q SKIP LOCKED`;
+    for (const event of events) {
+      const [admin] = await withUser(event.admin_id, (ctx) => ctx`SELECT role, status FROM users WHERE id = ${event.admin_id}`);
+      if (event.revoked_at || !event.push_token || admin?.role !== "admin" || admin.status !== "ACTIVE") {
+        await tx`UPDATE admin_mobile_push_queue SET status = 'CANCELLED' WHERE id = ${event.id}`;
+        continue;
+      }
+      try {
+        const receipt = event.status === "ACCEPTED";
+        const result = receipt ? response.data?.[event.receipt_id] : response.data;
+        if (!result && receipt && Date.now() - new Date(event.created_at).getTime() < 24 * 60 * 60_000) {
+          await tx`UPDATE admin_mobile_push_queue SET next_attempt_at = now() + interval '15 minutes' WHERE id = ${event.id}`;
+          continue;
+        }
+        if (result?.status !== "ok") {
+          const code = result?.details?.error || "PUSH_REJECTED";
+          if (code === "DeviceNotRegistered") await tx`UPDATE admin_mobile_devices SET push_token = NULL WHERE id = ${event.device_id} AND push_token = ${event.push_token}`;
+          throw new Error(code);
+        }
+        if (!receipt && !result.id) throw new Error("PUSH_RECEIPT_MISSING");
+        await tx`UPDATE admin_mobile_push_queue SET status = ${receipt ? "DELIVERED" : "ACCEPTED"},
+          receipt_id = ${result.id || event.receipt_id}, last_error = NULL, attempts = attempts + 1,
+          next_attempt_at = now() + interval '15 minutes' WHERE id = ${event.id}`;
+      } catch (error) {
+        const code = /^[A-Za-z0-9_]+$/.test(error.message) ? error.message.slice(0, 80) : "PUSH_NETWORK_ERROR";
+        const permanent = ["DeviceNotRegistered", "InvalidCredentials", "MismatchSenderId", "MessageTooBig"].includes(code) || event.attempts >= 5;
+        await tx`UPDATE admin_mobile_push_queue SET status = ${permanent ? "FAILED" : event.status},
+          attempts = attempts + 1, last_error = ${code}, next_attempt_at = now() + interval '2 minutes' WHERE id = ${event.id}`;
+      }
+    }
+    await tx`DELETE FROM admin_mobile_push_queue WHERE created_at < now() - interval '30 days' AND status NOT IN ('QUEUED','ACCEPTED')`;
+  });
+}
+export function scheduleAdminPush() {
+  if (process.env.ADMIN_PUSH_ENABLED === "false") return;
+  let running = false;
+  const run = async () => { if (running) return; running = true;
+    try { await deliverPushQueue(); } catch { console.error("[admin-push] queue unavailable"); } finally { running = false; } };
+  void run();
+}
