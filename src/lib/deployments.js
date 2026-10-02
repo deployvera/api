@@ -1376,12 +1376,12 @@ export async function stopAllForService(userId, serviceId) {
 
   const results = await Promise.allSettled(
     targets.map((d) => control(userId, d.id, "stop")),
-  );
   results.forEach((result, index) => {
     if (result.status === "rejected") {
-      console.warn(`[deploy] durdurulamadı (${targets[index].id}): ${result.reason?.message}`);
     }
   });
+  return results;
+}
 
 /**
  * Coolify'daki gerçek durumu okuyup bizim kaydı günceller.
@@ -1640,6 +1640,10 @@ export async function listRollbackOptions(userId, deploymentId) {
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
     throw new DeployError("COMMIT_DEPLOY_UNSUPPORTED", "Bu kaynak türünde commit seçilemez");
   }
+  // Eski GitHub kayıtlarında Coolify kurulum kimliği ilk commit listesinden
+  // önce de onarılabilmeli; aksi halde listeleme gereksiz yere yeniden
+  // bağlanma hatası verirken aynı kaydın deploy işlemi çalışıyordu.
+  await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
     }
     if (provider === "GITLAB") {
