@@ -6,6 +6,13 @@ const pairingCode = () => crypto.randomBytes(18).toString("base64url");
 const deviceToken = () => crypto.randomBytes(32).toString("base64url");
   const code = pairingCode();
   const replacedPending = await sql.begin(async (tx) => {
+    const [previous] = await tx`
+      SELECT EXISTS(
+        SELECT 1 FROM admin_mobile_pairings
+        WHERE admin_id = ${adminId} AND consumed_at IS NULL AND expires_at > now()
+      ) AS active
+    `;
+    await tx`
       DELETE FROM admin_mobile_pairings
       WHERE admin_id = ${adminId} OR expires_at <= now() OR consumed_at IS NOT NULL
     `;
@@ -13,6 +20,7 @@ const deviceToken = () => crypto.randomBytes(32).toString("base64url");
       INSERT INTO admin_mobile_pairings (admin_id, code_hash, expires_at)
       VALUES (${adminId}, ${hash(code)}, now() + interval '10 minutes')
     `;
+    return Boolean(previous?.active);
   });
   return { code, expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(), replacedPending };
 }
