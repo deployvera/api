@@ -674,6 +674,9 @@ export async function updateDeployment(userId, deploymentId, input) {
  * Destek ekibinin müşterinin yerine değiştirebileceği kaynaklar bilinçli
  * olarak public veya kurum içi Gitea ile sınırlıdır. Özel GitHub/GitLab
  * bağlantıları müşterinin OAuth yetkisidir; bir yönetici bu yetkiyi devralıp
+ * başka özel depoya yönlendiremez. Coolify API, GitHub App ile oluşturulmuş
+ * mevcut bir uygulamanın kaynak türünü public/Gitea'ya dönüştürmez; bunun
+ * yerine ayrı bir Gitea dağıtımı oluşturulmalıdır.
  */
 export async function updateAdminPublicDeploymentSource(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
@@ -691,8 +694,15 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
 
   const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
   const githubToGitea = provider === "GITHUB" && internalGiteaSource;
+  if (githubToGitea && (repoChanged || branchChanged)) {
+    throw new DeployError(
+      "REPOSITORY_CHANGE_UNSUPPORTED",
+    );
+  }
+  if (provider !== "PUBLIC" && (repoChanged || branchChanged)) {
     throw new DeployError(
       "ADMIN_PRIVATE_SOURCE_FORBIDDEN",
+      "Özel GitHub/GitLab kaynağı yönetici tarafından değiştirilemez",
     );
   }
   if (internalGiteaSource) {
@@ -723,6 +733,10 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
   await withUser(userId, (tx) => tx`
     UPDATE deployments
     SET name = ${name}, repo_url = ${repoUrl}, branch = ${branch},
+        source_provider = ${provider},
+        source_project_id = ${deployment.source_project_id},
+        source_installation_id = ${deployment.source_installation_id},
+        updated_at = NOW()
     WHERE id = ${deploymentId}
   `);
   return findDeployment(userId, deploymentId);
@@ -799,6 +813,11 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     });
     movedInDatabase = true;
     reservation = null;
+    // Taşıma yeni ortamda yeniden başlatma tetikler. Eski LIVE kaydını
+    // korursak liste gerçek sağlayıcı durumunu yoklamaz ve erişilemeyen
+    // uygulama "Yayında" görünür. STARTING, sonraki liste yenilemelerinin
+    // sağlayıcıdan durumu uzlaştırmasını garanti eder.
+    await setStatus(userId, deploymentId, "STARTING");
   } catch (error) {
     if (didMoveInCoolify) {
       await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)
@@ -1229,6 +1248,7 @@ function assertCustomDomainEligible(deployment) {
     throw error;
   }
 
+  if (deployment.custom_domain === canonical) {
   }
 
   await redisClient.set(
