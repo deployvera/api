@@ -671,6 +671,58 @@ export async function updateDeployment(userId, deploymentId, input) {
 }
 
 /**
+ * Destek ekibinin müşterinin yerine değiştirebileceği kaynaklar bilinçli
+ * olarak public veya kurum içi Gitea ile sınırlıdır. Özel GitHub/GitLab
+ * bağlantıları müşterinin OAuth yetkisidir; bir yönetici bu yetkiyi devralıp
+ */
+export async function updateAdminPublicDeploymentSource(userId, deploymentId, input) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+
+  const name = normalizeDeploymentName(input.name);
+  const repoUrl = normalizeRepoUrl(input.repoUrl);
+  const branch = normalizeBranch(input.branch);
+  const repoChanged = repoUrl !== deployment.repo_url;
+  const branchChanged = branch !== deployment.branch;
+  if ((repoChanged || branchChanged) && ["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
+    throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
+  }
+
+  const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
+  if (internalGiteaSource) {
+    if (!(await internalGiteaAllowed(userId))) {
+      throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
+    }
+  } else if (repoChanged) {
+    try {
+      const host = new URL(repoUrl).hostname.toLowerCase();
+      if (host === "github.com") await github.assertPublicRepository(repoUrl);
+      else await gitlab.assertPublicRepository(repoUrl);
+    } catch (error) {
+      if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError) {
+      }
+      throw error;
+    }
+  }
+
+    await coolify.setApplicationSource(deployment.coolify_app_uuid, {
+      repoUrl: repoChanged ? repositoryCloneUrl(repoUrl) : undefined,
+      branch,
+    });
+    // Kurum içi Gitea push'ları yalnız imzalı webhook yolundan geçer; Coolify
+    // native webhook'u burada açık kalırsa allowlist denetimi atlanır.
+    await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, !internalGiteaSource);
+  }
+
+  await withUser(userId, (tx) => tx`
+    UPDATE deployments
+    SET name = ${name}, repo_url = ${repoUrl}, branch = ${branch},
+    WHERE id = ${deploymentId}
+  `);
+  return findDeployment(userId, deploymentId);
+}
+
+/**
  * Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır.
  *
  * Sahiplik yalnız RLS'li sorgularla doğrulanır. Coolify kaynağı özel move
@@ -719,6 +771,8 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   let movedInDatabase = false;
 
   try {
+    const targetShare = await applyServiceResourceShare(
+      targetService,
       reservation.effectiveCount,
     );
       coolify.getApplication(deployment.coolify_app_uuid),
@@ -739,8 +793,6 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     });
     movedInDatabase = true;
     reservation = null;
-    // Taşıma yeni ortamda yeniden başlatma tetikler. Eski LIVE kaydını
-    // korursak liste gerçek sağlayıcı durumunu yoklamaz ve erişilemeyen
     // uygulama "Yayında" görünür. STARTING, sonraki liste yenilemelerinin
     // sağlayıcıdan durumu uzlaştırmasını garanti eder.
     await setStatus(userId, deploymentId, "STARTING");
@@ -1174,7 +1226,6 @@ function assertCustomDomainEligible(deployment) {
     throw error;
   }
 
-  if (deployment.custom_domain === canonical) {
   }
 
   await redisClient.set(

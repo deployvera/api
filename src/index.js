@@ -739,6 +739,7 @@ router.post(
   }
 
   try {
+    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
     const phoneHash = phoneIndex(phone);
     const nationalIdHash = nationalIdIndex(socialSecurityNumber);
 
@@ -1129,7 +1130,6 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
-  try {
     await mfa.verify(userId, req.body.code);
 
     // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
@@ -1393,6 +1393,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    res.json({
+    });
   }
 });
 
@@ -1428,35 +1430,25 @@ router.get("/design-partner-pilot", async (_req, res) => {
   }
 });
 
-
-  try {
+/**
+ */
     }
-    ]);
-  } catch (error) {
-  }
-});
+
 
 
   try {
+      return res.status(400).json({
+      });
+    }
 
 
   } catch (error) {
   }
 });
-
-  try {
-    });
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
 
 /**
+ * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
+ * gelir, tutar plandan okunur.
  */
 const serviceOrderLimiter = rateLimit({
   name: "service-order", max: 6, windowSeconds: 3600,
