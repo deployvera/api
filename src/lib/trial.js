@@ -11,6 +11,9 @@ export const TRIAL_PLAN_ID = "container-basic";
 /**
  * 14 günlük ücretsiz deneme.
  *
+ * Deneme başlatan route, hizmet açmadan önce kimlik ve fatura profilini
+ * doğrular. Bu modül ayrıca kötüye kullanım için e-posta ve hesap temelli
+ * katmanları uygular:
  *
  *   1) bilinen geçici ("temp mail") alan adları reddedilir,
  *   2) e-posta; Gmail nokta/"+etiket" varyasyonları ve genel "+etiket"

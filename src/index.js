@@ -738,6 +738,7 @@ router.post(
     });
   }
 
+    if (exists) {
       return res.status(400).json({
         status: "User already exists",
         code: "IDENTITY_TAKEN",
@@ -1120,6 +1121,7 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+  try {
     await mfa.verify(userId, req.body.code);
 
     // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
@@ -1382,66 +1384,82 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+  try {
+    res.json({
+    });
+  }
+});
+
+});
+
+  }
+
+});
+});
+}
+
+/** Public campaign capacity; contains no customer identity. */
+router.get("/design-partner-pilot", async (_req, res) => {
+  try {
+    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
+  } catch (error) {
+    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
+  }
+});
+
+router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
+  try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
+    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
+      projectName: String(req.body.projectName || "").trim(),
+      repoUrl: String(req.body.repoUrl || "").trim(),
+      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
+      targetLaunchDate: req.body.targetLaunchDate || null,
+    });
+    res.status(201).json({ status: "Design partner pilot started", ...result });
+  } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
+    }
+    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
+    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
+    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
+  }
+});
+
+  try {
+});
+
+
+  try {
+
+  } catch (error) {
+  }
+});
 
 /**
  */
 
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-    }
-  }
-});
-
-});
-
-  try {
-  }
-});
-
-  try {
-    }
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
+      });
 /**
+ * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
+ * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
+ * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
  */
+async function requirePrivilegedAccountUnlock(req, res, next) {
   try {
+    if (role !== "admin") return next();
+    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
+    return res.status(403).json({
+      status: "Admin account must unlock the management area first",
+      code: "ADMIN_UNLOCK_REQUIRED",
+    });
   } catch (error) {
+    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
   }
-});
-
-  try {
-
-  } catch (error) {
-  }
-});
-
-/**
- */
-
-    }
-
-  try {
-  } catch (error) {
-  }
-});
+}
 
 router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
   const { planId, billingCycle, label } = req.body;

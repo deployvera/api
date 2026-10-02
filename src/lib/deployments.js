@@ -1046,10 +1046,19 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
           last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
       WHERE id = ${deploymentId}
     `;
+      ? {
+        email: before.email,
+        name: before.name,
+        notifyCustomer: before.build_failure_notifications === true,
+      }
       : null;
   });
 
   // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
+    if (notify.notifyCustomer) {
+      void sendDeploymentFailureMail({ to: notify.email, deployment })
+        .catch((error) => console.warn(`[mail] müşteri build hata bildirimi gönderilemedi: ${error.message}`));
+    }
   }
   // This is intentionally once per user (entity is null): the funnel asks
   // whether a user reached their first successful deploy, not how many ran.
@@ -1100,6 +1109,10 @@ async function syncApplicationMetadata(userId, deployment, application) {
  * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
  * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
+  if (serviceResourcePoolMutationsBlocked({
+    resource_pool_state: deployment.service_resource_pool_state,
+    disk_pool_state: deployment.service_disk_pool_state,
+  })) {
     throw new DeployError(
       "RESOURCE_POOL_MAINTENANCE",
       "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
@@ -1123,10 +1136,6 @@ async function syncApplicationMetadata(userId, deployment, application) {
   }
 }
 
-async function recordEvent(userId, deploymentId, action, status = "QUEUED", detail = null) {
-  const [event] = await withUser(userId, (tx) => tx`
-    INSERT INTO deployment_events (deployment_id, user_id, action, status, detail, finished_at)
-    VALUES (${deploymentId}, ${userId}, ${action}, ${status}, ${detail}, ${status === "FINISHED" ? new Date() : null})
     RETURNING *
   `);
   return event;

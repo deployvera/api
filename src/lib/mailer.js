@@ -560,6 +560,20 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   return { delivered: true };
 }
 
+/** Operasyon ekibine gönderilen kısa build hatası uyarısı. Günlük ve sırlar e-postaya alınmaz. */
+export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
+  const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+  const html = layout({
+    lang: "tr",
+    body: (c) => `
+      <table role="presentation" style="width:100%;margin:0 0 20px;border-collapse:collapse;">
+      </table>
+  });
+  return { subject, text, html };
+}
+
+export const sendAdminDeploymentFailureMail = (options) =>
+
 /** Yönetici dağıtım detayından müşteriye gönderilen teknik destek mesajı. */
   const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
   const safeMessage = String(message).trim().slice(0, 4000);
@@ -586,6 +600,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
     theme: "auto",
     lang: "tr",
     body: (c) => `
+  });
     from: { name: FROM_NAME, address: FROM },
     replyTo: { name: String(name).slice(0, 100), address: email },
     subject: `[İletişim] ${safeSubject}`,
