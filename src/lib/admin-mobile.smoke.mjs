@@ -8,6 +8,7 @@ if (process.env.NODE_ENV !== "test" || process.env.DB_HOST !== "127.0.0.1") {
 
 const sql = (await import("../config/db.js")).default;
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT),
+  database: process.env.DB_NAME, user: process.env.DB_OWNER_USER || process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
 let adminId;
 
   const result = { code: 200, next: false };
