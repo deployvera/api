@@ -148,6 +148,21 @@ if (
   process.exit(1);
 }
 
+const copiedSettings = client.applicationBuildSettings({
+  build_pack: "nixpacks", ports_exposes: "8080", is_static: false,
+});
+if (copiedSettings.port !== 8080 || copiedSettings.isStatic !== false) {
+  console.error("✗ kaynak geçişi uygulamanın dinamik derleme ayarını kopyalamadı");
+  process.exit(1);
+}
+const copiedStaticSettings = client.applicationBuildSettings({
+  build_pack: "nixpacks", is_static: true, is_spa: true, publish_directory: "/dist",
+});
+if (copiedStaticSettings.port !== 80 || !copiedStaticSettings.isStatic || !copiedStaticSettings.isSpa) {
+  console.error("✗ kaynak geçişi statik uygulama ayarını kopyalamadı");
+  process.exit(1);
+}
+
 const metadata = client.applicationMetadata({
   fqdn: "https://demo.deployvera.com/, not-a-url",
   settings: { is_auto_deploy_enabled: true },
