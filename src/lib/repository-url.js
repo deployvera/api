@@ -1,5 +1,6 @@
 const defaultError = (code, message) => Object.assign(new Error(message), { code });
 
+export function configuredRepositoryOrigin(name) {
   const value = String(process.env[name] || "").trim();
   if (!value) return null;
   let url;
@@ -22,6 +23,10 @@ export function internalGiteaCloneUrl(repoUrl) {
   const cloneOrigin = configuredRepositoryOrigin("INTERNAL_GITEA_CLONE_ORIGIN");
 
   return new URL(`${repositoryPath}.git`, cloneOrigin).toString();
+}
+
+export function internalGiteaApiOrigin() {
+  return configuredRepositoryOrigin("INTERNAL_GITEA_CLONE_ORIGIN");
 }
 
 export function repositoryCloneUrl(repoUrl) {

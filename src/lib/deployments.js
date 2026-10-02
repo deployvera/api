@@ -6,6 +6,7 @@ import { findService, listDeployments } from "./services.js";
 import * as coolify from "./coolify.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
+import * as gitea from "./gitea.js";
 import { sanitizeBuildLog } from "./build-log-sanitizer.js";
 import redisClient from "../config/redis.js";
 import sql from "../config/db.js";
@@ -24,6 +25,7 @@ import {
   serviceResourcePoolMutationsBlocked,
 } from "./deployment-resources.js";
 import {
+  configuredRepositoryOrigin,
   internalGiteaCloneUrl,
   normalizeRepositoryUrl,
   repositoryCloneUrl,
@@ -356,6 +358,11 @@ const installationId = (value) => {
  */
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   try {
+      if (!(await internalGiteaAllowed(userId))) {
+        throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
+      }
+      return null;
+    }
     if (provider === "GITHUB") {
       const repository = await github.assertRepositoryAccess(userId, deployment.repo_url);
       const authorizedInstallationId = installationId(repository.installationId);
@@ -544,6 +551,9 @@ const installationId = (value) => {
     }
 
     appUuid = created?.uuid;
+    // Gitea push'ları yalnız imzalı, allowlist denetimli kendi webhook
+    // yolumuzdan geçer. Coolify'ın public-repo native tetikleyicisi bu
+    // denetimleri atlayabileceği için ilk build'den önce kapatılır.
     // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
     if (phpVersion) await coolify.setEnv(appUuid, "DEPLOYVERA_PHP_VERSION", phpVersion);
@@ -596,6 +606,11 @@ export async function findDeployment(userId, deploymentId) {
     FROM deployments d JOIN services s ON s.id = d.service_id
     WHERE d.id = ${deploymentId}
   `);
+  const deployment = rows[0];
+  return deployment && {
+    commit_deploy_supported:
+      Boolean(internalGiteaCloneUrl(deployment.repo_url)),
+  };
 }
 
 /**
@@ -693,6 +708,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   }
   if (
   ) {
+      "RESOURCE_POOL_MAINTENANCE",
     );
   }
   const serviceLock = await acquireServiceMutationLocks([sourceService.id, targetService.id]);
@@ -703,8 +719,6 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   let movedInDatabase = false;
 
   try {
-    const targetShare = await applyServiceResourceShare(
-      targetService,
       reservation.effectiveCount,
     );
       coolify.getApplication(deployment.coolify_app_uuid),
@@ -862,7 +876,8 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
-  }
+
+  try {
 }
 
 /**
@@ -943,6 +958,33 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   return result;
 }
 
+/** İmzalı Gitea push'u aynı repo+dalı kullanan yetkili dağıtımlara iletir. */
+  const result = { matched: targets.length, queued: 0, duplicates: 0, failed: 0 };
+  for (const target of targets) {
+    const key = `gitea:deploy-delivery:${deliveryId}:${target.deployment_id}`;
+    try {
+      const accepted = await redisClient.set(key, "processing", { NX: true, EX: 300 });
+      if (accepted !== "OK") {
+        result.duplicates += 1;
+        continue;
+      }
+      await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
+        console.warn(`[gitea-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
+      });
+      await recordEvent(target.user_id, target.deployment_id, "DEPLOY", "QUEUED", `Gitea push ${commit.slice(0, 7)}`)
+        .catch((error) => console.warn(`[gitea-webhook] olay kaydı yazılamadı: ${error.message}`));
+      await setStatus(target.user_id, target.deployment_id, "BUILDING")
+        .catch((error) => console.warn(`[gitea-webhook] deployment durumu güncellenemedi: ${error.message}`));
+      result.queued += 1;
+    } catch (error) {
+      result.failed += 1;
+      await redisClient.del(key).catch(() => {});
+      console.error(`[gitea-webhook] ${target.deployment_id} kuyruğa alınamadı: ${error.message}`);
+    }
+  }
+  return result;
+}
+
 /**
  * GitHub teslimatı kaybolursa dal HEAD'i ile Coolify geçmişini karşılaştırıp
  * eksik build'i telafi eder. Webhook hızlı yol, bu işlev dayanıklılık ağıdır.
@@ -1018,6 +1060,7 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
 
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
     deployment.coolify_app_uuid,
+    managedAutoDeploy ? false : enabled,
   );
   await withUser(userId, (tx) => tx`
     UPDATE deployments SET auto_deploy = ${Boolean(enabled)}, updated_at = NOW()
@@ -1029,6 +1072,13 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
 /** Eski kayıtların Coolify-native webhook yolunu açılışta kapatır. */
 export async function disableNativeManagedAutoDeploy() {
   const targets = await sql`SELECT * FROM managed_source_native_auto_deploy_targets()`;
+  const giteaOrigin = configuredRepositoryOrigin("INTERNAL_GITEA_PUBLIC_ORIGIN");
+  if (giteaOrigin) {
+    const giteaTargets = await sql`
+      SELECT * FROM internal_gitea_native_auto_deploy_targets(${giteaOrigin.origin})
+    `;
+    targets.push(...giteaTargets);
+  }
   for (const target of targets) {
     try {
       await coolify.setApplicationAutoDeploy(target.coolify_app_uuid, false);
@@ -1267,15 +1317,85 @@ async function runLifecycleAction(deployment, dependencies, action) {
       wrapped.primaryStopped = action === "stop" && dependency;
       throw wrapped;
     }
-}
-
-  try {
-    );
-    }
   }
 }
 
+  if (!ACTIONS[action]) throw new DeployError("UNKNOWN_ACTION", "Bilinmeyen işlem");
 
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (GATED_ACTIONS.has(action)) {
+    assertServiceOperable(deployment);
+  }
+
+  if (action !== "stop") await acquireBuildSlot(userId, deploymentId);
+  try {
+    const dependencies = await managedLifecycleResources(userId, deploymentId);
+    await runLifecycleAction(deployment, dependencies, action);
+    await recordEvent(
+      userId,
+      deploymentId,
+      action.toUpperCase(),
+      action === "stop" ? "FINISHED" : "QUEUED",
+    );
+  } catch (error) {
+    if (error.primaryStopped) {
+      await setStatus(userId, deploymentId, "STOPPED").catch(() => {});
+      await recordEvent(
+        userId,
+        deploymentId,
+        action.toUpperCase(),
+        "FAILED",
+        "Ana uygulama durdu; bağlı kaynaklardan en az biri yönetilemedi.",
+      ).catch(() => {});
+    }
+    if (action !== "stop") await releaseBuildSlot(userId, deploymentId);
+    throw error;
+  }
+  if (action === "stop") await releaseBuildSlot(userId, deploymentId);
+
+  // Coolify'da start/restart bir dağıtım kuyruğa alıyor, konteyneri anında
+  // ayağa kaldırmıyor. Durumu QUEUED yapıyoruz ki panel yoklamayı sürdürsün
+  // ve gerçek ilerleme syncStatus üzerinden gelsin.
+  return setStatus(userId, deploymentId, action === "stop" ? "STOPPED" : "QUEUED");
+}
+
+/**
+ * Bir hizmetin çalışan tüm dağıtımlarını en iyi çaba ile durdurur.
+ *
+ * Hizmet askıya alındığında (yönetici elle ya da ödeme gecikmesi yüzünden
+ * cron) müşteri konteynerleri kullanmaya devam edemesin diye çağrılıyor.
+ * Coolify'a ulaşılamayan bir dağıtım diğerlerini engellemesin diye
+ * `allSettled` kullanılıyor — durum değişikliği veritabanında kalıcı
+ * olmalı, dış servisin o an ayakta olmasına bağlı olmamalı.
+ */
+export async function stopAllForService(userId, serviceId) {
+  const rows = await withUser(userId, (tx) => tx`
+  `);
+  const targets = rows.filter((d) => !["STOPPED", "FAILED"].includes(d.status));
+
+  const results = await Promise.allSettled(
+    targets.map((d) => control(userId, d.id, "stop")),
+  results.forEach((result, index) => {
+    if (result.status === "rejected") {
+    }
+  });
+  return results;
+}
+
+/**
+ * Coolify'daki gerçek durumu okuyup bizim kaydı günceller.
+ *
+ * Yalnızca uygulama durumuna bakmak yetmiyor ve bu bir tuzak: Coolify'da
+ * "start" çağrısı konteyneri başlatmakla kalmıyor, tam bir dağıtım kuyruğa
+ * alıyor ("Deployment request queued"). O dağıtım sürerken uygulama hâlâ
+ * `exited` görünüyor. Sadece ona bakan bir eşleme, işlem daha başlamadan
+ * "durduruldu" der; panel de geçiş hali kalmadı sanıp yoklamayı bırakır ve
+ * konteyner ayağa kalksa bile ekran güncellenmez.
+ *
+ * Bu yüzden önce son DAĞITIM kaydına bakıyoruz (sırada/sürüyor/bitti),
+ * uygulama durumunu ancak dağıtım bittiğinde belirleyici sayıyoruz.
+ */
 export async function syncStatus(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -1303,6 +1423,7 @@ export async function syncStatus(userId, deploymentId) {
     });
   }
 
+  // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
     await releaseBuildSlot(userId, deploymentId);
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
       WHERE id = (
@@ -1504,10 +1625,12 @@ export async function listRollbackOptions(userId, deploymentId) {
 }
 
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  if (internalGiteaCloneUrl(deployment.repo_url)) return "GITEA";
   if (provider === "GITHUB" && deployment.repo_url) return "GITHUB";
   if (provider === "GITLAB" && deployment.source_project_id) return "GITLAB";
   throw new DeployError(
     "COMMIT_DEPLOY_UNSUPPORTED",
+    "Commit geçmişinden dağıtım yalnız desteklenen Git sağlayıcılarında kullanılabilir",
   );
 }
 
@@ -1517,8 +1640,14 @@ export async function listRollbackOptions(userId, deploymentId) {
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
     throw new DeployError("COMMIT_DEPLOY_UNSUPPORTED", "Bu kaynak türünde commit seçilemez");
   }
+  // Eski GitHub kayıtlarında Coolify kurulum kimliği ilk commit listesinden
+  // önce de onarılabilmeli; aksi halde listeleme gereksiz yere yeniden
+  // bağlanma hatası verirken aynı kaydın deploy işlemi çalışıyordu.
+  await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
-  try {
+    }
+    if (provider === "GITLAB") {
+    }
   } catch (error) {
     }
     throw error;
@@ -1528,8 +1657,14 @@ export async function listRollbackOptions(userId, deploymentId) {
 async function resolveRepositoryCommit(userId, deployment, ref) {
   const provider = commitProvider(deployment);
   try {
+    if (provider === "GITHUB") return await github.repositoryCommit(userId, deployment.repo_url, ref);
+    if (provider === "GITLAB") return await gitlab.repositoryCommit(userId, deployment.source_project_id, ref);
+    return await gitea.repositoryCommit(deployment.repo_url, ref);
   } catch (error) {
       throw new DeployError(
+        ["GITEA_UNAVAILABLE", "GITEA_NOT_CONFIGURED"].includes(error.code)
+          ? error.code
+          : ["GITHUB_REPO_FORBIDDEN", "GITLAB_REPO_FORBIDDEN", "GITEA_REPO_FORBIDDEN"].includes(error.code)
           ? error.code
           : "COMMIT_NOT_FOUND",
         error.message,
@@ -1550,6 +1685,7 @@ export async function deployRepositoryCommit(userId, deploymentId, ref) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
+  await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
     throw new DeployError("COMMIT_DEPLOY_UNSUPPORTED", "Bu kaynak türünde commit seçilemez");
   }
