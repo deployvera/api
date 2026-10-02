@@ -46,6 +46,7 @@ import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as admin from "./lib/admin.js";
+import * as adminPush from "./lib/admin-push.js";
 import * as mfa from "./lib/mfa.js";
 import {
   listPlans,
@@ -738,7 +739,6 @@ router.post(
     });
   }
 
-
     if (exists) {
       return res.status(400).json({
         status: "User already exists",
@@ -1385,15 +1385,10 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-    res.json({
-    });
-  }
-});
 
+/**
+ */
 
-  }
-
-});
 
   try {
   } catch (error) {
@@ -1401,16 +1396,9 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    });
   } catch (error) {
+    }
   }
-});
-
-
-
-});
-
-  try {
 });
 
 });
@@ -1418,8 +1406,15 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
 });
 
+  try {
+});
+
+  try {
+});
+
   }
 });
+
 
 
   try {
@@ -1428,28 +1423,78 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+});
+});
+});
 
-
+  try {
+  } catch (error) {
   }
 });
 
+});
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
+    });
+  } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
     }
+  }
+});
 
   try {
   } catch (error) {
   }
 });
 
+router.get("/services/:id", requireAuth, async (req, res) => {
   try {
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
   } catch (error) {
+    res.status(500).json({ status: "Error loading service", error: error.message });
   }
 });
 
-  try {
-  } catch (error) {
-  }
+/**
+ * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
+ * gelir, tutar plandan okunur.
+ */
+const serviceOrderLimiter = rateLimit({
+  name: "service-order", max: 6, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
 });
+
+/**
+ * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
+ * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
+ * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
+ */
+async function requirePrivilegedAccountUnlock(req, res, next) {
+  try {
+    if (role !== "admin") return next();
+    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
+    return res.status(403).json({
+      status: "Admin account must unlock the management area first",
+      code: "ADMIN_UNLOCK_REQUIRED",
+    });
+  } catch (error) {
+    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
+  }
+}
+
+router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
+  const { planId, billingCycle, label } = req.body;
 
   try {
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
@@ -1506,6 +1551,9 @@ router.post("/password-policy", requireAuth, async (req, res) => {
       complimentary,
     });
   } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({
+        status: error.message,
   }
 });
 
@@ -2058,6 +2106,7 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
+  } catch (error) {
   }
 });
 
@@ -2086,10 +2135,6 @@ router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUn
   try {
     res.json({ status: "Deployment moved", deployment });
   } catch (error) {
-});
-
-  try {
-  } catch (error) {
     deployErrorResponse(res, error);
   }
 });
@@ -2109,6 +2154,10 @@ router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUn
   try {
   } catch (error) {
     deployErrorResponse(res, error);
+  }
+});
+
+  try {
   }
 });
 
@@ -2575,6 +2624,7 @@ function scheduleAutoDeployRecovery() {
   // üretimde kaydın çalışmayacağı yüksek sesle söyleniyor.
   void verifyConnection();
   scheduleBillingCron();
+  adminPush.scheduleAdminPush();
   scheduleDeploymentMonitor();
   scheduleDeploymentResourceReconciler();
   scheduleAutoDeployRecovery();

@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import postgres from "postgres";
+if (process.env.NODE_ENV !== "test" || process.env.DB_HOST !== "127.0.0.1") throw new Error("Local test database required");
+const sql = (await import("../config/db.js")).default;
+const push = await import("./admin-push.js");
+const mobile = await import("./admin-mobile.js");
+const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), database: process.env.DB_NAME, user: process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
+const originalFetch = globalThis.fetch;
+const ids = []; let ticketId;
+try {
+  const [admin] = await owner`INSERT INTO users(email,password,role,status) VALUES (${`push-admin-${crypto.randomUUID()}@example.test`},'test','admin','ACTIVE') RETURNING id`; ids.push(admin.id);
+  const token = "ExpoPushToken[test_notification_token_123]";
+  assert.equal(await push.registerPush(enrolled.device.id, "not-a-token"), false);
+  assert.equal(await push.registerPush(enrolled.device.id, token), true);
+  const [user] = await owner`INSERT INTO users(email,password,role,status) VALUES (${`push-customer-${crypto.randomUUID()}@example.test`},'test','user','ACTIVE') RETURNING id`; ids.push(user.id);
+  await owner`INSERT INTO ticket_messages(ticket_id,sender_id,sender_role,author_name,body) VALUES (${ticket.id},${user.id},'CUSTOMER','private name','private message')`;
+  assert.equal((await owner`SELECT * FROM admin_mobile_push_queue WHERE device_id=${enrolled.device.id}`).length, 2, "first message must not duplicate new ticket");
+  await owner`INSERT INTO ticket_messages(ticket_id,sender_id,sender_role,author_name,body) VALUES (${ticket.id},${user.id},'CUSTOMER','private name','private reply')`;
+  await owner`INSERT INTO ticket_messages(ticket_id,sender_id,sender_role,author_name,body) VALUES (${ticket.id},${admin.id},'SUPPORT','Admin','support reply')`;
+  const [plan] = await owner`SELECT id FROM plans LIMIT 1`;
+  const [service] = await owner`INSERT INTO services(user_id,plan_id,unit_price,status) VALUES (${user.id},${plan.id},0,'ACTIVE') RETURNING id`;
+  await owner`UPDATE deployments SET status='FAILED' WHERE id=${deployment.id}`;
+  await owner`UPDATE deployments SET status='FAILED' WHERE id=${deployment.id}`;
+  const events = await owner`SELECT * FROM admin_mobile_push_queue WHERE device_id=${enrolled.device.id}`;
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    assert.ok(String(url).startsWith('https://exp.host/--/api/v2/push/'));
+    const payload = JSON.parse(init.body);
+    if (String(url).endsWith('/getReceipts')) return Response.json({ data: Object.fromEntries(payload.ids.map(id=>[id,{ status:'ok' }])) });
+    return Response.json({ data: { status:'ok', id:crypto.randomUUID() } });
+  };
+  await Promise.all([push.deliverPushQueue(), push.deliverPushQueue()]);
+  assert.equal(sent.length, 5, "concurrent workers must not duplicate sends");
+  await owner`UPDATE admin_mobile_push_queue SET next_attempt_at=now() WHERE device_id=${enrolled.device.id}`;
+  await push.deliverPushQueue();
+  assert.equal((await owner`SELECT * FROM admin_mobile_push_queue WHERE device_id=${enrolled.device.id} AND status='DELIVERED'`).length, 5);
+  await push.enqueueTest(enrolled.device.id);
+  globalThis.fetch = async () => { throw new Error('network error'); };
+  await push.deliverPushQueue();
+  assert.equal((await owner`SELECT status FROM admin_mobile_push_queue WHERE device_id=${enrolled.device.id} AND kind='TEST'`)[0].status,'QUEUED');
+  await owner`UPDATE admin_mobile_push_queue SET next_attempt_at=now() WHERE device_id=${enrolled.device.id}`;
+  globalThis.fetch = async () => Response.json({ data:{status:'error',details:{error:'DeviceNotRegistered'}} });
+  await push.deliverPushQueue();
+  assert.equal((await push.pushStatus(enrolled.device.id)).enabled, false);
+  await push.registerPush(enrolled.device.id, token);
+  await push.enqueueTest(enrolled.device.id);
+  await owner`UPDATE admin_mobile_devices SET revoked_at=now() WHERE id=${enrolled.device.id}`;
+  globalThis.fetch = async () => { throw new Error('revoked phone must not be contacted'); };
+  await push.deliverPushQueue();
+  assert.equal((await owner`SELECT count(*)::int AS count FROM admin_mobile_push_queue WHERE device_id=${enrolled.device.id} AND status='CANCELLED'`)[0].count,1);
+  console.log('✓ push: customer, ticket, replies, failed transition, no duplicate, privacy, receipt, retry, invalid token, revocation');
+} finally {
+  globalThis.fetch = originalFetch;
+  if (ticketId) await owner`DELETE FROM tickets WHERE id=${ticketId}`;
+  for (const id of ids.reverse()) await owner`DELETE FROM users WHERE id=${id}`;
+}
