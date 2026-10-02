@@ -738,6 +738,7 @@ router.post(
     });
   }
 
+
     if (exists) {
       return res.status(400).json({
         status: "User already exists",
@@ -1441,7 +1442,7 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
 /**
  */
 
-      });
+
 /**
  * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
  * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
@@ -2118,7 +2119,6 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
-  } catch (error) {
   }
 });
 

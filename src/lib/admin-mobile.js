@@ -5,11 +5,16 @@ const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const pairingCode = () => crypto.randomBytes(18).toString("base64url");
 const deviceToken = () => crypto.randomBytes(32).toString("base64url");
   const code = pairingCode();
+  const replacedPending = await sql.begin(async (tx) => {
+      DELETE FROM admin_mobile_pairings
+      WHERE admin_id = ${adminId} OR expires_at <= now() OR consumed_at IS NOT NULL
+    `;
     await tx`
       INSERT INTO admin_mobile_pairings (admin_id, code_hash, expires_at)
       VALUES (${adminId}, ${hash(code)}, now() + interval '10 minutes')
     `;
   });
+  return { code, expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(), replacedPending };
 }
 
   const safeLabel = String(label || "Yönetici telefonu").trim().slice(0, 80) || "Yönetici telefonu";

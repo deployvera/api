@@ -357,6 +357,28 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
 
 export const sendAdminServiceOrderMail = (options) =>
 
+/** Telefon eşleştirme kodu e-postaya asla yazılmaz; yalnızca işlem haberi verilir. */
+export function adminMobilePairingTemplate({ adminEmail, expiresAt, replacedPending }) {
+  const title = "Yönetici telefonu eşleme kodu oluşturuldu";
+  const expires = new Date(expiresAt);
+  const expiresLabel = Number.isNaN(expires.getTime())
+    ? "10 dakika"
+    : expires.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" });
+  const replacement = replacedPending
+    ? "Önceki bekleyen eşleştirme kodu iptal edildi."
+    : "Bu hesap için bekleyen başka bir eşleştirme kodu yoktu.";
+  const text = `${title}\n\nHesap: ${adminEmail}\nSon kullanım: ${expiresLabel}\n${replacement}\n\nKod e-postada paylaşılmaz; yalnızca yönetim panelindeki QR ile kullanılır.\n`;
+  const html = layout({
+    lang: "tr",
+    body: (c) => `
+      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+      </table>
+  });
+  return { subject: title, text, html };
+}
+
+export const sendAdminMobilePairingMail = (options) =>
+
 /** Deneme başlangıcı — faturasız olduğu için ayrı, daha sade bir şablon. */
 export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt }) {
   const title = "Yeni deneme üyeliği";
@@ -441,7 +463,6 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
     theme,
     lang,
     body: (c) => `
-      ${invoiceRows(c, invoice, lang)}
   });
 
 }
@@ -507,13 +528,9 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 }
 
 
-  const text = `${copy.title}\n\n${copy.lead}\n\n${panelUrl}\n`;
   const html = layout({
-    theme,
-    lang,
     body: (c) => `
   });
-  return { subject: copy.title, text, html };
 }
 
   const panelUrl = `${PANEL}/clientarea/services/${service.id}`;
