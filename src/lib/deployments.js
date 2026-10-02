@@ -682,6 +682,7 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
   const name = normalizeDeploymentName(input.name);
   const repoUrl = normalizeRepoUrl(input.repoUrl);
   const branch = normalizeBranch(input.branch);
+  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   const repoChanged = repoUrl !== deployment.repo_url;
   const branchChanged = branch !== deployment.branch;
   if ((repoChanged || branchChanged) && ["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
@@ -689,6 +690,11 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
   }
 
   const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
+  const githubToGitea = provider === "GITHUB" && internalGiteaSource;
+    throw new DeployError(
+      "ADMIN_PRIVATE_SOURCE_FORBIDDEN",
+    );
+  }
   if (internalGiteaSource) {
     if (!(await internalGiteaAllowed(userId))) {
       throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
@@ -793,9 +799,6 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     });
     movedInDatabase = true;
     reservation = null;
-    // uygulama "Yayında" görünür. STARTING, sonraki liste yenilemelerinin
-    // sağlayıcıdan durumu uzlaştırmasını garanti eder.
-    await setStatus(userId, deploymentId, "STARTING");
   } catch (error) {
     if (didMoveInCoolify) {
       await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)

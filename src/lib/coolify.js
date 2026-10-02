@@ -558,6 +558,10 @@ export const setApplicationSource = (uuid, { repoUrl, branch, githubAppUuid }) =
     body: {
       ...(repoUrl ? { git_repository: repoUrl } : {}),
       git_branch: branch,
+      // `undefined` mevcut bağlantıyı korur; `null` ise GitHub App
+      // bağlantısını kaldırır. Yönetici bir GitHub uygulamasını kurum içi
+      // Gitea kaynağına geçirirken ikinci davranış gerekir.
+      ...(githubAppUuid !== undefined ? { github_app_uuid: githubAppUuid } : {}),
       ...(repoUrl ? { is_preserve_repository_enabled: false } : {}),
     },
   });
