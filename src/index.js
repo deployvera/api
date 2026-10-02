@@ -1392,14 +1392,14 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-  try {
+    });
   }
 });
 
-});
 
   }
 
+});
 });
 
 /** Public campaign capacity; contains no customer identity. */
@@ -1429,6 +1429,7 @@ router.get("/design-partner-pilot", async (_req, res) => {
 });
 
 
+
   try {
     }
     ]);
@@ -1437,17 +1438,7 @@ router.get("/design-partner-pilot", async (_req, res) => {
 });
 
 
-  try {
 
-
-  } catch (error) {
-  }
-});
-
-  try {
-    });
-  } catch (error) {
-  }
 });
 
   try {
@@ -1455,8 +1446,60 @@ router.get("/design-partner-pilot", async (_req, res) => {
   }
 });
 
+});
 
 /**
+ *
+ */
+  try {
+  } catch (error) {
+  }
+});
+
+/**
+ * 14 günlük ücretsiz deneme açar.
+ *
+ */
+router.post("/services/trial", requireAuth, trialIpLimiter, trialUserLimiter, reqBody(["planId"]), async (req, res) => {
+  try {
+    const service = await createTrialService(req.user.id, req.user.email, {
+      planId: req.body.planId,
+      label: req.body.label ?? null,
+      risk: trialRiskContext({ ip: clientIp(req), userAgent: req.get("user-agent") }),
+    });
+    void recordMarketingEvent(req.user.id, "trial_started", service.id);
+    const plan = await findPlan(service.plan_id);
+    void sendAdminTrialStartedMail({
+      user: req.user,
+      service,
+      planName: plan?.name?.tr ?? service.plan_id,
+      trialEndsAt: service.period_ends_at,
+    }).catch((error) => {
+      console.warn(`[mail] deneme başlangıcı yönetici bildirimi gönderilemedi: ${error.message}`);
+    });
+    res.status(201).json({ status: "Trial started", service });
+  } catch (error) {
+    if (error instanceof TrialError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[trial] başlatılamadı:", error);
+    res.status(500).json({ status: "Error starting trial", error: error.message });
+  }
+});
+
+router.get("/services/:id", requireAuth, async (req, res) => {
+  try {
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
+  } catch (error) {
+    res.status(500).json({ status: "Error loading service", error: error.message });
+  }
+});
+
+/**
+ * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
+ * gelir, tutar plandan okunur.
  */
 const serviceOrderLimiter = rateLimit({
   name: "service-order", max: 6, windowSeconds: 3600,
