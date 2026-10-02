@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import sql from "../config/db.js";
+import { withUser } from "./db-context.js";
 
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const pairingCode = () => crypto.randomBytes(18).toString("base64url");
@@ -50,12 +51,20 @@ export async function requireMobileAdmin(req, res, next) {
   const value = String(req.headers.authorization || "");
   if (!token || token.length < 40) return res.status(401).json({ status: "Mobile device authentication required", code: "MOBILE_AUTH_REQUIRED" });
   try {
+    const [device] = await sql`
+      SELECT id, admin_id FROM admin_mobile_devices
+      LIMIT 1
+    `;
+    if (!device) return res.status(401).json({ status: "Mobile device is not authorized", code: "MOBILE_AUTH_REQUIRED" });
+    const [row] = await withUser(device.admin_id, (tx) => tx`
       FROM admin_mobile_devices d
       JOIN users u ON u.id = d.admin_id
+      WHERE d.id = ${device.id}
         AND d.revoked_at IS NULL
         AND u.role = 'admin'
         AND u.status = 'ACTIVE'
       LIMIT 1
+    `);
     if (!row) return res.status(401).json({ status: "Mobile device is not authorized", code: "MOBILE_AUTH_REQUIRED" });
     await sql`UPDATE admin_mobile_devices SET last_seen_at = now() WHERE id = ${row.device_id}`;
     req.user = { id: row.id, email: row.email, role: "admin" };
