@@ -1385,85 +1385,71 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-  try {
     res.json({
     });
   }
 });
 
-});
 
   }
 
 });
-});
-}
 
-/** Public campaign capacity; contains no customer identity. */
-router.get("/design-partner-pilot", async (_req, res) => {
   try {
-    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
   } catch (error) {
-    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
   }
 });
 
-router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
   try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
-    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
-      projectName: String(req.body.projectName || "").trim(),
-      repoUrl: String(req.body.repoUrl || "").trim(),
-      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
-      targetLaunchDate: req.body.targetLaunchDate || null,
     });
-    res.status(201).json({ status: "Design partner pilot started", ...result });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
+  }
+});
+
+
+
+});
+
+  try {
+});
+
+});
+
+  try {
+});
+
+  }
+});
+
+
+  try {
+    ]);
+  } catch (error) {
+  }
+});
+
+
+
+  }
+});
+
     }
-    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
-    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
-    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
-  }
-});
 
   try {
-});
-
-
-  try {
-
   } catch (error) {
   }
 });
 
-/**
- */
-
-
-/**
- * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
- * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
- * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
- */
-async function requirePrivilegedAccountUnlock(req, res, next) {
   try {
-    if (role !== "admin") return next();
-    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
-    return res.status(403).json({
-      status: "Admin account must unlock the management area first",
-      code: "ADMIN_UNLOCK_REQUIRED",
-    });
+    }
   } catch (error) {
-    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
-    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
   }
-}
+});
 
-router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
-  const { planId, billingCycle, label } = req.body;
+  try {
+  } catch (error) {
+  }
+});
 
   try {
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
@@ -1520,67 +1506,20 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
       complimentary,
     });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({
-        status: error.message,
-        code: error.code,
-        missingFields: error.missingFields,
-      });
-    }
-    if (error instanceof OrderError) {
-      return res.status(400).json({ status: error.message, code: error.code });
-    }
-    console.error("[order] sipariş oluşturulamadı:", error);
-    res.status(500).json({ status: "Error creating service", error: error.message });
   }
-});
-
-// ------------------------------------------------------------- faturalar ---
-
-
-
-/**
- * Ödemeyi BAŞLATIR — artık doğrudan ONAYLAMIYOR.
- *
- * ₺0 fatura hâlâ anında kapanır (tahsil edilecek tutar yok). Diğerlerinde
- * Iyzico Checkout Form oturumu açılır ve müşterinin yönlendirileceği
- * `paymentPageUrl` dönülür; fatura yalnızca sağlayıcının sonucu callback/
- * webhook'ta doğrulandıktan sonra PAID olur (bkz. lib/invoices.js).
- */
-const paymentStartLimiter = rateLimit({
-  name: "payment-start", max: 6, windowSeconds: 600,
-  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
-});
-const paymentCallbackLimiter = rateLimit({
-  name: "payment-callback", max: 60, windowSeconds: 3600,
-  keyFrom: clientIp,
-});
-const paymentWebhookLimiter = rateLimit({
-  name: "payment-webhook", max: 120, windowSeconds: 60,
-  keyFrom: clientIp,
 });
 
   try {
-      ip: clientIp(req),
-      agreementsAccepted: req.body.agreementsAccepted === true,
-    });
-
-    if (result.free) {
-      void notifyInvoice(req.user.email, result.invoice, {
-        paid: true,
-        lang: req.body?.lang,
-        theme: req.body?.theme,
-      });
-    }
-
   } catch (error) {
-    if (error instanceof InvoiceError) {
-        ? 503
-        : 400;
-      console.error("[iyzico] ödeme başlatılamadı:", error.message);
-    }
   }
 });
+
+  try {
+  } catch (error) {
+  }
+});
+
+    }
 
 /**
  * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.

@@ -7,13 +7,29 @@ if (process.env.NODE_ENV !== "test" || process.env.DB_HOST !== "127.0.0.1") {
 }
 
 const sql = (await import("../config/db.js")).default;
+const { createPairing, enroll, requireMobileAdmin, requireMobileDashboard, createDashboardSession, dashboardCounts } = await import("./admin-mobile.js");
+const adminGuards = await import("./admin.js");
+const { grantActionReauth } = await import("./mfa.js");
+const redis = (await import("../config/redis.js")).default;
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT),
   database: process.env.DB_NAME, user: process.env.DB_OWNER_USER || process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
 let adminId;
 
+async function authenticate(token, dashboard = false) {
+  const req = { headers: { authorization: `${dashboard ? "MobileRead" : "Mobile"} ${token}` } };
   const result = { code: 200, next: false };
   const res = { status(code) { result.code = code; return this; }, json() { return this; } };
+  await (dashboard ? requireMobileDashboard : requireMobileAdmin)(req, res, () => { result.next = true; });
   return { ...result, req };
+}
+
+  const req = { headers: { authorization: `Mobile ${token}`, "x-admin-reauth": proof },
+  const result = { code: 200, next: false };
+  await new Promise((resolve) => {
+    const res = { status(code) { result.code = code; return this; }, json() { resolve(); return this; } };
+    middleware(req, res, () => { result.next = true; resolve(); });
+  });
+  return result;
 }
 
 try {
@@ -27,6 +43,20 @@ try {
   const valid = await authenticate(first.token);
   assert.equal(valid.next, true, "A paired device must authenticate through RLS");
   assert.equal(valid.req.admin.id, adminId);
+  assert.equal((await guard(first.dashboardToken, adminGuards.requireAdminUnlocked)).code, 401);
+  assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth)).code, 401, "A full device token alone cannot mutate admin resources");
+  assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth, proof.token)).next, true);
+  assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth, proof.token)).code, 401, "Mobile action proof must be single use");
+  const sanitized = dashboardCounts({ users: 5, revenue_total: 9000, email: "private", deployments: 4 });
+  assert.equal(sanitized.users, 5);
+  assert.equal("revenue_total" in sanitized, false);
+  assert.equal("email" in sanitized, false);
+  assert.equal((await authenticate(first.dashboardToken, true)).next, true);
+  assert.equal((await authenticate(first.dashboardToken)).code, 401, "Overview key must never grant administration");
+  assert.equal((await authenticate(first.token, true)).code, 401, "Scopes use distinct keys");
+  const renewedDashboard = await createDashboardSession(valid.req);
+  assert.equal((await authenticate(first.dashboardToken, true)).code, 401);
+  assert.equal((await authenticate(renewedDashboard, true)).next, true);
   assert.equal((await sql`SELECT id FROM users WHERE id = ${adminId}`).length, 0,
     "User context must not leak out of its transaction");
   assert.equal((await authenticate("wrong".repeat(10))).code, 401);
@@ -34,7 +64,13 @@ try {
   assert.equal((await authenticate(first.token)).code, 401, "Suspended admins must be rejected");
   await owner`UPDATE users SET status = 'ACTIVE' WHERE id = ${adminId}`;
   assert.equal((await authenticate(first.token)).code, 401, "Replaced devices must be rejected");
+  assert.equal((await authenticate(renewedDashboard, true)).code, 401, "Replacement revokes both scopes");
   assert.equal((await authenticate(second.token)).next, true);
   console.log("✓ mobile pairing authenticates with RLS and rejects invalid, suspended, and replaced devices");
 } finally {
+  if (adminId) {
+    await owner`DELETE FROM admin_audit WHERE admin_id = ${adminId}`;
+    await owner`DELETE FROM users WHERE id = ${adminId}`;
+  }
+  await Promise.all([sql.end(), owner.end(), redis.quit()]);
 }

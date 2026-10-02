@@ -5,6 +5,10 @@ import { withUser } from "./db-context.js";
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const pairingCode = () => crypto.randomBytes(18).toString("base64url");
 const deviceToken = () => crypto.randomBytes(32).toString("base64url");
+export const dashboardCounts = (counts) => Object.fromEntries([
+  "users", "active_users", "pending_users", "services", "active_services", "deployments",
+  "live_deployments", "building_deployments", "failed_deployments", "unpaid_invoices",
+].map((key) => [key, counts[key]]));
   const code = pairingCode();
   const replacedPending = await sql.begin(async (tx) => {
     const [previous] = await tx`
@@ -28,6 +32,7 @@ const deviceToken = () => crypto.randomBytes(32).toString("base64url");
 
   const safeLabel = String(label || "Yönetici telefonu").trim().slice(0, 80) || "Yönetici telefonu";
   const token = deviceToken();
+  const dashboardToken = deviceToken();
   const device = await sql.begin(async (tx) => {
     const [pairing] = await tx`
       SELECT id, admin_id FROM admin_mobile_pairings
@@ -45,14 +50,26 @@ const deviceToken = () => crypto.randomBytes(32).toString("base64url");
     `;
     return created;
   });
+  return device ? { device, token, dashboardToken } : null;
 }
 
 export async function requireMobileAdmin(req, res, next) {
+  return authenticateDevice(req, res, next, false);
+}
+
+export async function requireMobileDashboard(req, res, next) {
+  return authenticateDevice(req, res, next, true);
+}
+
+async function authenticateDevice(req, res, next, dashboardOnly) {
   const value = String(req.headers.authorization || "");
+  const prefix = dashboardOnly ? "MobileRead " : "Mobile ";
+  const token = value.startsWith(prefix) ? value.slice(prefix.length) : "";
   if (!token || token.length < 40) return res.status(401).json({ status: "Mobile device authentication required", code: "MOBILE_AUTH_REQUIRED" });
   try {
     const [device] = await sql`
       SELECT id, admin_id FROM admin_mobile_devices
+      WHERE ${sql(dashboardOnly ? "dashboard_token_hash" : "token_hash")} = ${hash(token)} AND revoked_at IS NULL
       LIMIT 1
     `;
     if (!device) return res.status(401).json({ status: "Mobile device is not authorized", code: "MOBILE_AUTH_REQUIRED" });
@@ -74,6 +91,14 @@ export async function requireMobileAdmin(req, res, next) {
     console.error("[mobile-admin] cihaz doğrulaması başarısız:", error.message);
     return res.status(503).json({ status: "Mobile administration unavailable", code: "MOBILE_AUTH_UNAVAILABLE" });
   }
+}
+
+/** Eski APK eşlemesini bozmadan, bir kez biyometriyle sınırlı özet anahtarı üretir. */
+export async function createDashboardSession(req) {
+  const token = deviceToken();
+  await sql`UPDATE admin_mobile_devices SET dashboard_token_hash = ${hash(token)}
+    WHERE id = ${req.mobileDevice.id} AND revoked_at IS NULL`;
+  return token;
 }
 
 export async function revokeOwnDevice(req) {
