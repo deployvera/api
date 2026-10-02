@@ -56,5 +56,9 @@ export async function listRepositoryCommits(repoUrl, branch, limit = 50) {
 
 /** Kısa SHA'yı Gitea'da doğrular ve tam SHA'ya çözer. */
 export async function repositoryCommit(repoUrl, ref) {
+  // Gitea'nın listeleme yolu ile tek commit yolu farklıdır. İlki
+  // `/commits`, tek SHA doğrulaması ise Git data API'sindeki
+  // `/git/commits/{sha}` üzerinden yapılır.
+  const payload = await request(`/repos/${repositoryPath(repoUrl)}/git/commits/${encodeURIComponent(ref)}`);
   return toCommit(payload, repoUrl);
 }

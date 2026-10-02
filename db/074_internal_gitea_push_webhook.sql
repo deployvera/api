@@ -34,3 +34,30 @@ $$;
 
 REVOKE ALL ON FUNCTION gitea_push_deployment_targets(TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION gitea_push_deployment_targets(TEXT, TEXT) TO hosting_app;
+
+-- Coolify public depolar için kendi native webhook'unu açabiliyor. Gitea
+-- kayıtları ise sadece imzalı API webhook'u ile tetiklenmelidir; bu fonksiyon
+-- uygulama açılışında eski kayıtların native anahtarını da kapatır.
+CREATE OR REPLACE FUNCTION internal_gitea_native_auto_deploy_targets(
+  p_public_origin TEXT
+)
+RETURNS TABLE (
+  deployment_id UUID,
+  coolify_app_uuid TEXT
+)
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT d.id, d.coolify_app_uuid
+  FROM deployments d
+  WHERE d.source_provider = 'PUBLIC'
+    AND lower(trim(trailing '/' FROM d.repo_url)) LIKE
+      lower(trim(trailing '/' FROM p_public_origin)) || '/%'
+    AND d.coolify_resource_kind = 'APPLICATION'
+    AND d.coolify_app_uuid IS NOT NULL
+$$;
+
+REVOKE ALL ON FUNCTION internal_gitea_native_auto_deploy_targets(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION internal_gitea_native_auto_deploy_targets(TEXT) TO hosting_app;

@@ -25,6 +25,7 @@ import {
   serviceResourcePoolMutationsBlocked,
 } from "./deployment-resources.js";
 import {
+  configuredRepositoryOrigin,
   internalGiteaCloneUrl,
   normalizeRepositoryUrl,
   repositoryCloneUrl,
@@ -550,6 +551,9 @@ const installationId = (value) => {
     }
 
     appUuid = created?.uuid;
+    // Gitea push'ları yalnız imzalı, allowlist denetimli kendi webhook
+    // yolumuzdan geçer. Coolify'ın public-repo native tetikleyicisi bu
+    // denetimleri atlayabileceği için ilk build'den önce kapatılır.
     // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
     if (phpVersion) await coolify.setEnv(appUuid, "DEPLOYVERA_PHP_VERSION", phpVersion);
@@ -715,8 +719,6 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   let movedInDatabase = false;
 
   try {
-    const targetShare = await applyServiceResourceShare(
-      targetService,
       reservation.effectiveCount,
     );
       coolify.getApplication(deployment.coolify_app_uuid),
@@ -1070,6 +1072,13 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
 /** Eski kayıtların Coolify-native webhook yolunu açılışta kapatır. */
 export async function disableNativeManagedAutoDeploy() {
   const targets = await sql`SELECT * FROM managed_source_native_auto_deploy_targets()`;
+  const giteaOrigin = configuredRepositoryOrigin("INTERNAL_GITEA_PUBLIC_ORIGIN");
+  if (giteaOrigin) {
+    const giteaTargets = await sql`
+      SELECT * FROM internal_gitea_native_auto_deploy_targets(${giteaOrigin.origin})
+    `;
+    targets.push(...giteaTargets);
+  }
   for (const target of targets) {
     try {
       await coolify.setApplicationAutoDeploy(target.coolify_app_uuid, false);
