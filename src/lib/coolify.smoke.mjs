@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { runInNewContext } from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
 /**
@@ -32,6 +33,29 @@ const source = ["deployments.js", "managed-databases.js"]
   })
   .join("\n");
 const client = await import("./coolify.js");
+
+const envSource = readFileSync(join(here, "coolify.js"), "utf8")
+  .match(/export (async function setResourceEnv[\s\S]*?)\nexport const listResourceEnvs/)[1];
+for (const status of [null, 409, 403]) {
+  const methods = [];
+  const setEnv = runInNewContext(`(${envSource})`, {
+    resourcePath: client.resourcePath,
+    request: async (path, options) => {
+      assert.equal(path, "/applications/candidate/envs");
+      assert.equal(options.body.key, "NIXPACKS_NODE_VERSION");
+      assert.equal(options.body.value, "22");
+      methods.push(options.method);
+      if (options.method === "POST" && status) throw Object.assign(new Error("env write"), { status });
+      return "saved";
+    },
+  });
+  if (status === 403) {
+    await assert.rejects(setEnv("APPLICATION", "candidate", "NIXPACKS_NODE_VERSION", "22"), { status: 403 });
+  } else {
+    assert.equal(await setEnv("APPLICATION", "candidate", "NIXPACKS_NODE_VERSION", "22"), "saved");
+  }
+  assert.deepEqual(methods, status === 409 ? ["POST", "PATCH"] : ["POST"]);
+}
 
 for (const status of ["running", "running:healthy", "running:unknown", "healthy", "live", " RUNNING:HEALTHY "]) {
   assert.equal(client.applicationIsRunning({ status }), true, status);

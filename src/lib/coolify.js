@@ -767,4 +767,12 @@ export const listEnvs = (uuid) => request(`/applications/${uuid}/envs`);
 
 export const deleteEnv = (uuid, envUuid) =>
 
+  const path = `${resourcePath(kind, uuid)}/envs`;
+  try {
+    return await request(path, { method: "POST", body });
+  } catch (error) {
+    if (error.status !== 409) throw error;
+    return request(path, { method: "PATCH", body });
+  }
+}
 export const listResourceEnvs = (kind, uuid) => request(`${resourcePath(kind, uuid)}/envs`);
