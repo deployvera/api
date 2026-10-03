@@ -9,8 +9,16 @@ export const dashboardCounts = (counts) => Object.fromEntries([
   "users", "active_users", "pending_users", "services", "active_services", "deployments",
   "live_deployments", "building_deployments", "failed_deployments", "unpaid_invoices",
 ].map((key) => [key, counts[key]]));
+export async function createPairing(adminId, { credential, deviceId } = {}) {
   const code = pairingCode();
   const replacedPending = await sql.begin(async (tx) => {
+    const [{ allowed }] = await tx`SELECT auth_lock_mobile_admin(${adminId}) AS allowed`;
+    if (!allowed) throw new Error("Active administrator required");
+    const [authority] = deviceId
+      ? await tx`SELECT EXISTS(SELECT 1 FROM admin_mobile_devices WHERE id = ${deviceId}
+          AND admin_id = ${adminId} AND revoked_at IS NULL) AS current`
+      : await tx`SELECT auth_credential_matches(${adminId}, ${credential || ""}) AS current`;
+    if (!authority.current) throw new Error("Fresh pairing approval required");
     const [previous] = await tx`
       SELECT EXISTS(
         SELECT 1 FROM admin_mobile_pairings
@@ -34,6 +42,13 @@ export const dashboardCounts = (counts) => Object.fromEntries([
   const token = deviceToken();
   const dashboardToken = deviceToken();
   const device = await sql.begin(async (tx) => {
+    const [pending] = await tx`
+      SELECT admin_id FROM admin_mobile_pairings WHERE code_hash = ${hash(code)}
+        AND consumed_at IS NULL AND expires_at > now()
+    `;
+    if (!pending) return null;
+    const [{ allowed }] = await tx`SELECT auth_lock_mobile_admin(${pending.admin_id}) AS allowed`;
+    if (!allowed) return null;
     const [pairing] = await tx`
       SELECT id, admin_id FROM admin_mobile_pairings
       WHERE code_hash = ${hash(code)} AND consumed_at IS NULL AND expires_at > now()

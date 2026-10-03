@@ -150,6 +150,10 @@ async function suspendExpiredComplimentaryServices() {
   for (const row of targets) {
     try {
       await sql`SELECT admin_set_service_status(${row.id}, ${"SUSPENDED"})`;
+      await Promise.all([
+        stopAllForService(row.user_id, row.id),
+        stopAllManagedDatabasesForService(row.user_id, row.id),
+      ]);
       suspended += 1;
     } catch (error) {
     }

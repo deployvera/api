@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import sql from "../config/db.js";
 import redisClient from "../config/redis.js";
+import { issueLoginChallenge, consumeLoginChallenge } from "./login-challenge.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import {
   generateSecret,
@@ -167,9 +168,14 @@ export async function verify(userId, code) {
  * 2FA'nın hiçbir anlamı kalmazdı. Onun yerine kısa ömürlü, tek amaçlı bir
  * ara jeton veriliyor.
  */
+export async function createChallenge(userId, credential) {
+  return issueLoginChallenge("mfa:challenge", userId, credential, CHALLENGE_TTL_SECONDS);
 }
 
 export async function consumeChallenge(token) {
+  const grant = await consumeLoginChallenge("mfa:challenge", token);
+  if (!grant) throw new MfaError("CHALLENGE_INVALID", "Doğrulama isteği geçersiz ya da süresi doldu");
+  return grant;
 }
 
 // ------------------------------------------------------- yönetim kilidi ---
@@ -215,6 +221,7 @@ export async function checkReauth(userId, token) {
 
 
   const token = crypto.randomBytes(32).toString("base64url");
+  await redisClient.set(key, credential ? `${value}:${credential}` : value, { EX: REAUTH_TTL_SECONDS });
   return { token, expiresInSeconds: REAUTH_TTL_SECONDS };
 }
 
@@ -234,14 +241,21 @@ export const grantAccountReadReauth = (userId, method, path) =>
 
 const CONSUME_SCOPED_GRANT = `
   local stored = redis.call('GET', KEYS[1])
+  if stored == ARGV[1] or (stored and string.sub(stored, 1, #ARGV[1] + 1) == ARGV[1] .. ':') then
     redis.call('DEL', KEYS[1])
+    return stored
   end
   return 0
 `;
 
   if (!token) return false;
+  const stored = await redisClient.eval(CONSUME_SCOPED_GRANT, {
     keys: [key],
     arguments: [expected],
+  });
+  if (stored === expected) return true;
+  const credential = typeof stored === "string" ? stored.slice(expected.length + 1) : "";
+  return /^[a-f0-9]{64}$/.test(credential) ? credential : false;
 }
 
 

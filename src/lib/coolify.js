@@ -766,6 +766,7 @@ export const getDeployment = (uuid) => request(`/deployments/${uuid}`);
 export const listEnvs = (uuid) => request(`/applications/${uuid}/envs`);
 
 export const deleteEnv = (uuid, envUuid) =>
+  deleteResourceEnv("APPLICATION", uuid, envUuid);
 
   const path = `${resourcePath(kind, uuid)}/envs`;
   try {
@@ -776,3 +777,10 @@ export const deleteEnv = (uuid, envUuid) =>
   }
 }
 export const listResourceEnvs = (kind, uuid) => request(`${resourcePath(kind, uuid)}/envs`);
+export function deleteResourceEnv(kind, uuid, envUuid) {
+  // Provider IDs are opaque segments, never URL syntax (including encoded syntax).
+  if (typeof envUuid !== "string" || !/^[A-Za-z0-9_-]+$/.test(envUuid)) {
+    throw new CoolifyError(400, "Geçersiz ortam değişkeni kimliği");
+  }
+  return request(`${resourcePath(kind, uuid)}/envs/${encodeURIComponent(envUuid)}`, { method: "DELETE" });
+}

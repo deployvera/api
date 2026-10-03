@@ -40,6 +40,7 @@ import {
   clearRefreshCookie,
 } from "./lib/cookies.js";
 
+import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
@@ -635,6 +636,7 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
     // İkinci faktör kuruluysa oturum HENÜZ açılmıyor. Erişim jetonunu
     // koddan önce vermek, 2FA'yı tamamen anlamsız kılardı.
     const mfaState = await mfa.getState(user.id);
+      const challenge = await mfa.createChallenge(user.id, credentialProof(user.password));
       return res.status(200).json({
         status: "Second factor required",
         code: "MFA_REQUIRED",
@@ -646,6 +648,7 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
     // Şifresinin süresi dolmuşsa oturum açılmıyor; önce değiştirmesi gerek.
     const policy = await passwordPolicy(user.id);
     if (policy.expired) {
+      const challenge = await createChangeChallenge(user.id, credentialProof(user.password));
       return res.status(200).json({
         status: "Password change required",
         code: "PASSWORD_CHANGE_REQUIRED",
@@ -738,6 +741,15 @@ router.post(
   }
     });
   }
+
+  try {
+    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
+    const phoneHash = phoneIndex(phone);
+    const nationalIdHash = nationalIdIndex(socialSecurityNumber);
+
+    const [{ auth_identity_exists: exists }] = await sql`
+      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
+    `;
 
     if (exists) {
       return res.status(400).json({
@@ -1123,7 +1135,12 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
   try {
+    const grant = await mfa.consumeChallenge(req.body.challengeToken);
+    const { userId } = grant;
     await mfa.verify(userId, req.body.code);
+    if (!await credentialIsCurrent(grant)) {
+      throw new mfa.MfaError("CHALLENGE_INVALID", "Doğrulama isteği geçersiz ya da süresi doldu");
+    }
 
     // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
     // kullanıcıyı kimlik doğrulama yüzeyinden okuyoruz.
@@ -1137,6 +1154,7 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 
     const policy = await passwordPolicy(account.id);
     if (policy.expired) {
+      const challenge = await createChangeChallenge(account.id, grant.credential);
       return res.status(200).json({
         status: "Password change required",
         code: "PASSWORD_CHANGE_REQUIRED",
@@ -1246,10 +1264,15 @@ const changePasswordIpLimiter = rateLimit({ name: "login-change-ip", max: 20, wi
 const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("changeToken") });
 
   try {
+    const { userId, credential } = await consumeChangeChallenge(req.body.changeToken);
+    await forceSetPassword(userId, req.body.password, credential);
 
     const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
     if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
 
+    if (account.status !== "ACTIVE") {
+      return res.status(400).json({ status: "User is not active", code: account.status });
+    }
     return completeLogin(req, res, account, req.body.remember);
   } catch (error) {
     if (error instanceof ResetError) {
@@ -1386,9 +1409,13 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
 
+
 /**
  */
+  }
 
+});
+});
 
   try {
   } catch (error) {
@@ -1396,17 +1423,19 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    });
   } catch (error) {
-    }
   }
 });
 
+
+
+
 });
 
   try {
 });
 
-  try {
 });
 
   try {
@@ -1414,7 +1443,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
   }
 });
-
 
 
   try {
@@ -1423,17 +1451,10 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-});
-});
-});
 
-  try {
-  } catch (error) {
-  }
-});
 
 });
-});
+
 
   try {
   } catch (error) {
@@ -1441,65 +1462,21 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
     });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
     }
   }
 });
-
-  try {
-  } catch (error) {
-  }
-});
-
-router.get("/services/:id", requireAuth, async (req, res) => {
-  try {
-    if (!service) {
-      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
-    }
-  } catch (error) {
-    res.status(500).json({ status: "Error loading service", error: error.message });
-  }
-});
-
-/**
- * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
- * gelir, tutar plandan okunur.
- */
-const serviceOrderLimiter = rateLimit({
-  name: "service-order", max: 6, windowSeconds: 3600,
-  keyFrom: (req) => req.user.id,
-});
-
-/**
- * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
- * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
- * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
- */
-async function requirePrivilegedAccountUnlock(req, res, next) {
-  try {
-    if (role !== "admin") return next();
-    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
-    return res.status(403).json({
-      status: "Admin account must unlock the management area first",
-      code: "ADMIN_UNLOCK_REQUIRED",
-    });
-  } catch (error) {
-    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
-    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
-  }
-}
-
-router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
-  const { planId, billingCycle, label } = req.body;
-
-  try {
-    // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
-    // sağlayıcı kimliği doğurduğu için bu sınırda profil eksiksiz olmalı.
-    const purchaseProfile = await getBillingProfile(req.user.id);
 
     /*
      * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura

@@ -71,6 +71,8 @@ $sessionTtl = (int) (getenv('DB_ADMIN_SESSION_TTL_SECONDS') ?: 1800);
 session_regenerate_id(true);
 $_SESSION['db_admin_target'] = $target;
 $_SESSION['db_admin_expires_at'] = time() + $sessionTtl;
+$loginNonce = bin2hex(random_bytes(32));
+$_SESSION['db_admin_login_nonce'] = $loginNonce;
 
 // Gerçek değerler yalnızca sunucu tarafında tutuluyor. Tarayıcıya yalnız
 // zararsız yer tutucular gidiyor; enforce-prepend.php bunları oturumdaki
@@ -82,6 +84,7 @@ header('Content-Type: text/html; charset=utf-8');
 <title>Veritabanına bağlanılıyor…</title>
   <p>Veritabanına bağlanılıyor…</p>
   <form id="f" method="post" action="adminer.php">
+    <input type="hidden" name="login_nonce" value="<?= htmlspecialchars($loginNonce, ENT_QUOTES) ?>">
     <input type="hidden" name="auth[driver]" value="pgsql">
     <input type="hidden" name="auth[server]" value="localhost:5432">
     <input type="hidden" name="auth[username]" value="ticket">

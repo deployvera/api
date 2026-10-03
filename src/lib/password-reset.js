@@ -184,23 +184,35 @@ export async function passwordPolicy(userId) {
  */
 const CHANGE_TTL_SECONDS = 600;
 
+export async function createChangeChallenge(userId, credential) {
+  return issueLoginChallenge("pwchange", userId, credential, CHANGE_TTL_SECONDS);
 }
 
 export async function consumeChangeChallenge(token) {
+  if (!grant) throw new ResetError("CHALLENGE_INVALID", "Süre doldu, tekrar giriş yapın");
+  return grant;
 }
 
 /** Zorunlu değişiklikte mevcut şifre sorulmuyor; kullanıcı zaten doğruladı. */
+export async function forceSetPassword(userId, newPassword, credential) {
   assertLength(newPassword, await minLengthForUser(userId));
 
   const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
     throw new ResetError("PASSWORD_SAME", "Yeni şifre eskisiyle aynı olamaz");
   }
 
+  const [{ changed }] = await sql`
+  `;
+  if (!changed) throw new ResetError("CHALLENGE_INVALID", "Süre doldu, tekrar giriş yapın");
   await revokePasswordSessions(userId);
 }
 
 /** Yalnızca doğrulama — şifreyi değiştirmez. Reauth gibi "kanıtla" akışları için. */
 export async function verifyCurrentPassword(userId, password) {
+  return Boolean(await verifyCurrentCredential(userId, password));
+}
+
+export async function verifyCurrentCredential(userId, password) {
   const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
 }
 

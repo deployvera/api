@@ -44,7 +44,26 @@ if (!is_array($target) || time() > (int) $expiresAt) {
     exit;
 }
 
+// Only the one-use launch exchange may enter Adminer's authentication flow.
+// Normal mutations must keep their original CSRF token and cannot supply auth.
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+        http_response_code(403);
+        exit('Untrusted request origin');
+    }
+
+    if (!isset($_POST['auth']) && !isset($_POST['login_nonce'])) {
+        return;
+    }
+
+    $nonce = $_POST['login_nonce'] ?? null;
+    $expectedNonce = $_SESSION['db_admin_login_nonce'] ?? null;
+    if (!is_string($nonce) || !is_string($expectedNonce)
+        || !hash_equals($expectedNonce, $nonce)
+        || count($_POST) !== 2 || !is_array($_POST['auth'] ?? null)) {
+        http_response_code(403);
+        exit('Invalid login exchange');
+    }
+    unset($_SESSION['db_admin_login_nonce'], $_POST['login_nonce']);
     $_POST['auth'] = [
         'driver' => $target['engine'],
         'server' => $target['host'] . ':' . $target['port'],

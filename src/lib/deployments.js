@@ -2148,6 +2148,11 @@ export async function removeEnvVar(userId, deploymentId, envUuid) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
   try {
+    const envs = await coolify.listResourceEnvs(
+      deployment.coolify_resource_kind, deployment.coolify_app_uuid,
+    );
+      throw new DeployError("ENV_NOT_FOUND", "Ortam değişkeni bulunamadı");
+    }
     return await coolify.deleteResourceEnv(
       deployment.coolify_resource_kind,
       deployment.coolify_app_uuid,

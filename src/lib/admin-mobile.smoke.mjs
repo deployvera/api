@@ -40,6 +40,7 @@ try {
   adminId = admin.id;
   assert.equal((await sql`SELECT id FROM users WHERE id = ${adminId}`).length, 0,
     "RLS must hide users before the device is authenticated");
+  const pairing = await createPairing(adminId, { credential: crypto.createHash("sha256").update("test-only").digest("hex") });
   const valid = await authenticate(first.token);
   assert.equal(valid.next, true, "A paired device must authenticate through RLS");
   assert.equal(valid.req.admin.id, adminId);

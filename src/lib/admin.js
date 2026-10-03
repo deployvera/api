@@ -114,6 +114,13 @@ export function requireAdminActionReauth(req, res, next) {
         });
       }
 
+      if (scope.method === "POST" && scope.path === "/admin/mobile-devices/pairing" && !req.mobileDevice) {
+        if (typeof accepted !== "string") {
+          return res.status(401).json({ status: "Fresh pairing approval required", code: "REAUTH_REQUIRED" });
+        }
+        req.pairingCredential = accepted;
+      }
+
       await logAdmin(req, "SENSITIVE_ACTION_AUTHORIZED", {
         targetType: "route",
         targetId: req.params?.id ?? null,
