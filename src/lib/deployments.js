@@ -827,6 +827,9 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
 
     const envs = await coolify.listEnvs(deployment.coolify_app_uuid);
     for (const env of Array.isArray(envs) ? envs : []) {
+      // Coolify aynı anahtarı preview ortamı için de döndürür. Üretim adayı
+      // yalnız normal ortamı almalı; preview kopyası ikinci POST'ta 409 verir.
+      if (env?.is_preview) continue;
       if (typeof env?.key !== "string" || typeof env?.value !== "string") {
         throw new DeployError("SOURCE_MIGRATION_ENV_COPY_FAILED", "Mevcut ortam değişkenleri güvenle kopyalanamadı");
       }
@@ -990,6 +993,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
       reservation.effectiveCount,
     );
       coolify.getApplication(deployment.coolify_app_uuid),
+    ]);
     if (!sourceEnvironmentUuid) {
     }
     const targetEnvironment = await coolify.ensureProjectEnvironment(targetProjectUuid);
@@ -1138,9 +1142,7 @@ async function syncApplicationMetadata(userId, deployment, application) {
   }
 }
 
-  assertServiceOperable(deployment);
-
-  try {
+  }
 }
 
 /**
