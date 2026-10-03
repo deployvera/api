@@ -11,6 +11,7 @@ function repositoryPath(repoUrl) {
   if (!internalGiteaCloneUrl(repoUrl)) {
     throw new GiteaError("GITEA_REPO_FORBIDDEN", "Kurum içi Gitea deposu bekleniyor");
   }
+  const segments = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").split("/");
   if (segments.length < 2) throw new GiteaError("GITEA_REPO_FORBIDDEN");
   return segments.map(encodeURIComponent).join("/");
 }
@@ -49,6 +50,11 @@ export async function listRepositoryCommits(repoUrl, branch, limit = 50) {
   const query = new URLSearchParams({
     sha: String(branch || "main"),
     limit: String(Math.min(100, Math.max(1, Number(limit) || 50))),
+    // Liste yalnız commit kimliği/mesajı/yazarı kullanır. Her commit için diff
+    // ve imza hesaplatmak büyük depolarda Gitea isteğini zaman aşımına götürür.
+    stat: "false",
+    verification: "false",
+    files: "false",
   });
   const payload = await request(`/repos/${repositoryPath(repoUrl)}/commits?${query}`);
   return (Array.isArray(payload) ? payload : []).map((entry) => toCommit(entry, repoUrl)).filter((entry) => entry.sha);

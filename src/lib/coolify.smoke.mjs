@@ -33,6 +33,15 @@ const source = ["deployments.js", "managed-databases.js"]
   .join("\n");
 const client = await import("./coolify.js");
 
+for (const status of ["running", "running:healthy", "running:unknown", "healthy", "live", " RUNNING:HEALTHY "]) {
+  assert.equal(client.applicationIsRunning({ status }), true, status);
+  assert.equal(client.applicationIsRunning({ application_status: status }), true, status);
+}
+for (const status of ["", "exited", "stopped", "starting", "unhealthy", "running:unhealthy", "running:starting", "running:unknown:bad"]) {
+  assert.equal(client.applicationIsRunning({ status }), false, status);
+}
+assert.equal(client.applicationIsRunning(null), false);
+
 if (client.resourcePath("APPLICATION", "app-1") !== "/applications/app-1") {
   console.error("✗ application kaynak yolu yanlış");
   process.exit(1);
