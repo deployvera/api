@@ -24,13 +24,49 @@ const baseUser = {
   email: "safe@example.com",
   phone: null,
   address: null,
+  birthdate: null,
+  gender: null,
   social_security_number: encryptedIdentity,
 };
 const normalResponse = profileForResponse(baseUser);
 assert.equal(normalResponse.social_security_number, null);
 assert.equal(normalResponse.has_identity_record, true);
+assert.equal(normalResponse.phone, null);
+assert.equal(normalResponse.address, null);
+assert.equal(normalResponse.birthdate, null);
+assert.equal(normalResponse.gender, null);
+assert.equal(normalResponse.has_phone, false);
+assert.equal(normalResponse.has_address, false);
+assert.equal(normalResponse.has_birthdate, false);
+assert.equal(normalResponse.has_gender, false);
 assert.equal(
   profileForResponse(baseUser, { includeSensitiveIdentity: true }).social_security_number,
 );
+
+const encryptedContact = {
+  ...baseUser,
+  phone: encrypt("+90 555 111 22 33", "users.phone"),
+  address: encrypt("Örnek Mahallesi No: 1", "users.address"),
+  birthdate: "1990-01-02",
+  gender: "OTHER",
+};
+const contactResponse = profileForResponse(encryptedContact);
+assert.equal(contactResponse.phone, null);
+assert.equal(contactResponse.address, null);
+assert.equal(contactResponse.birthdate, null);
+assert.equal(contactResponse.gender, null);
+assert.equal(contactResponse.has_phone, true);
+assert.equal(contactResponse.has_address, true);
+assert.equal(contactResponse.has_birthdate, true);
+assert.equal(contactResponse.has_gender, true);
+assert.equal(profileForResponse(encryptedContact, { includeSensitiveFields: true }).phone, "+90 555 111 22 33");
+assert.equal(profileForResponse(encryptedContact, { includeSensitiveFields: true }).address, "Örnek Mahallesi No: 1");
+assert.equal(profileForResponse(encryptedContact, { includeSensitiveFields: true }).birthdate, "1990-01-02");
+assert.equal(profileForResponse(encryptedContact, { includeSensitiveFields: true }).gender, "OTHER");
+assert.equal(profileForResponse(encryptedContact, { includeSensitiveFields: true }).social_security_number, null);
+const billingResponse = profileForResponse(encryptedContact, {
+  includeSensitiveFields: true,
+  includeSensitiveIdentity: true,
+});
 
 console.log("✓ sipariş öncesi zorunlu profil alanları doğrulandı");

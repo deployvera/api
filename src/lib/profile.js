@@ -24,15 +24,31 @@ const optional = (value, max) => {
   return text;
 };
 
+export const profileForResponse = (
+  user,
+  { includeSensitiveFields = false, includeSensitiveIdentity = false } = {},
+) => ({
   id: user.id,
   email: user.email,
   name: user.name,
   surname: user.surname,
+  // Ordinary `/me` responses are used throughout the panel and can be made
+  // with a short-lived access token alone. Keep reversible profile data
+  // behind server-side billing reads; callers can still learn whether a
+  // value exists and replace it without resending the old value.
+  phone: includeSensitiveFields ? decrypt(user.phone, "users.phone") : null,
+  has_phone: Boolean(user.phone),
+  address: includeSensitiveFields ? decrypt(user.address, "users.address") : null,
+  has_address: Boolean(user.address),
   city: user.city,
   country: user.country,
   zip: user.zip,
   role: user.role,
   status: user.status,
+  birthdate: includeSensitiveFields ? user.birthdate : null,
+  has_birthdate: Boolean(user.birthdate),
+  gender: includeSensitiveFields ? user.gender : null,
+  has_gender: Boolean(user.gender),
   // Kimlik belgesi normal profil yanıtında çözülmez. Böylece kısa ömürlü
   // access token ele geçirilse dahi TC kimlik/pasaport numarası okunamaz.
   social_security_number: includeSensitiveIdentity
@@ -58,6 +74,7 @@ export async function getProfile(userId, options = {}) {
 
 /** Yalnız sunucu-içi sipariş ve faturalama denetimleri için tam profil. */
 export const getBillingProfile = (userId) =>
+  getProfile(userId, { includeSensitiveFields: true, includeSensitiveIdentity: true });
 
 /**
  * Sipariş ve fatura için gereken kimlik/iletişim alanları.
