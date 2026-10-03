@@ -108,6 +108,7 @@ import {
 import { isPracticalEmailAddress, normalizeEmailAddress } from "./lib/email-address.js";
 import {
   listManagedDatabases,
+  managedDatabaseLogs,
   listAllManagedDatabases,
   createManagedDatabase,
   managedDatabaseConnection,
@@ -743,6 +744,7 @@ router.post(
   }
 
   try {
+    // Şifreli sütunlarda eşitlik sorgusu çalışmaz; çakışmayı kör indeks
     // üzerinden arıyoruz (bkz. db/002_encryption.sql).
     const phoneHash = phoneIndex(phone);
     const nationalIdHash = nationalIdIndex(socialSecurityNumber);
@@ -1306,6 +1308,7 @@ const accountReauthLimiter = rateLimit({
 
 function canonicalSensitiveReadScope(method, path) {
   if (String(method).toUpperCase() !== "GET") return null;
+  if (/^\/managed-databases\/[^/?#]+\/logs$/.test(String(path))) return String(path);
   return match ? `/deployments/${match[1]}/sensitive-logs` : null;
 }
 
@@ -1408,75 +1411,78 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-
-
-/**
- */
-  }
-
-});
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
   try {
     });
-  } catch (error) {
   }
 });
 
-
-
-
-});
-
-  try {
-});
-
-});
-
-  try {
 });
 
   }
-});
 
+});
+});
 
   try {
-    ]);
-  } catch (error) {
   }
 });
-
-
-
-});
-
 
   try {
   } catch (error) {
   }
 });
 
+
+});
+
   try {
+});
+
+  try {
+});
+
+  try {
+});
+
+  }
+});
+
+
+  try {
+  } catch (error) {
+  }
+});
+
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
     });
   } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
     }
   }
 });
+
+  try {
+  } catch (error) {
+  }
+});
+
+router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
+  const { planId, billingCycle, label } = req.body;
+
+  try {
+    // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
+    // sağlayıcı kimliği doğurduğu için bu sınırda profil eksiksiz olmalı.
+    const purchaseProfile = await getBillingProfile(req.user.id);
 
     /*
      * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura
@@ -1528,9 +1534,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
       complimentary,
     });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({
-        status: error.message,
   }
 });
 
@@ -1721,6 +1724,12 @@ router.post(
     }
   },
 );
+
+router.get("/managed-databases/:id/logs", requireAuth, requirePrivilegedAccountUnlock,
+  requireAccountReauth, rateLimit({ name: "database-log-read", max: 60, windowSeconds: 600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
 
 router.get(
   "/managed-databases/:id/connection",

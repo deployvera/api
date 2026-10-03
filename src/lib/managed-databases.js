@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { readManagedDatabaseLogs } from "./database-logs.js";
 import mongodb from "mongodb";
 
 const { EJSON, MongoClient } = mongodb;
@@ -438,4 +439,15 @@ export async function stopAllManagedDatabasesForService(userId, serviceId) {
     }
   });
   return results;
+}
+
+export async function managedDatabaseLogs(userId, id, lines) {
+  try {
+  } catch (error) {
+    if (["DATABASE_NOT_FOUND", "DATABASE_CONNECTION_PENDING"].includes(error.code)) {
+      throw new ManagedDatabaseError(error.code, error.message);
+    }
+    console.warn(`[database] log unavailable (${id})`);
+    throw new ManagedDatabaseError("DATABASE_BACKEND_UNAVAILABLE", "Database logs unavailable");
+  }
 }
