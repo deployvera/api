@@ -862,6 +862,9 @@ export async function getAdminSourceMigration(userId, deploymentId) {
   const migration = await findSourceMigration(userId, deploymentId);
   if (!migration || !sourceMigrationOpenStates.includes(migration.status)) return migration;
   const candidate = await coolify.getApplication(migration.candidate_app_uuid);
+  const nextStatus = migration.status === "CUTTING_OVER"
+    ? migration.status
+    : coolify.applicationIsRunning(candidate) ? "READY" : "BUILDING";
   if (nextStatus !== migration.status) {
     await withUser(userId, (tx) => tx`
       UPDATE deployment_source_migrations SET status = ${nextStatus}, updated_at = NOW()
@@ -987,7 +990,6 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
       reservation.effectiveCount,
     );
       coolify.getApplication(deployment.coolify_app_uuid),
-    ]);
     if (!sourceEnvironmentUuid) {
     }
     const targetEnvironment = await coolify.ensureProjectEnvironment(targetProjectUuid);
@@ -1136,15 +1138,6 @@ async function syncApplicationMetadata(userId, deployment, application) {
   }
 }
 
-    RETURNING *
-  `);
-  return event;
-}
-
-/** Derlemeyi tetikler. */
-export async function deploy(userId, deploymentId, { force = false } = {}) {
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
 
   try {

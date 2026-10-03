@@ -26,5 +26,7 @@
     "nodemailer": "^10.0.13",
     "postgres": "^3.4.9",
   },
+  "devDependencies": {
+  },
   "overrides": {
 }

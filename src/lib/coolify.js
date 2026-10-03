@@ -33,6 +33,12 @@ export const isConfigured = () => Boolean(BASE_URL && TOKEN && SERVER_UUID);
 export const isGitHubConfigured = () =>
   isConfigured() && Boolean(GITHUB_APP_UUID);
 
+/** Sağlık kontrolü tanımsız adaylar çalışabilir; unhealthy/starting devralamaz. */
+export function applicationIsRunning(application) {
+  const status = String(application?.status || application?.application_status || "").trim().toLowerCase();
+  return ["running", "running:healthy", "running:unknown", "healthy", "live"].includes(status);
+}
+
 /**
  * Coolify'nin yönettiği müşteri alan adları her zaman TLS ile başlar.
  * `http://` üretmek yalnız yönlendirmeye güvenmek değil, sertifika/vekil
