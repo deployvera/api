@@ -105,6 +105,16 @@ export const getBillingProfile = (userId) =>
   }
 }
 
+const comparableProfileValue = (value) => value?.toISOString?.().slice(0, 10) ?? value ?? null;
+
+// Only before-values are retained. They are encrypted before the database
+// write and deliberately never returned by the customer profile API.
+export const profileChangeBeforeValues = (input, current, next) => Object.fromEntries(
+  Object.entries(next)
+    .filter(([field, value]) => own(input, field) && comparableProfileValue(current[field]) !== comparableProfileValue(value))
+    .map(([field]) => [field, comparableProfileValue(current[field])]),
+);
+
 export async function updateProfile(userId, input) {
   try {
     return await withUser(userId, async (tx) => {
@@ -166,6 +176,27 @@ export async function updateProfile(userId, input) {
         : current.build_failure_notifications;
       if (typeof buildFailureNotifications !== "boolean") {
         throw new ProfileError("PROFILE_INVALID");
+      }
+
+      const previousValues = profileChangeBeforeValues(input, {
+        name: current.name, surname: current.surname,
+        phone: decrypt(current.phone, "users.phone"), address: decrypt(current.address, "users.address"),
+        city: current.city, country: current.country, zip: current.zip,
+        birthdate: current.birthdate?.toISOString?.().slice(0, 10) ?? current.birthdate,
+        gender: current.gender,
+        socialSecurityNumber: decrypt(current.social_security_number, "users.social_security_number"),
+        buildFailureNotifications: current.build_failure_notifications,
+      }, {
+        name, surname, phone: own(input, "phone") ? phonePlain : decrypt(current.phone, "users.phone"),
+        address: own(input, "address") ? addressPlain : decrypt(current.address, "users.address"),
+        city, country, zip, birthdate, gender,
+        socialSecurityNumber: own(input, "socialSecurityNumber") ? nationalIdPlain : decrypt(current.social_security_number, "users.social_security_number"),
+        buildFailureNotifications,
+      });
+      if (Object.keys(previousValues).length) {
+        await tx`
+          INSERT INTO user_profile_change_history (user_id, changed_fields, previous_values)
+        `;
       }
 
       const [updated] = await tx`

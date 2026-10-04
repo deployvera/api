@@ -17,6 +17,14 @@ const complete = {
 assert.equal(isValidTurkishNationalId("10000000146"), true);
 assert.equal(isValidTurkishNationalId("11111111111"), false);
 assert.equal(isValidTurkishNationalId("01234567890"), false);
+assert.deepEqual(
+  profileChangeBeforeValues(
+    { phone: "+90 555 999 99 99", birthdate: "1991-02-03" },
+    { phone: "+90 555 111 22 33", birthdate: new Date("1990-01-02T00:00:00Z") },
+    { phone: "+90 555 999 99 99", birthdate: "1991-02-03" },
+  ),
+  { phone: "+90 555 111 22 33", birthdate: "1990-01-02" },
+);
 assert.deepEqual(missingPurchaseProfileFields(complete), []);
 assert.deepEqual(missingPurchaseProfileFields({ ...complete, address: " " }), ["address"]);
 assert.deepEqual(missingPurchaseProfileFields({ ...complete, phone: "123" }), ["phone"]);
