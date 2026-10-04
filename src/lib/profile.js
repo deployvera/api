@@ -196,6 +196,7 @@ export async function updateProfile(userId, input) {
       if (Object.keys(previousValues).length) {
         await tx`
           INSERT INTO user_profile_change_history (user_id, changed_fields, previous_values)
+          VALUES (${current.id}, ${tx.json(Object.keys(previousValues))}, ${encrypt(JSON.stringify(previousValues), "user_profile_change_history.previous_values")})
         `;
       }
 
