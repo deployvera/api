@@ -2,6 +2,7 @@ import { withUser } from "./db-context.js";
 import {
   decrypt,
   encrypt,
+  isValidTurkishNationalId,
   nationalIdIndex,
   normalizeNationalId,
   normalizePhone,
@@ -129,6 +130,7 @@ export async function updateProfile(userId, input) {
         ? (isTurkeyCountry(country) ? normalizeNationalId(nationalIdPlain) : normalizeIdentityDocument(nationalIdPlain))
         : null;
       if (own(input, "socialSecurityNumber") && nationalIdPlain && (
+        isTurkeyCountry(country) ? !isValidTurkishNationalId(identityDocument) : !identityDocument
       )) {
         throw new ProfileError(isTurkeyCountry(country) ? "PROFILE_NATIONAL_ID_INVALID" : "PROFILE_IDENTITY_DOCUMENT_INVALID");
       }

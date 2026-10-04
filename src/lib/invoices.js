@@ -3,6 +3,7 @@ import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 import { sendInvoiceMail, sendPaymentMail, sendOverdueMail, sendSuspendedMail } from "./mailer.js";
 import { getBillingProfile } from "./profile.js";
+import { decrypt, encrypt, isValidTurkishNationalId, normalizeNationalId, normalizePhone } from "../config/crypto.js";
 import * as iyzico from "./iyzico.js";
 import { isTurkeyCountry, normalizeIdentityDocument } from "./billing-region.js";
 
@@ -177,6 +178,7 @@ function iyzicoGsmNumber(phone) {
  */
 function iyzicoParty(profile, ip) {
   const identityNumber = isTurkeyCountry(profile.country)
+    ? (isValidTurkishNationalId(profile.social_security_number) ? normalizeNationalId(profile.social_security_number) : null)
     : normalizeIdentityDocument(profile.social_security_number);
   const phone = normalizePhone(profile.phone);
 

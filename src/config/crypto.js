@@ -118,6 +118,15 @@ export function normalizeNationalId(value) {
   return digits || null;
 }
 
+/** T.C. kimlik numarasının kontrol basamaklarını doğrular; sahiplik doğrulamaz. */
+export function isValidTurkishNationalId(value) {
+  const digits = normalizeNationalId(value);
+  if (!digits || !/^[1-9]\d{10}$/.test(digits)) return false;
+  const digit = (index) => Number(digits[index]);
+  const tenth = ((digit(0) + digit(2) + digit(4) + digit(6) + digit(8)) * 7 - (digit(1) + digit(3) + digit(5) + digit(7))) % 10;
+  return tenth === digit(9) && [...digits.slice(0, 10)].reduce((sum, value) => sum + Number(value), 0) % 10 === digit(10);
+}
+
 /**
  * Kör indeks: şifreli sütunda eşitlik araması ve tekillik kısıtı için.
  * Deterministiktir (aynı girdi → aynı çıktı), ama anahtar olmadan geri

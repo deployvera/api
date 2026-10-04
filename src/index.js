@@ -10,6 +10,7 @@ import { reqBody } from "./middlewares/auth.js";
 import {
   encrypt,
   decrypt,
+  isValidTurkishNationalId,
   phoneIndex,
   nationalIdIndex,
   normalizePhone,
@@ -743,17 +744,6 @@ router.post(
     });
   }
 
-  try {
-    // Şifreli sütunlarda eşitlik sorgusu çalışmaz; çakışmayı kör indeks
-    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
-    const phoneHash = phoneIndex(phone);
-    const nationalIdHash = nationalIdIndex(socialSecurityNumber);
-
-    const [{ auth_identity_exists: exists }] = await sql`
-      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
-    `;
-
-    if (exists) {
       return res.status(400).json({
         status: "User already exists",
         code: "IDENTITY_TAKEN",
@@ -1411,63 +1401,63 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-  try {
     });
   }
 });
 
-});
 
   }
 
 });
-});
-
-  try {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-});
-
-  try {
-});
-
-  try {
-});
-
-  try {
-});
-
-  }
-});
-
-
-  try {
-  } catch (error) {
-  }
-});
-
-  }
-});
-
   try {
   } catch (error) {
   }
 });
 
   try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
     });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+  }
+});
+
+
+
+
+});
+
+  try {
+});
+
+});
+
+  try {
+});
+
+  }
+});
+
+
+  try {
+    ]);
+  } catch (error) {
+  }
+});
+
+
+
+  }
+});
+
     }
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    }
+  } catch (error) {
   }
 });
 
@@ -1475,9 +1465,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
   }
 });
-
-router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
-  const { planId, billingCycle, label } = req.body;
 
   try {
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve

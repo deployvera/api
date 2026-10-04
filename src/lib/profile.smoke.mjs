@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import "dotenv/config";
 process.env.ENCRYPTION_KEY ||= "0000000000000000000000000000000000000000000000000000000000000000";
+const { encrypt, isValidTurkishNationalId } = await import("../config/crypto.js");
 
 const complete = {
   name: "Ayşe",
@@ -10,15 +11,23 @@ const complete = {
   city: "İstanbul",
   country: "Türkiye",
   zip: "34000",
+  social_security_number: "10000000146",
 };
 
+assert.equal(isValidTurkishNationalId("10000000146"), true);
+assert.equal(isValidTurkishNationalId("11111111111"), false);
+assert.equal(isValidTurkishNationalId("01234567890"), false);
 assert.deepEqual(missingPurchaseProfileFields(complete), []);
 assert.deepEqual(missingPurchaseProfileFields({ ...complete, address: " " }), ["address"]);
 assert.deepEqual(missingPurchaseProfileFields({ ...complete, phone: "123" }), ["phone"]);
 assert.deepEqual(
   missingPurchaseProfileFields({ ...complete, social_security_number: "123" }),
 );
+assert.deepEqual(
+  missingPurchaseProfileFields({ ...complete, social_security_number: "11111111111" }),
+);
 
+const encryptedIdentity = encrypt("10000000146", "users.social_security_number");
 const baseUser = {
   id: "user-1",
   email: "safe@example.com",
@@ -41,6 +50,7 @@ assert.equal(normalResponse.has_birthdate, false);
 assert.equal(normalResponse.has_gender, false);
 assert.equal(
   profileForResponse(baseUser, { includeSensitiveIdentity: true }).social_security_number,
+  "10000000146",
 );
 
 const encryptedContact = {
@@ -68,5 +78,6 @@ const billingResponse = profileForResponse(encryptedContact, {
   includeSensitiveFields: true,
   includeSensitiveIdentity: true,
 });
+assert.equal(billingResponse.social_security_number, "10000000146");
 
 console.log("✓ sipariş öncesi zorunlu profil alanları doğrulandı");
