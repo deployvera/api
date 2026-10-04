@@ -115,6 +115,10 @@ export const profileChangeBeforeValues = (input, current, next) => Object.fromEn
     .map(([field]) => [field, comparableProfileValue(current[field])]),
 );
 
+export const profileUniqueConflictCode = (constraint) =>
+  constraint === "users_national_id_hash_key" ? "NATIONAL_ID_TAKEN"
+    : constraint === "users_phone_hash_key" ? "PHONE_TAKEN" : "IDENTITY_TAKEN";
+
 export async function updateProfile(userId, input) {
   try {
     return await withUser(userId, async (tx) => {
@@ -225,6 +229,7 @@ export async function updateProfile(userId, input) {
     });
   } catch (error) {
     if (error instanceof ProfileError) throw error;
+    if (error?.code === "23505") throw new ProfileError(profileUniqueConflictCode(error.constraint));
     throw error;
   }
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import "dotenv/config";
 process.env.ENCRYPTION_KEY ||= "0000000000000000000000000000000000000000000000000000000000000000";
 const { encrypt, isValidTurkishNationalId } = await import("../config/crypto.js");
+const { missingPurchaseProfileFields, profileChangeBeforeValues, profileForResponse, profileUniqueConflictCode } = await import("./profile.js");
 
 const complete = {
   name: "Ayşe",
@@ -17,6 +18,8 @@ const complete = {
 assert.equal(isValidTurkishNationalId("10000000146"), true);
 assert.equal(isValidTurkishNationalId("11111111111"), false);
 assert.equal(isValidTurkishNationalId("01234567890"), false);
+assert.equal(profileUniqueConflictCode("users_national_id_hash_key"), "NATIONAL_ID_TAKEN");
+assert.equal(profileUniqueConflictCode("users_phone_hash_key"), "PHONE_TAKEN");
 assert.deepEqual(
   profileChangeBeforeValues(
     { phone: "+90 555 999 99 99", birthdate: "1991-02-03" },
