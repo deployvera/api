@@ -18,6 +18,8 @@ const ids = [];
 const keys = [];
 const oldPassword = "Old-credential-test-only-123";
 const newPassword = "New-credential-test-only-456";
+const testPublicKey = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey
+  .export({ type: "spki", format: "der" }).toString("base64");
 const invalidGrant = (error) => error.code === "CHALLENGE_INVALID";
 async function user(role = "user") {
   const hash = bcrypt.hashSync(oldPassword, 10);
@@ -80,6 +82,7 @@ try {
 
   for (const mode of ["reset", "change", "temporary", "forced"]) {
     const admin = await user("admin");
+    const device = await mobile.enroll((await authorizedPairing(admin.id)).code, "Test phone", testPublicKey);
     const pending = await authorizedPairing(admin.id);
     await owner`UPDATE admin_mobile_devices SET push_token = 'test-push' WHERE id = ${device.device.id}`;
     assert.ok(await authenticated(device.token));
@@ -90,9 +93,11 @@ try {
     if (mode === "forced") await passwords.forceSetPassword(admin.id, newPassword, admin.credential);
     assert.equal(await authenticated(device.token), false, mode);
     assert.equal(await authenticated(device.dashboardToken, true), false, mode);
+    assert.equal(await mobile.enroll(pending.code, "Stolen pairing", testPublicKey), null, mode);
     const [row] = await owner`SELECT revoked_reason, push_token FROM admin_mobile_devices WHERE id = ${device.device.id}`;
     assert.equal(row.revoked_reason, "PASSWORD_CHANGED");
     assert.equal(row.push_token, null);
+    const replacement = await mobile.enroll((await authorizedPairing(admin.id)).code, "New phone", testPublicKey);
     assert.ok(await authenticated(replacement.token), "Newly authorized pairing remains usable");
   }
 
@@ -102,12 +107,14 @@ try {
   let enrollment;
   await owner.begin(async (tx) => {
     await tx`SELECT id FROM users WHERE id = ${racing.id} FOR UPDATE`;
+    enrollment = mobile.enroll(pairing.code, "Racing phone", testPublicKey);
     await tx`UPDATE users SET password = ${bcrypt.hashSync(newPassword, 10)} WHERE id = ${racing.id}`;
   });
   assert.equal(await enrollment, null, "Recovery must prevent a pending enrollment from creating surviving authority");
   // A consumed browser approval, or an authenticated mobile device, must not
   // recreate pairing authority after waiting behind recovery's user lock.
   const stale = await user("admin");
+  const priorDevice = await mobile.enroll((await authorizedPairing(stale.id)).code, "Old phone", testPublicKey);
   const approval = await mfa.grantActionReauth(stale.id, "POST", "/admin/mobile-devices/pairing", stale.credential);
   const proof = await mfa.consumeActionReauth(stale.id, approval.token, "POST", "/admin/mobile-devices/pairing");
   assert.equal(proof, stale.credential);
@@ -131,6 +138,7 @@ try {
   assert.deepEqual(await Promise.all(waiting), [true, true]);
   assert.equal((await owner`SELECT id FROM admin_mobile_pairings WHERE admin_id = ${stale.id}`).length, 0);
   await assert.rejects(() => mobile.createPairing(stale.id), /Fresh pairing approval/);
+  assert.ok(await mobile.enroll((await authorizedPairing(stale.id)).code, "Fresh phone", testPublicKey));
   console.log("✓ recovery: stale/legacy/replayed grants, atomic write race, inactive accounts, mobile/read/pairing/push revocation and legitimate controls");
 } finally {
   if (keys.length) await redis.del(keys);

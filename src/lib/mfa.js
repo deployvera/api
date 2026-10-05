@@ -219,8 +219,13 @@ export async function checkReauth(userId, token) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+const scopedGrantValue = (token, method, path, bodyHash) =>
+  `${crypto.createHash("sha256").update(String(token)).digest("hex")}:${String(method).toUpperCase()}:${path}`
+  + (bodyHash ? `:${bodyHash}` : "");
 
+async function grantScopedReauth(key, method, path, credential, bodyHash) {
   const token = crypto.randomBytes(32).toString("base64url");
+  const value = scopedGrantValue(token, method, path, bodyHash);
   await redisClient.set(key, credential ? `${value}:${credential}` : value, { EX: REAUTH_TTL_SECONDS });
   return { token, expiresInSeconds: REAUTH_TTL_SECONDS };
 }
@@ -230,6 +235,8 @@ export async function checkReauth(userId, token) {
  * Aynı jeton başka bir yol/hedefte kullanılamaz ve başarılı denetimde Redis
  * tarafından atomik olarak tüketilir.
  */
+export const grantActionReauth = (userId, method, path, credential, bodyHash) =>
+  grantScopedReauth(actionReauthKey(userId), method, path, credential, bodyHash);
 
 /** Kullanıcının veritabanı sırrı/oturumu gibi hassas işlemleri için kanıt. */
 export const grantAccountReauth = (userId, method, path) =>
@@ -248,7 +255,9 @@ const CONSUME_SCOPED_GRANT = `
   return 0
 `;
 
+async function consumeScopedReauth(key, token, method, path, bodyHash) {
   if (!token) return false;
+  const expected = scopedGrantValue(token, method, path, bodyHash);
   const stored = await redisClient.eval(CONSUME_SCOPED_GRANT, {
     keys: [key],
     arguments: [expected],
@@ -258,6 +267,8 @@ const CONSUME_SCOPED_GRANT = `
   return /^[a-f0-9]{64}$/.test(credential) ? credential : false;
 }
 
+export const consumeActionReauth = (userId, token, method, path, bodyHash) =>
+  consumeScopedReauth(actionReauthKey(userId), token, method, path, bodyHash);
 
 export const consumeAccountReauth = (userId, token, method, path) =>
   consumeScopedReauth(accountReauthKey(userId), token, method, path);

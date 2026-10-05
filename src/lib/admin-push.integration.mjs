@@ -3,13 +3,17 @@ import crypto from "node:crypto";
 import postgres from "postgres";
 if (process.env.NODE_ENV !== "test" || process.env.DB_HOST !== "127.0.0.1") throw new Error("Local test database required");
 const sql = (await import("../config/db.js")).default;
+const redis = (await import("../config/redis.js")).default;
 const push = await import("./admin-push.js");
 const mobile = await import("./admin-mobile.js");
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), database: process.env.DB_NAME, user: process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
 const originalFetch = globalThis.fetch;
 const ids = []; let ticketId;
+const testPublicKey = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey
+  .export({ type: "spki", format: "der" }).toString("base64");
 try {
   const [admin] = await owner`INSERT INTO users(email,password,role,status) VALUES (${`push-admin-${crypto.randomUUID()}@example.test`},'test','admin','ACTIVE') RETURNING id`; ids.push(admin.id);
+  const enrolled = await mobile.enroll((await mobile.createPairing(admin.id, { credential: crypto.createHash("sha256").update("test").digest("hex") })).code, "Push test", testPublicKey);
   const token = "ExpoPushToken[test_notification_token_123]";
   assert.equal(await push.registerPush(enrolled.device.id, "not-a-token"), false);
   assert.equal(await push.registerPush(enrolled.device.id, token), true);
@@ -54,4 +58,5 @@ try {
   globalThis.fetch = originalFetch;
   if (ticketId) await owner`DELETE FROM tickets WHERE id=${ticketId}`;
   for (const id of ids.reverse()) await owner`DELETE FROM users WHERE id=${id}`;
+  await Promise.all([sql.end(), owner.end(), redis.quit()]);
 }

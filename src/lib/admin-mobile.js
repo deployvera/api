@@ -1,6 +1,8 @@
 import crypto from "crypto";
 import sql from "../config/db.js";
+import redisClient from "../config/redis.js";
 import { withUser } from "./db-context.js";
+import { actionPayload, importDevicePublicKey, sha256, verifyActionSignature } from "./mobile-signature.js";
 
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const pairingCode = () => crypto.randomBytes(18).toString("base64url");
@@ -38,7 +40,9 @@ export async function createPairing(adminId, { credential, deviceId } = {}) {
   return { code, expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(), replacedPending };
 }
 
+export async function enroll(code, label, publicKey) {
   const safeLabel = String(label || "Yönetici telefonu").trim().slice(0, 80) || "Yönetici telefonu";
+  const publicKeyPem = importDevicePublicKey(publicKey);
   const token = deviceToken();
   const dashboardToken = deviceToken();
   const device = await sql.begin(async (tx) => {
@@ -62,6 +66,14 @@ export async function createPairing(adminId, { credential, deviceId } = {}) {
       WHERE admin_id = ${pairing.admin_id} AND revoked_at IS NULL
     `;
     const [created] = await tx`
+      INSERT INTO admin_mobile_devices (
+        admin_id, label, token_hash, dashboard_token_hash, public_key_pem, signing_key_created_at,
+        legacy_authorize_until, last_seen_at
+      )
+      VALUES (
+        ${pairing.admin_id}, ${safeLabel}, ${hash(token)}, ${hash(dashboardToken)}, ${publicKeyPem},
+        now(), null, now()
+      )
       RETURNING id, admin_id, label, created_at
     `;
     return created;
@@ -90,6 +102,7 @@ async function authenticateDevice(req, res, next, dashboardOnly) {
     `;
     if (!device) return res.status(401).json({ status: "Mobile device is not authorized", code: "MOBILE_AUTH_REQUIRED" });
     const [row] = await withUser(device.admin_id, (tx) => tx`
+      SELECT d.id AS device_id, d.label, d.public_key_pem, d.legacy_authorize_until, u.id, u.email
       FROM admin_mobile_devices d
       JOIN users u ON u.id = d.admin_id
       WHERE d.id = ${device.id}
@@ -102,11 +115,62 @@ async function authenticateDevice(req, res, next, dashboardOnly) {
     await sql`UPDATE admin_mobile_devices SET last_seen_at = now() WHERE id = ${row.device_id}`;
     req.user = { id: row.id, email: row.email, role: "admin" };
     req.admin = { id: row.id, email: row.email };
+    req.mobileDevice = { id: row.device_id, label: row.label, publicKeyPem: row.public_key_pem,
+      legacyAuthorizeUntil: row.legacy_authorize_until, dashboardOnly };
     return next();
   } catch (error) {
     console.error("[mobile-admin] cihaz doğrulaması başarısız:", error.message);
     return res.status(503).json({ status: "Mobile administration unavailable", code: "MOBILE_AUTH_UNAVAILABLE" });
   }
+}
+
+const ACTION_CHALLENGE_TTL_SECONDS = 90;
+const challengeKey = (deviceId, nonce) => `mobile:action-challenge:${deviceId}:${sha256(nonce)}`;
+const validBodyHash = (value) => /^[a-f0-9]{64}$/.test(String(value || ""));
+
+export function validActionScope(method, path) {
+  return ["POST", "PATCH", "PUT", "DELETE"].includes(String(method).toUpperCase())
+    && /^\/(?:admin|mobile\/admin)\/[a-zA-Z0-9_./%-]+$/.test(String(path))
+    && String(path).length <= 500
+    && !String(path).includes("..")
+    && !String(path).endsWith("/authorize")
+    && !String(path).endsWith("/challenge");
+}
+
+export async function createActionChallenge(req, method, path, bodyHash) {
+  const normalized = { method: String(method).toUpperCase(), path: String(path), bodyHash: String(bodyHash).toLowerCase() };
+  if (!req.mobileDevice.publicKeyPem) {
+    const error = new Error("Device signing key is required");
+    error.code = "MOBILE_SIGNING_REQUIRED";
+    throw error;
+  }
+  if (!validActionScope(normalized.method, normalized.path) || !validBodyHash(normalized.bodyHash)) {
+    const error = new Error("Invalid action scope");
+    error.code = "INVALID_ACTION_SCOPE";
+    throw error;
+  }
+  const nonce = crypto.randomBytes(32).toString("base64url");
+  const payload = actionPayload({ nonce, ...normalized });
+  await redisClient.set(challengeKey(req.mobileDevice.id, nonce), JSON.stringify({ ...normalized, payload }), {
+    EX: ACTION_CHALLENGE_TTL_SECONDS,
+  });
+  return { nonce, payload, expiresInSeconds: ACTION_CHALLENGE_TTL_SECONDS };
+}
+
+const CONSUME_CHALLENGE = `
+  local value = redis.call('GET', KEYS[1])
+  if value then redis.call('DEL', KEYS[1]) end
+  return value or 0
+`;
+
+export async function verifyActionChallenge(req, nonce, signature) {
+  if (!req.mobileDevice.publicKeyPem || !/^[A-Za-z0-9_-]{40,100}$/.test(String(nonce || ""))) return null;
+  const stored = await redisClient.eval(CONSUME_CHALLENGE, {
+    keys: [challengeKey(req.mobileDevice.id, nonce)], arguments: [],
+  });
+  if (typeof stored !== "string") return null;
+  const challenge = JSON.parse(stored);
+  return verifyActionSignature(req.mobileDevice.publicKeyPem, challenge.payload, signature) ? challenge : null;
 }
 
 /** Eski APK eşlemesini bozmadan, bir kez biyometriyle sınırlı özet anahtarı üretir. */

@@ -33,6 +33,19 @@ assert.equal(
   "yönetici kanıtı ikinci kez kullanılamamalı",
 );
 
+const bodyHash = crypto.createHash("sha256").update(JSON.stringify({ status: "SUSPENDED" })).digest("hex");
+const bound = await grantActionReauth(userId, "POST", "/admin/users/one/status", undefined, bodyHash);
+assert.equal(
+  await consumeActionReauth(userId, bound.token, "POST", "/admin/users/one/status", "0".repeat(64)),
+  false,
+  "mobil kanıtı değiştirilmiş istek gövdesinde çalışmamalı",
+);
+assert.equal(
+  await consumeActionReauth(userId, bound.token, "POST", "/admin/users/one/status", bodyHash),
+  true,
+  "mobil kanıtı yalnız imzalanan istek gövdesinde çalışmalı",
+);
+
 const account = await grantAccountReauth(userId, "POST", "/database-connections/one/session");
 assert.equal(
   await consumeAccountReauth(userId, account.token, "GET", "/database-connections/one/session"),
