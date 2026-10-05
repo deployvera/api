@@ -10,6 +10,7 @@ import { sendComplimentaryExpiryMail } from "./mailer.js";
  *
  * Her fonksiyon kendi hatasını yutar ve bir sonraki hizmete geçer — tek
  * bir hizmetteki (örn. Coolify'a ulaşılamayan bir dağıtım) sorun,
+ * o günkü tüm döngüyü durdurmamalı. Döngü dakikada bir çalışacak
  * şekilde tasarlandı (bkz. index.js scheduleBillingCron); elle tetiklemek
  * için de kullanılabilir (bkz. POST /admin/cron/run).
  */
@@ -47,6 +48,14 @@ async function planName(planId) {
   return row?.name?.tr ?? planId;
 }
 
+async function expireInitialOrders() {
+  const expired = await sql`SELECT * FROM billing_expire_initial_orders()`;
+  for (const row of expired) {
+    await Promise.all([stopAllForService(row.user_id, row.id), stopAllManagedDatabasesForService(row.user_id, row.id)]);
+  }
+  return expired.length;
+}
+
 async function renewDueServices() {
   const due = await sql`SELECT * FROM billing_services_due(${RENEWAL_LEAD_DAYS})`;
   let issued = 0;
@@ -57,6 +66,7 @@ async function renewDueServices() {
       // Ücretsiz (admin/complimentary) hizmetin İLK faturası createService'te
       // autoPay:true ile anında ödenmiş sayılıyordu — ama YENİLEME faturası
       // bu yoldan geçmiyor. ₺0 tutarlı bir yenileme faturası ödenmeden
+      // bırakılırsa vade sonunda hizmet, gerçek borcu olan bir
       // müşteriymiş gibi askıya alınır (yaşanan buydu). Tutar zaten sıfırsa
       // otomatik ödemek risksiz: tahsil edilecek gerçek bir bedel yok.
       const invoice = await invoiceForService(service, {
@@ -89,6 +99,7 @@ async function remindOverdue() {
       );
       if (!invoice) continue;
       await notifyOverdue(row.user_email, invoice);
+      await sql`SELECT billing_mark_overdue_reminded(${row.id})`;
       sent += 1;
     } catch (error) {
       console.error(`[billing] hatırlatma gönderilemedi (fatura ${row.id}): ${error.message}`);
@@ -98,10 +109,13 @@ async function remindOverdue() {
 }
 
 async function suspendOverdueServices() {
+  const targets = await sql`SELECT * FROM billing_services_to_suspend(0)`;
   let suspended = 0;
 
   for (const row of targets) {
     try {
+      const [{ changed }] = await sql`SELECT billing_suspend_invoice(${row.invoice_id}) AS changed`;
+      if (!changed) continue;
       await Promise.all([
         stopAllForService(row.user_id, row.id),
         stopAllManagedDatabasesForService(row.user_id, row.id),
@@ -121,11 +135,15 @@ async function suspendOverdueServices() {
   return suspended;
 }
 
+/** Deneme yenilemelerinde de due_at dönem bitişi + 24 saattir. */
 async function suspendExpiredTrials() {
+  const targets = await sql`SELECT * FROM trial_services_to_suspend(0)`;
   let suspended = 0;
 
   for (const row of targets) {
     try {
+      const [{ changed }] = await sql`SELECT billing_suspend_invoice(${row.invoice_id}) AS changed`;
+      if (!changed) continue;
       await Promise.all([
         stopAllForService(row.user_id, row.id),
         stopAllManagedDatabasesForService(row.user_id, row.id),
@@ -188,19 +206,28 @@ async function remindExpiringComplimentaryServices() {
  * en son ödenmeyenler askıya alınır. */
   const startedAt = Date.now();
   const locked = await withBillingCycleLock(async () => {
+    const cancelled = await expireInitialOrders();
     const renewed = await renewDueServices();
     const suspended = await suspendOverdueServices();
     const trialsSuspended = await suspendExpiredTrials();
+    // Retry a provider outage without reopening debt-blocked services.
+    const stopTargets = await sql`SELECT * FROM billing_resources_to_stop()`;
+    for (const row of stopTargets) {
+      await Promise.all([stopAllForService(row.user_id, row.id), stopAllManagedDatabasesForService(row.user_id, row.id)]);
+    }
+    const reminded = await remindOverdue();
     const complimentaryReminded = await remindExpiringComplimentaryServices();
     const complimentarySuspended = await suspendExpiredComplimentaryServices();
     const [{ cleanup_stale_unverified_users: staleUsersDeleted }] = await sql`
       SELECT cleanup_stale_unverified_users(NOW() - interval '72 hours')
     `;
     return {
+      cancelled, renewed, reminded, suspended, trialsSuspended,
     };
   });
   if (!locked.acquired) {
     const summary = {
+      cancelled: 0, renewed: 0, reminded: 0, suspended: 0, trialsSuspended: 0,
       skipped: true, ms: Date.now() - startedAt,
     };
     console.log(`[billing] başka bir döngü çalışıyor, bu tetikleme atlandı`);

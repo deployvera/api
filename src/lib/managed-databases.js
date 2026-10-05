@@ -132,6 +132,7 @@ async function ensureProject(userId, service) {
 
 export async function findOwn(userId, id) {
   const rows = await withUser(userId, (tx) => tx`
+    SELECT md.*, s.status AS service_status, EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS service_payment_overdue, s.resource_pool_state, s.disk_pool_state
     FROM managed_databases md
     JOIN services s ON s.id = md.service_id
     WHERE md.id = ${id}
@@ -201,6 +202,7 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
   if (service.plan_kind !== "CONTAINER") {
     throw new ManagedDatabaseError("DATABASE_PLAN_UNSUPPORTED", "Bu hizmet veritabanı desteklemiyor");
   }
+  if ((service.status !== "ACTIVE" || service.payment_overdue)) {
     throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
   if (serviceResourcePoolMutationsBlocked(service)) {
@@ -215,6 +217,7 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
     // İlk okuma ile dağıtık kilit arasındaki yarışta havuz ATTACHING/ERROR
     // olmuş olabilir; dış sağlayıcı çağrısından önce tekrar doğrula.
     service = await findService(userId, serviceId);
+    if (!service || service.status !== "ACTIVE" || service.payment_overdue || serviceResourcePoolMutationsBlocked(service)) {
       throw new ManagedDatabaseError(
         "RESOURCE_POOL_MAINTENANCE",
         "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
@@ -287,6 +290,7 @@ export async function browseManagedMongoDatabase(userId, id, collectionName = nu
   if (row.engine !== "MONGODB") {
     throw new ManagedDatabaseError("DATABASE_EXPLORER_UNSUPPORTED", "Gezgin yalnız MongoDB için kullanılabilir");
   }
+  if ((row.service_status !== "ACTIVE" || row.service_payment_overdue) || row.status !== "RUNNING") {
     throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazır değil");
   }
 
@@ -325,6 +329,7 @@ export async function browseManagedMongoDatabase(userId, id, collectionName = nu
 
 export async function managedDatabaseConnection(userId, id) {
   const row = await findOwn(userId, id);
+  if ((row.service_status !== "ACTIVE" || row.service_payment_overdue)) {
     throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
     throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazırlanıyor");
@@ -337,6 +342,7 @@ export async function managedDatabaseConnection(userId, id) {
 
 export async function managedMongoTarget(userId, id) {
   const row = await findOwn(userId, id);
+  if ((row.service_status !== "ACTIVE" || row.service_payment_overdue)) throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
   if (row.engine !== "MONGODB") throw new ManagedDatabaseError("DATABASE_ADMIN_UNSUPPORTED", "Bu yönetim ekranı yalnız MongoDB için kullanılabilir");
   if (!row.coolify_uuid || row.status !== "RUNNING") throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazır değil");
   const password = decrypt(row.password_encrypted, "managed_databases.password");
@@ -362,6 +368,7 @@ export async function issueManagedMongoSession(userId, id) {
 
 export async function controlManagedDatabase(userId, id, action) {
   const row = await findOwn(userId, id);
+  if (action !== "stop" && (row.service_status !== "ACTIVE" || row.service_payment_overdue)) {
     throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
   if (action !== "stop" && serviceResourcePoolMutationsBlocked(row)) {
@@ -379,6 +386,9 @@ export async function controlManagedDatabase(userId, id, action) {
   const serviceLockToken = await acquireServiceMutationLock(row.service_id);
   try {
     const current = await findOwn(userId, id);
+    if (current.service_status !== "ACTIVE" || current.service_payment_overdue) {
+      throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
+    }
     if (serviceResourcePoolMutationsBlocked(current)) {
       throw new ManagedDatabaseError(
         "RESOURCE_POOL_MAINTENANCE",
@@ -401,6 +411,8 @@ export async function controlManagedDatabase(userId, id, action) {
   const serviceLockToken = await acquireServiceMutationLock(row.service_id);
   try {
     const current = await findOwn(userId, id);
+      throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
+    }
     if (serviceResourcePoolMutationsBlocked(current)) {
       throw new ManagedDatabaseError(
         "RESOURCE_POOL_MAINTENANCE",

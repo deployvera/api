@@ -18,6 +18,8 @@ import { isTurkeyCountry, normalizeIdentityDocument } from "./billing-region.js"
 /** KDV oranı. Değişirse eski faturalar etkilenmez, kendi oranlarını taşırlar. */
 export const TAX_RATE = Number(process.env.INVOICE_TAX_RATE || 20);
 
+/** SQL signature compatibility; deadlines are fixed in migration 086. */
+const DUE_DAYS = 2;
 
 /**
  * Sipariş anında/yenilemede faturayı beklemeden otomatik ödenmiş sayar.

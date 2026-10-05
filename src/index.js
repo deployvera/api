@@ -2079,7 +2079,6 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
-  } catch (error) {
   }
 });
 
@@ -2106,7 +2105,6 @@ router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, de
 /** Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır. */
 router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["serviceId"]), async (req, res) => {
   try {
-    res.json({ status: "Deployment moved", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2428,6 +2426,7 @@ router.patch("/me", requireAuth, async (req, res, next) => {
  * yeniden başlatmalarda tekrar çalışması zararsız.
  */
 const BILLING_CRON_ENABLED = process.env.BILLING_CRON_ENABLED !== "false";
+const BILLING_CRON_INTERVAL_MS = Number(process.env.BILLING_CRON_INTERVAL_MS || 60 * 1000);
 
 function scheduleBillingCron() {
   if (!BILLING_CRON_ENABLED) {

@@ -437,6 +437,7 @@ const installationId = (value) => {
   if (service.plan_kind !== "CONTAINER") {
     throw new DeployError("PLAN_NOT_DEPLOYABLE", "Bu paket konteyner dağıtımını desteklemiyor");
   }
+  if (service.status !== "ACTIVE" || service.payment_overdue) {
     throw new DeployError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
   if (serviceResourcePoolMutationsBlocked(service)) {
@@ -818,6 +819,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
   const repoUrl = normalizeRepoUrl(input.repoUrl);
   const branch = normalizeBranch(input.branch);
   const service = await findService(userId, deployment.service_id);
+  if (!service || service.status !== "ACTIVE" || service.payment_overdue) {
     throw new DeployError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
   const serviceLock = await acquireServiceMutationLocks([service.id]);
@@ -996,6 +998,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   if (targetService.plan_kind !== "CONTAINER") {
     throw new DeployError("PLAN_NOT_DEPLOYABLE", "Hedef paket konteyner dağıtımını desteklemiyor");
   }
+  if (targetService.status !== "ACTIVE" || targetService.payment_overdue) {
     throw new DeployError("SERVICE_INACTIVE", "Hedef hizmet etkin değil");
   }
   if (
@@ -1038,7 +1041,6 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     // uygulama "Yayında" görünür. STARTING, sonraki liste yenilemelerinin
     // sağlayıcıdan durumu uzlaştırmasını garanti eder.
     await setStatus(userId, deploymentId, "STARTING");
-  } catch (error) {
     if (didMoveInCoolify) {
       await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)
         .catch((rollbackError) => {
@@ -1156,6 +1158,7 @@ async function syncApplicationMetadata(userId, deployment, application) {
     deployment.service_status === "SUSPENDED" &&
     deployment.service_is_trial !== true;
 
+  if (deployment.service_payment_overdue || (deployment.service_status !== "ACTIVE" && !adminSuspensionOverride)) {
     throw new DeployError(
       deployment.service_is_trial ? "TRIAL_PAYMENT_REQUIRED" : "SERVICE_SUSPENDED",
       deployment.service_is_trial
@@ -1165,9 +1168,25 @@ async function syncApplicationMetadata(userId, deployment, application) {
   }
 }
 
+async function recordEvent(userId, deploymentId, action, status = "QUEUED", detail = null) {
+  const [event] = await withUser(userId, (tx) => tx`
+    INSERT INTO deployment_events (deployment_id, user_id, action, status, detail, finished_at)
+    VALUES (${deploymentId}, ${userId}, ${action}, ${status}, ${detail}, ${status === "FINISHED" ? new Date() : null})
+    RETURNING *
   `);
+  return event;
 }
 
+  assertServiceOperable(deployment);
+
+  try {
+}
+
+/**
+ * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
+ * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
+ * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
+ * kimliği alınmaz.
  */
   const repoUrl = `https://github.com/${fullName}`;
   const targets = await sql`
@@ -1708,6 +1727,7 @@ export async function syncStatus(userId, deploymentId) {
     });
   }
 
+  // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
     await releaseBuildSlot(userId, deploymentId);
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
       WHERE id = (

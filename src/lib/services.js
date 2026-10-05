@@ -177,10 +177,12 @@ export async function terminateService(userId, serviceId) {
 /** Bir hizmete bağlı dağıtımlar; hizmet durumu panelin eylem kilidi için eklenir. */
     serviceId
       ? tx`
+        SELECT d.*, s.status AS service_status, s.is_trial AS service_is_trial, EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS service_payment_overdue
         FROM deployments d JOIN services s ON s.id = d.service_id
         WHERE d.service_id = ${serviceId} ORDER BY d.created_at DESC
       `
       : tx`
+        SELECT d.*, s.status AS service_status, s.is_trial AS service_is_trial, EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS service_payment_overdue
         FROM deployments d JOIN services s ON s.id = d.service_id
         ORDER BY d.created_at DESC
       `,
