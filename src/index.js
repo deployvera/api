@@ -1421,50 +1421,61 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
 
-
-
-});
-
   try {
 });
 
 });
 
-  try {
 });
-
   }
 });
 
 
+
   try {
-    ]);
+    }
+  }
+});
+
+
+});
+
+  try {
+  }
+});
+
+});
+
+  try {
   } catch (error) {
   }
 });
 
+  try {
+  } catch (error) {
+  }
+});
 
+  try {
+  } catch (error) {
+  }
+});
 
+  try {
+  } catch (error) {
   }
 });
 
     }
+}
 
   try {
   } catch (error) {
   }
 });
 
-  try {
-    }
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
+router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
+  const { planId, billingCycle, label } = req.body;
 
   try {
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve

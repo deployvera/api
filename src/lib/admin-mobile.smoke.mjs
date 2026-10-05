@@ -14,6 +14,8 @@ const redis = (await import("../config/redis.js")).default;
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT),
   database: process.env.DB_NAME, user: process.env.DB_OWNER_USER || process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
 let adminId;
+const testPublicKey = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey
+  .export({ type: "spki", format: "der" }).toString("base64");
 
 async function authenticate(token, dashboard = false) {
   const req = { headers: { authorization: `${dashboard ? "MobileRead" : "Mobile"} ${token}` } };
@@ -41,6 +43,8 @@ try {
   assert.equal((await sql`SELECT id FROM users WHERE id = ${adminId}`).length, 0,
     "RLS must hide users before the device is authenticated");
   const pairing = await createPairing(adminId, { credential: crypto.createHash("sha256").update("test-only").digest("hex") });
+  const first = await enroll(pairing.code, "Test phone", testPublicKey);
+  assert.equal(await enroll(pairing.code, "Second scan", testPublicKey), null, "Pairing codes are single use");
   const valid = await authenticate(first.token);
   assert.equal(valid.next, true, "A paired device must authenticate through RLS");
   assert.equal(valid.req.admin.id, adminId);
@@ -64,6 +68,7 @@ try {
   await owner`UPDATE users SET status = 'SUSPENDED' WHERE id = ${adminId}`;
   assert.equal((await authenticate(first.token)).code, 401, "Suspended admins must be rejected");
   await owner`UPDATE users SET status = 'ACTIVE' WHERE id = ${adminId}`;
+  const second = await enroll((await createPairing(adminId, { credential: crypto.createHash("sha256").update("test-only").digest("hex") })).code, "Replacement phone", testPublicKey);
   assert.equal((await authenticate(first.token)).code, 401, "Replaced devices must be rejected");
   assert.equal((await authenticate(renewedDashboard, true)).code, 401, "Replacement revokes both scopes");
   assert.equal((await authenticate(second.token)).next, true);

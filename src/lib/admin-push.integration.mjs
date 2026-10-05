@@ -8,8 +8,11 @@ const mobile = await import("./admin-mobile.js");
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), database: process.env.DB_NAME, user: process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
 const originalFetch = globalThis.fetch;
 const ids = []; let ticketId;
+const testPublicKey = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey
+  .export({ type: "spki", format: "der" }).toString("base64");
 try {
   const [admin] = await owner`INSERT INTO users(email,password,role,status) VALUES (${`push-admin-${crypto.randomUUID()}@example.test`},'test','admin','ACTIVE') RETURNING id`; ids.push(admin.id);
+  const enrolled = await mobile.enroll((await mobile.createPairing(admin.id, { credential: crypto.createHash("sha256").update("test").digest("hex") })).code, "Push test", testPublicKey);
   const token = "ExpoPushToken[test_notification_token_123]";
   assert.equal(await push.registerPush(enrolled.device.id, "not-a-token"), false);
   assert.equal(await push.registerPush(enrolled.device.id, token), true);

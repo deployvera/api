@@ -106,6 +106,9 @@ export function requireAdminActionReauth(req, res, next) {
         req.headers["x-admin-reauth"],
         scope.method,
         scope.path,
+        req.mobileDevice?.publicKeyPem
+          ? crypto.createHash("sha256").update(JSON.stringify(req.body ?? {})).digest("hex")
+          : undefined,
       );
       if (!accepted) {
         return res.status(401).json({
