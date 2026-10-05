@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import postgres from "postgres";
 if (process.env.NODE_ENV !== "test" || process.env.DB_HOST !== "127.0.0.1") throw new Error("Local test database required");
 const sql = (await import("../config/db.js")).default;
+const redis = (await import("../config/redis.js")).default;
 const push = await import("./admin-push.js");
 const mobile = await import("./admin-mobile.js");
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), database: process.env.DB_NAME, user: process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
@@ -57,4 +58,5 @@ try {
   globalThis.fetch = originalFetch;
   if (ticketId) await owner`DELETE FROM tickets WHERE id=${ticketId}`;
   for (const id of ids.reverse()) await owner`DELETE FROM users WHERE id=${id}`;
+  await Promise.all([sql.end(), owner.end(), redis.quit()]);
 }
