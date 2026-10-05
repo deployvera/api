@@ -50,6 +50,14 @@ try {
   assert.equal(valid.req.admin.id, adminId);
   assert.equal((await guard(first.dashboardToken, adminGuards.requireAdminUnlocked)).code, 401);
   assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth)).code, 401, "A full device token alone cannot mutate admin resources");
+  const emptyBodyHash = crypto.createHash("sha256").update(JSON.stringify({})).digest("hex");
+  const proof = await grantActionReauth(
+    adminId,
+    "POST",
+    "/admin/users/test/status",
+    undefined,
+    emptyBodyHash,
+  );
   assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth, proof.token)).next, true);
   assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth, proof.token)).code, 401, "Mobile action proof must be single use");
   const sanitized = dashboardCounts({ users: 5, revenue_total: 9000, email: "private", deployments: 4 });
