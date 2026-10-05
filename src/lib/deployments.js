@@ -642,6 +642,29 @@ export async function updateDeployment(userId, deploymentId, input) {
   }
   let coolifyRepo = repositoryCloneUrl(repoUrl);
   let githubInstallationId = deployment.source_installation_id;
+  if (provider === "GITHUB") {
+    if (repoChanged || branchChanged) {
+      if (new URL(repoUrl).hostname !== "github.com") {
+        throw new DeployError("GITHUB_REPO_FORBIDDEN", "GitHub projesi yalnız GitHub deposu kullanabilir");
+      }
+      try {
+        const repository = await github.assertRepositoryAccess(userId, repoUrl);
+        githubInstallationId = repository.installationId;
+        // Coolify's application PATCH cannot change its GitHub App binding.
+        // Keep the existing installation and reject a switch before any write.
+          deployment.coolify_app_uuid,
+        );
+        if (currentInstallationId !== installationId(repository.installationId)) {
+          throw new DeployError(
+            "REPOSITORY_CHANGE_UNSUPPORTED",
+            "Farklı GitHub bağlantısı için yeni dağıtım oluşturun",
+          );
+        }
+        coolifyRepo = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+      } catch (error) {
+        if (error instanceof DeployError) throw error;
+        throw error;
+      }
     }
   } else if (provider === "GITLAB") {
     if (repoChanged) {
@@ -1142,14 +1165,9 @@ async function syncApplicationMetadata(userId, deployment, application) {
   }
 }
 
-  }
+  `);
 }
 
-/**
- * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
- * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
- * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
- * kimliği alınmaz.
  */
   const repoUrl = `https://github.com/${fullName}`;
   const targets = await sql`

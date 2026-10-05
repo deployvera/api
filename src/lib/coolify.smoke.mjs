@@ -316,3 +316,60 @@ if (
   process.exit(1);
 }
 
+const updateSource = readFileSync(join(here, "deployments.js"), "utf8")
+  .match(/export (async function updateDeployment[\s\S]*?)\n\/\*\*/)[1];
+for (const scenario of [
+  { provider: "PUBLIC", repo: "https://github.com/TailGrids/tailgrids.git" },
+  { provider: "PUBLIC", repo: "https://github.com/example/old", branch: "develop" },
+  { provider: "GITHUB", repo: "https://github.com/TailGrids/tailgrids.git", installation: "200" },
+  { provider: "GITHUB", repo: "https://github.com/TailGrids/tailgrids.git", installation: "201", blocked: true },
+  { provider: "GITHUB", repo: "https://github.com/example/old", nameOnly: true },
+]) {
+  const deployment = {
+    id: "deployment", name: "Old", repo_url: "https://github.com/example/old",
+    branch: "main", source_provider: scenario.provider, source_installation_id: "200",
+    coolify_app_uuid: "app", status: "FAILED",
+  };
+  const writes = [];
+  let dbWrites = 0;
+  const update = runInNewContext(`(${updateSource})`, {
+    URL,
+    findDeployment: async () => deployment,
+    normalizeDeploymentName: value => value,
+    normalizeRepoUrl: value => value,
+    normalizeBranch: value => value,
+    repositoryCloneUrl: value => value,
+    installationId: value => String(value),
+    internalGiteaCloneUrl: () => null,
+    github: {
+      GitHubError: class extends Error {},
+    },
+    coolify: {
+      applicationGitHubInstallationId: async () => "200",
+      setApplicationSource: async (uuid, options) => {
+        assert.equal(uuid, "app");
+        // The live Coolify PATCH schema rejects this field, including null.
+        assert.equal(Object.hasOwn(options, "githubAppUuid"), false);
+        writes.push(options);
+      },
+    },
+    withUser: async (_userId, fn) => fn(() => { dbWrites++; }),
+    DeployError: class extends Error {
+      constructor(code, message) { super(message); this.code = code; }
+    },
+  });
+  const input = { name: "Updated", repoUrl: scenario.repo, branch: scenario.branch ?? "main" };
+  if (scenario.blocked) {
+    await assert.rejects(update("user", "deployment", input), { code: "REPOSITORY_CHANGE_UNSUPPORTED" });
+    assert.equal(writes.length, 0);
+    assert.equal(dbWrites, 0);
+  } else {
+    await update("user", "deployment", input);
+    assert.equal(dbWrites, 1);
+    assert.equal(writes.length, scenario.nameOnly ? 0 : 1);
+    if (scenario.provider === "GITHUB" && !scenario.nameOnly) assert.equal(writes[0].repoUrl, "TailGrids/tailgrids");
+    if (scenario.branch) assert.equal(writes[0].branch, "develop");
+  }
+}
+
+console.log(`✓ ${new Set(used).size} çağrı yerinin tamamı ve depo güncelleme akışı karşılanıyor`);
