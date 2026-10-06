@@ -14,6 +14,21 @@ dotenv.config();
 
 const ADMIN_NOTIFICATION_EMAIL = process.env.ADMIN_NOTIFICATION_EMAIL;
 
+export function replyToFor(kind, env = process.env) {
+  if (kind === "manual") {
+  }
+  return env.SUPPORT_EMAIL || "support@deployvera.com";
+}
+
+const SUPPORT_EMAIL = replyToFor("system");
+const MANUAL_REPLY_TO_EMAIL = replyToFor("manual");
+
+function senderHeaders(replyTo = SUPPORT_EMAIL, name = FROM_NAME) {
+  return {
+    from: { name, address: FROM },
+  };
+}
+
 export const isConfigured = () => Boolean(HOST && USER && PASS && FROM);
 
 /**
@@ -93,7 +108,6 @@ const escapeHtml = (value) =>
 
 
 
-
   return `<!doctype html>
 <head>
 <meta charset="utf-8">
@@ -144,6 +158,7 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
     return { delivered: false };
   }
 
+    ...senderHeaders(),
     to,
     subject,
     text,
@@ -185,6 +200,7 @@ export function resetTemplate({ link, minutes, lang, theme }) {
     return { delivered: false };
   }
 
+    ...senderHeaders(),
     to,
     subject,
     text,
@@ -229,6 +245,7 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
     return { delivered: false };
   }
 
+    ...senderHeaders(),
     to,
     subject,
     text,
@@ -303,6 +320,7 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
   });
     return { delivered: false };
   }
+    ...senderHeaders(), to, subject, text, html,
   });
   return { delivered: true, messageId: info.messageId };
 }
@@ -346,6 +364,7 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
     console.log(`[mail] (gönderilmedi) yönetici → ${template.subject}`);
     return { delivered: false };
   }
+    ...senderHeaders(),
     to: ADMIN_NOTIFICATION_EMAIL,
     subject: template.subject,
     text: template.text,
@@ -463,6 +482,7 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
     theme,
     lang,
     body: (c) => `
+      ${invoiceRows(c, invoice, lang)}
   });
 
 }
@@ -519,6 +539,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
     return { delivered: false };
   }
 
+    ...senderHeaders(),
     to,
     subject,
     text,
@@ -538,6 +559,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   });
     return { delivered: false };
   }
+    ...senderHeaders(), to, subject, text, html,
   });
   return { delivered: true, messageId: info.messageId };
 }
@@ -557,11 +579,11 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   const panelUrl = `${PANEL}/clientarea/support/${ticket.id}`;
     return { delivered: false };
   }
+    ...senderHeaders(MANUAL_REPLY_TO_EMAIL), to, subject, text, html,
   });
   return { delivered: true };
 }
 
-/** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({
@@ -574,6 +596,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   const panelUrl = `${PANEL}/clientarea/deployments/${deployment.id}`;
     return { delivered: false };
   }
+    ...senderHeaders(), to, subject, text, html,
   });
   return { delivered: true };
 }
