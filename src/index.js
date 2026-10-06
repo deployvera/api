@@ -470,6 +470,27 @@ router.get("/health", (req, res) => {
   res.json({ status: "API is working", timestamp: new Date().toISOString() });
 });
 
+const journeyLimiter = rateLimit({
+  name: "product-journey", max: 240, windowSeconds: 600, keyFrom: clientIp,
+});
+
+async function acceptJourneyEvent(req, res, userId = null) {
+  try {
+    await recordJourneyEvent(req.body || {}, userId);
+    return res.sendStatus(204);
+  } catch (error) {
+    if (error instanceof ProductJourneyError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[journey] tarayıcı olayı kaydedilemedi:", error.message);
+    return res.status(503).json({ status: "Measurement unavailable", code: "MEASUREMENT_UNAVAILABLE" });
+  }
+}
+
+router.post("/measurement/journey", journeyLimiter, (req, res) => acceptJourneyEvent(req, res));
+router.post("/measurement/journey/authenticated", requireAuth, journeyLimiter, (req, res) =>
+  acceptJourneyEvent(req, res, req.user.id));
+
 const githubDeployWebhookLimiter = rateLimit({
   name: "github-deploy-webhook", max: 60, windowSeconds: 60, keyFrom: clientIp,
 });
@@ -744,8 +765,7 @@ router.post(
     });
   }
 
-      return res.status(400).json({
-        status: "User already exists",
+  try {
         code: "IDENTITY_TAKEN",
       });
     }
@@ -782,6 +802,7 @@ router.post(
       return createdUser;
     });
 
+    recordServerJourney(newUser.id, "registration_submit");
 
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -864,6 +885,7 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
     }
 
     void recordMarketingEvent(user.id, "signup_completed");
+    recordServerJourney(user.id, "email_verification");
 
     await redisClient.del(otpKey(user.id, purpose));
     await redisClient.del(otpAttemptsKey(user.id, purpose));
@@ -1091,6 +1113,7 @@ async function completeLogin(req, res, account, remember) {
     .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
 
   const { token, expiresInSeconds } = issueToken(account);
+  recordServerJourney(account.id, "sign_in");
   const remembered = Boolean(remember);
   const session = await startSession(account.id, { remembered, ...device });
   setRefreshCookie(res, session.token, { remembered, ttlSeconds: session.ttlSeconds });
@@ -1401,50 +1424,11 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-    });
-  }
-});
 
 
-  }
+/**
+ */
 
-});
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-    });
-  } catch (error) {
-  }
-});
-
-
-  try {
-});
-
-});
-
-});
-  }
-});
-
-
-
-  try {
-    }
-  }
-});
-
-
-});
-
-  try {
-  }
-});
-
-});
 
   try {
   } catch (error) {
@@ -1452,7 +1436,38 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+
+
+});
+
+});
+
+  try {
+});
+
+  try {
+  }
+});
+
+
+  try {
   } catch (error) {
+  }
+});
+
+
+});
+});
+});
+
+
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
   }
 });
 
@@ -1466,7 +1481,11 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-    }
+});
+
+  try {
+  } catch (error) {
+  }
 }
 
   try {
@@ -1474,8 +1493,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
-  const { planId, billingCycle, label } = req.body;
 
   try {
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
@@ -1497,6 +1514,7 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
       label,
       complimentary,
     });
+    recordServerJourney(req.user.id, "service_creation");
 
     // Ücretsiz olsa bile fatura kesiliyor: her hizmetin bir kaydı olmalı ve
     // hizmeti açan tek şey ödenmiş fatura olmalı.
@@ -1555,15 +1573,11 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
 });
 
   try {
-  }
-});
-
-});
-
-  try {
   } catch (error) {
   }
 });
+
+    }
 
 /**
  * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
@@ -1588,6 +1602,7 @@ router.post(
 
     try {
       const { succeeded, review, invoice } = await completeIyzicoCheckout(token, { ip: clientIp(req) });
+      if (succeeded && invoice?.user_id) recordServerJourney(invoice.user_id, "payment");
       const outcome = succeeded ? "success" : review ? "review" : "failed";
       // /pay sayfasına dönüyoruz (fatura detayına değil): sonuç ekranı —
       // başarı ya da "tekrar dene" formu — orada (bkz. invoice-pay.tsx).
@@ -2014,6 +2029,7 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   try {
     const userId = await github.completeOAuth(req.query.code, req.query.state, sessionUserId);
     void recordMarketingEvent(userId, "github_connected");
+    recordServerJourney(userId, "source_connection");
     res.redirect(303, githubPanelRedirect("connected"));
   } catch (error) {
     const code = error instanceof github.GitHubError ? error.code : "GITHUB_FAILED";
@@ -2055,6 +2071,8 @@ router.post("/gitlab/connect", requireAuth, requirePrivilegedAccountUnlock, gitl
 
 router.get("/gitlab/callback", gitlabCallbackLimiter, async (req, res) => {
   try {
+    const userId = await gitlab.completeOAuth(req.query.code, req.query.state, sessionUserId);
+    recordServerJourney(userId, "source_connection");
     res.redirect(303, gitlabPanelRedirect("connected"));
   } catch (error) {
     const code = error instanceof gitlab.GitLabError ? error.code : "GITLAB_FAILED";
@@ -2109,12 +2127,6 @@ const deploymentProviderReadLimiter = rateLimit({
 
   try {
   } catch (error) {
-  }
-});
-
-router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
-  try {
-  } catch (error) {
     deployErrorResponse(res, error);
   }
 });
@@ -2138,13 +2150,16 @@ router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, asyn
 });
 
   }
-  try {
 });
 
   try {
 });
 
   try {
+});
+
+  try {
+  }
 });
 
   try {
@@ -2425,6 +2440,7 @@ router.patch("/me", requireAuth, async (req, res, next) => {
 }, async (req, res) => {
   try {
     const user = await updateProfile(req.user.id, req.body ?? {});
+    recordServerJourney(req.user.id, "profile");
     res.json({ status: "Profile updated", user });
   } catch (error) {
     if (error instanceof ProfileError) {
@@ -2462,6 +2478,12 @@ function scheduleBillingCron() {
 
   run();
   setInterval(run, BILLING_CRON_INTERVAL_MS);
+}
+
+function scheduleJourneyPruning() {
+    console.warn(`[journey] eski olaylar temizlenemedi: ${error.message}`));
+  void run();
+  setInterval(run, 24 * 60 * 60 * 1000).unref();
 }
 
 const DEPLOYMENT_MONITOR_ENABLED = process.env.DEPLOYMENT_MONITOR_ENABLED !== "false";
@@ -2618,6 +2640,7 @@ function scheduleAutoDeployRecovery() {
   // üretimde kaydın çalışmayacağı yüksek sesle söyleniyor.
   void verifyConnection();
   scheduleBillingCron();
+  scheduleJourneyPruning();
   adminPush.scheduleAdminPush();
   scheduleDeploymentMonitor();
   scheduleDeploymentResourceReconciler();

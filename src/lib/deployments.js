@@ -18,6 +18,7 @@ import {
   verifyCustomDomainOwnership,
 } from "./custom-domains.js";
 import { recordMarketingEvent } from "./marketing.js";
+import { recordServerJourney } from "./product-journey.js";
 import { lifecycleTargets } from "./deployment-lifecycle.js";
 import { deploymentHistoryContainsCommit } from "./github-deploy-webhook.js";
 import {
@@ -1041,6 +1042,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     // uygulama "Yayında" görünür. STARTING, sonraki liste yenilemelerinin
     // sağlayıcıdan durumu uzlaştırmasını garanti eder.
     await setStatus(userId, deploymentId, "STARTING");
+  } catch (error) {
     if (didMoveInCoolify) {
       await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)
         .catch((rollbackError) => {
@@ -1062,12 +1064,14 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
 
 async function setStatus(userId, deploymentId, status, extra = {}) {
   let becameLive = false;
+  let becameBuilding = false;
   const notify = await withUser(userId, async (tx) => {
     const [before] = await tx`
       FROM deployments d JOIN users u ON u.id = d.user_id
       WHERE d.id = ${deploymentId}
       FOR UPDATE OF d
     `;
+    becameBuilding = status === "BUILDING" && before?.status !== "BUILDING";
     await tx`
       UPDATE deployments
       SET status = ${status},
@@ -1107,6 +1111,11 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
   }
   // This is intentionally once per user (entity is null): the funnel asks
   // whether a user reached their first successful deploy, not how many ran.
+  if (becameLive) {
+    void recordMarketingEvent(userId, "first_deploy_succeeded");
+    recordServerJourney(userId, "first_live_deploy");
+  }
+  if (becameBuilding) recordServerJourney(userId, "build_start");
   // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
   // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
   return findDeployment(userId, deploymentId);
@@ -1196,10 +1205,6 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
-  }
-}
-
-/**
  * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
  * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
  * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
