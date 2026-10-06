@@ -1205,6 +1205,7 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
+/**
  * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
  * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
  * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
@@ -1751,6 +1752,19 @@ export async function syncStatus(userId, deploymentId) {
   }
 
   // Kullanıcının iptali hata değildir; mevcut konteynerin durumu belirleyicidir.
+  if (["cancelled", "cancelled-by-user"].includes(build)) await releaseBuildSlot(userId, deploymentId);
+
+  // Coolify yeni uygulamaları ilk build kaydı oluşmadan exited:unhealthy
+  // diye döndürebilir. Tamamlanmış yayın kanıtı olmadan runtime hatası üretme.
+  const hasPublishedBuild = list.some((entry) => String(entry.status || "").toLowerCase() === "finished");
+  if (!isService && !deployment.last_deployed_at && !hasPublishedBuild) {
+    if (["cancelled", "cancelled-by-user"].includes(build)) {
+    }
+    if (!latest) {
+      const falseRuntimeFailure = ["runtime_unhealthy", "runtime_crash_loop", "runtime_restarting"].includes(deployment.last_error);
+      if (deployment.status === "STOPPED" || (deployment.status === "FAILED" && !falseRuntimeFailure)) return deployment;
+    }
+  }
 
   // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
   const raw = String(app?.status || app?.application_status || "").trim().toLowerCase();
@@ -1911,6 +1925,7 @@ function toBuild(raw, { withLog = false, source } = {}) {
     id: raw.deployment_uuid,
     status,
     startupWarning,
+    failureDiagnosis: ["failed", "error"].includes(status) ? buildFailureDiagnosis(raw.logs) : null,
     commit: raw.commit ? String(raw.commit).slice(0, 7) : null,
     commitMessage: raw.commit_message ?? null,
     startedAt: startedAt?.toISOString() ?? null,
