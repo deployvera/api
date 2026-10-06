@@ -760,6 +760,8 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
 /** Tek bir derleme kaydı — kayıt metni bunda geliyor. */
 export const getDeployment = (uuid) => request(`/deployments/${uuid}`);
 
+export const cancelDeployment = (uuid) => request(`/deployments/${uuid}/cancel`, { method: "POST" });
+
 // -------------------------------------------------------- ortam değişkeni ---
 
 

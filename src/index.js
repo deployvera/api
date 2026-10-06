@@ -1532,20 +1532,38 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
       complimentary,
     });
   } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({
+        status: error.message,
+        code: error.code,
+        missingFields: error.missingFields,
+      });
     }
+    if (error instanceof OrderError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[order] sipariş oluşturulamadı:", error);
+    res.status(500).json({ status: "Error creating service", error: error.message });
+  }
+});
+
+// ------------------------------------------------------------- faturalar ---
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  }
+});
+
+});
+
+  try {
+  } catch (error) {
+  }
+});
 
 /**
  * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
@@ -2090,32 +2108,12 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
+  } catch (error) {
   }
 });
 
 router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
   try {
-    if (!deployment) {
-      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
-    }
-    res.json({ status: "ok", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Görünen proje adı ile git deposu/dalını güvenli biçimde günceller. */
-router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["name", "repoUrl"]), async (req, res) => {
-  try {
-    res.json({ status: "Deployment updated", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır. */
-router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["serviceId"]), async (req, res) => {
-  try {
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2139,8 +2137,14 @@ router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUn
   }
 });
 
-  try {
   }
+  try {
+});
+
+  try {
+});
+
+  try {
 });
 
   try {
@@ -2186,6 +2190,13 @@ router.get("/deployments/:id/logs", requireAuth, requirePrivilegedAccountUnlock,
  * "ne kadar sürdü" bilgisi için kullanıyor.
  */
 router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+router.post("/deployments/:id/builds/:buildId/cancel", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try {
   } catch (error) {
     deployErrorResponse(res, error);

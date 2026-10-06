@@ -562,6 +562,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 }
 
 /** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
+  const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({
     theme,
@@ -580,6 +581,8 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 /** Operasyon ekibine gönderilen kısa build hatası uyarısı. Günlük ve sırlar e-postaya alınmaz. */
 export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+  const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
+  const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
   const html = layout({
     lang: "tr",
     body: (c) => `
