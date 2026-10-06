@@ -1077,15 +1077,29 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
           last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
       WHERE id = ${deploymentId}
     `;
+    return status === "FAILED" && (before?.status !== "FAILED" ||
+      (extra.lastError === "runtime_crash_loop" && before?.last_error !== "runtime_crash_loop"))
       ? {
         email: before.email,
         name: before.name,
         notifyCustomer: before.build_failure_notifications === true,
+        failureKind: extra.lastError === "runtime_crash_loop" ? "runtime" : extra.lastError === "runtime_unhealthy" ? "health" : "build",
       }
       : null;
   });
 
+  // Kısa süreli running/restarting geçişleri aynı arıza için e-posta yağdırmasın.
+  let notifyAllowed = Boolean(notify);
+  if (notify && notify.failureKind !== "build") {
+    notifyAllowed = await redisClient.set(`deploy:runtime-alert:${deploymentId}`, "1", {
+      NX: true, EX: 3600,
+    }).then((result) => result === "OK").catch((error) => {
+      console.warn(`[deploy] runtime bildirim kilidi alınamadı: ${error.message}`);
+      return false;
+    });
+  }
   // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
+  if (notify && notifyAllowed) {
     if (notify.notifyCustomer) {
       void sendDeploymentFailureMail({ to: notify.email, deployment })
         .catch((error) => console.warn(`[mail] müşteri build hata bildirimi gönderilemedi: ${error.message}`));
@@ -1177,9 +1191,12 @@ async function recordEvent(userId, deploymentId, action, status = "QUEUED", deta
   return event;
 }
 
+/** Derlemeyi tetikler. */
+export async function deploy(userId, deploymentId, { force = false } = {}) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
-
-  try {
+  }
 }
 
 /**
@@ -1723,11 +1740,27 @@ export async function syncStatus(userId, deploymentId) {
   if (build === "in_progress" || build === "running") {
   }
 
+  if (build === "failed" || build === "error") {
     await releaseBuildSlot(userId, deploymentId);
     });
   }
 
+  // Kullanıcının iptali hata değildir; mevcut konteynerin durumu belirleyicidir.
+
   // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
+  const raw = String(app?.status || app?.application_status || "").trim().toLowerCase();
+  const [runtime, health] = raw.split(":");
+  if (runtime === "restarting" || app?.restart_limit_reached === true) {
+    await releaseBuildSlot(userId, deploymentId);
+    const crashLoop = Number(app?.restart_count || 0) >= 3 || app?.restart_limit_reached === true;
+    });
+  }
+  if (runtime === "starting" || (runtime === "running" && health === "starting")) {
+  }
+  if (runtime === "unhealthy" || health === "unhealthy") {
+    await releaseBuildSlot(userId, deploymentId);
+  }
+  if (coolify.applicationIsRunning(app)) {
     await releaseBuildSlot(userId, deploymentId);
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
       WHERE id = (
@@ -1782,9 +1815,13 @@ async function syncRows(userId, rows) {
   }
 }
 
+/** Derlemeleri ve çalışan/başlangıçta hata veren uygulamaları yoklar. */
   const rows = await listDeployments(userId);
 }
 
+/** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */
+export async function syncAllDeployments() {
+  const owners = await sql`SELECT user_id FROM monitored_deployment_owners()`;
   // Coolify'ı ani paralel isteklerle boğmamak için kullanıcıları sırayla işleriz.
   for (const owner of owners) {
       console.warn(`[deploy] arka plan senkronizasyonu başarısız (${owner.user_id}): ${error.message}`);
@@ -1844,17 +1881,37 @@ export async function logs(userId, deploymentId, lines = 200) {
 /**
  * Coolify'ın derleme kaydını panelin anlayacağı biçime indirger.
  *
+ * Süre ilk gerçek log zamanından hesaplanır; kuyruğa giriş zamanı başlangıç değildir.
+ * Süren derlemede alan boş kalıyor ve geçen süreyi panel canlı sayıyor —
  * sunucudan saniye başı veri çekmenin anlamı yok.
  */
 function toBuild(raw, { withLog = false, source } = {}) {
+  let logEntries = [];
+  try {
+    const parsed = typeof raw.logs === "string" ? JSON.parse(raw.logs) : raw.logs;
+    if (Array.isArray(parsed)) logEntries = parsed;
+  } catch { /* Eski düz metin loglarda gerçek başlangıç bilinmiyor. */ }
+  const status = String(raw.status || "").toLowerCase();
+  const startValue = status === "queued" ? null : raw.started_at || logEntries.find((entry) => entry.timestamp)?.timestamp;
+  const startDate = startValue ? new Date(startValue) : null;
+  const startedAt = startDate && !Number.isNaN(startDate.getTime()) ? startDate : null;
+  const finishedDate = raw.finished_at ? new Date(raw.finished_at) : null;
+  const finishedAt = finishedDate && !Number.isNaN(finishedDate.getTime()) ? finishedDate : null;
+  const output = logEntries.map((entry) => entry.output || "").join("\n");
+  const startupWarning = /Missing script:\s*["']?start|No start command (?:could be )?found/i.test(output)
+    ? "missing_start"
+    : /^(?:#\d+\s+[\d.]+\s+)?>\s*(?:.*\s)?(?:next dev|nodemon)(?:\s|$)/m.test(output) ? "development_start" : null;
 
   return {
     id: raw.deployment_uuid,
+    status,
+    startupWarning,
     commit: raw.commit ? String(raw.commit).slice(0, 7) : null,
     commitMessage: raw.commit_message ?? null,
     startedAt: startedAt?.toISOString() ?? null,
     finishedAt: finishedAt?.toISOString() ?? null,
     durationSeconds:
+      startedAt && finishedAt ? Math.max(0, Math.round((finishedAt - startedAt) / 1000)) : null,
     /** Elle mi tetiklendi yoksa git push mu — panelde ayırt edilebilsin. */
     trigger: buildTrigger(raw, source),
     forceRebuild: Boolean(raw.force_rebuild),
@@ -2093,6 +2150,23 @@ export async function rollbackBuild(userId, deploymentId, buildId) {
     throw error;
   }
   return setStatus(userId, deploymentId, "BUILDING");
+}
+
+/** Yalnız bu kullanıcının bu uygulamasına ait süren/sıradaki build iptal edilebilir. */
+export async function cancelBuild(userId, deploymentId, buildId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.coolify_resource_kind === "SERVICE" || !COOLIFY_BUILD_ID.test(String(buildId || ""))) {
+    throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
+  }
+  const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
+  const build = list.find((entry) => entry.deployment_uuid === buildId);
+  if (!build) throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
+  if (!["queued", "in_progress", "running"].includes(build.status)) {
+    throw new DeployError("BUILD_NOT_RUNNING", "Bu derleme artık sürmüyor");
+  }
+  // İptal gerçekleştiyse sonraki senkronizasyon hatası iptali başarısız göstermez.
+  return syncStatus(userId, deploymentId).catch(() => findDeployment(userId, deploymentId));
 }
 
 /** Tek derlemenin kaydı. */

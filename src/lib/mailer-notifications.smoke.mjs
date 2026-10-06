@@ -87,6 +87,17 @@ assert.match(buildFailure.text, /clientarea\/deployments\/deployment-1/);
 assert.match(buildFailure.html, /site &lt;unsafe&gt;/);
 assert.doesNotMatch(buildFailure.html, /site <unsafe>/);
 
+for (const failureKind of ["runtime", "health"]) {
+  const failure = deploymentFailureTemplate({
+    deployment: { id: "app", name: "site <unsafe>", failureKind },
+    panelUrl: "https://deployvera.com/clientarea/deployments/app",
+  });
+  assert.match(failure.subject, failureKind === "runtime" ? /yeniden başlatma döngüsünde/ : /sağlık kontrolü/);
+  assert.doesNotMatch(failure.subject, /Derleme başarısız/);
+  assert.match(failure.html, /site &lt;unsafe&gt;/);
+  assert.match(failure.text, /clientarea\/deployments\/app/);
+}
+
 const complimentary = complimentaryExpiryTemplate({
   service: { id: "service-1", label: "Blog <unsafe>" },
   daysRemaining: 3,
