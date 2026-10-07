@@ -1,3 +1,4 @@
+import { runtimeFailureConfirmed } from "./runtime-failure-confirmation.js";
 import { buildTrigger } from "./build-trigger.js";
 import { buildTriggerSources } from "./build-trigger-store.js";
 import crypto from "crypto";
@@ -1205,7 +1206,6 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
-/**
  * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
  * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
  * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
@@ -1743,7 +1743,18 @@ export async function syncStatus(userId, deploymentId) {
   const latest = list[0];
   const build = String(latest?.status || "").toLowerCase();
 
+  const confirmRuntimeFailure = (reason) => runtimeFailureConfirmed(
+    redisClient, deploymentId, latest, reason,
+  ).catch((error) => {
+    console.warn(`[deploy] runtime failure confirmation unavailable (${deploymentId}): ${error.message}`);
+    return false;
+  });
+
+  if (build === "queued") {
+    await confirmRuntimeFailure(null);
+  }
   if (build === "in_progress" || build === "running") {
+    await confirmRuntimeFailure(null);
   }
 
   if (build === "failed" || build === "error") {
@@ -1772,13 +1783,20 @@ export async function syncStatus(userId, deploymentId) {
   if (runtime === "restarting" || app?.restart_limit_reached === true) {
     await releaseBuildSlot(userId, deploymentId);
     const crashLoop = Number(app?.restart_count || 0) >= 3 || app?.restart_limit_reached === true;
+    const confirmed = crashLoop && await confirmRuntimeFailure("runtime_crash_loop");
+    if (!crashLoop) await confirmRuntimeFailure(null);
+      lastError: confirmed ? "runtime_crash_loop" : "runtime_restarting",
     });
   }
   if (runtime === "starting" || (runtime === "running" && health === "starting")) {
+    await confirmRuntimeFailure(null);
   }
   if (runtime === "unhealthy" || health === "unhealthy") {
     await releaseBuildSlot(userId, deploymentId);
+    if (!await confirmRuntimeFailure("runtime_unhealthy")) {
+    }
   }
+  await confirmRuntimeFailure(null);
   if (coolify.applicationIsRunning(app)) {
     await releaseBuildSlot(userId, deploymentId);
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
