@@ -1924,6 +1924,9 @@ router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requ
  */
 function deployErrorResponse(res, error) {
   if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
+  if (error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS") {
+    return res.status(409).json({ status: "Deployment already in progress", code: "BUILD_IN_PROGRESS" });
+  }
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
     // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
     // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
