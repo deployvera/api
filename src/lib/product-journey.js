@@ -60,7 +60,10 @@ export async function recordJourneyEvent(input, userId = null, source = "browser
       };
   if (!stepSet.has(event.step) || !stateSet.has(event.state)) return false;
 
-
+  await sql`SELECT journey_record_event(
+    ${event.id}, ${event.sessionId}, ${userId}, ${event.step}, ${event.state},
+    ${event.durationMs}, ${source}
+  )`;
   return true;
 }
 
@@ -70,7 +73,9 @@ export function recordServerJourney(userId, step, state = "completed") {
   });
 }
 
+export async function productJourneyReport(requestedDays, adminId) {
   const since = new Date(Date.now() - days * 86_400_000);
+  const { counts, durations, stuck } = row.report;
   const byStep = new Map(counts.map((row) => [row.step, row]));
   const byDuration = new Map(durations.map((row) => [row.step, row.median_duration_ms]));
   const steps = PRODUCT_JOURNEY_STEPS.map((step, index) => {
@@ -104,4 +109,5 @@ export function recordServerJourney(userId, step, state = "completed") {
 }
 
 export async function pruneProductJourney() {
+  await sql`SELECT journey_prune_events()`;
 }
