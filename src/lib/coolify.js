@@ -1,3 +1,4 @@
+import { applicationAccessSettings } from "./service-network.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -472,6 +473,7 @@ export function applicationBuildSettings(application) {
   isSpa = false,
   publishDirectory,
   domain,
+  exposure = "PUBLIC",
   cpus,
   memoryMb,
   diskGb,
@@ -506,6 +508,7 @@ export function applicationBuildSettings(application) {
   isSpa = false,
   publishDirectory,
   domain,
+  exposure = "PUBLIC",
   cpus,
   memoryMb,
   diskGb,
@@ -602,6 +605,11 @@ export const setApplicationDomains = (uuid, domains) =>
   request(`/applications/${uuid}`, {
     method: "PATCH",
   });
+/** Private apps have neither proxy domains, published host ports nor previews. */
+export const setApplicationAccess = (uuid, domains, exposure) =>
+  request(`/applications/${uuid}`, {
+  });
+
 export const deleteApplication = (uuid) =>
   // Coolify varsayılanında bağlı volume/ağ/yapılandırmalar kalabilir. Bir
   // müşterinin "kalıcı sil" isteği bu kaynakları da kapsamalı; aksi halde
