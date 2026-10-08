@@ -1,5 +1,6 @@
 WORKDIR /app
 COPY package.json package-lock.json ./
+RUN --mount=type=cache,id=deployvera-api-npm,target=/root/.npm,sharing=locked npm ci --omit=dev
 
 # migrate-remote.mjs migration dosyalarını gerçek psql ile uyguluyor —
 # bkz. scripts/migrate-remote.mjs'teki not (postgres.js'in unsafe()'i
