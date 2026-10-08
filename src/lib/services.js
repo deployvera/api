@@ -1,3 +1,4 @@
+import { deploymentNetworkMetadata } from "./service-network.js";
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 
@@ -175,6 +176,8 @@ export async function terminateService(userId, serviceId) {
 }
 
 /** Bir hizmete bağlı dağıtımlar; hizmet durumu panelin eylem kilidi için eklenir. */
+export async function listDeployments(userId, serviceId = null) {
+  const rows = await withUser(userId, (tx) =>
     serviceId
       ? tx`
         SELECT d.*, s.status AS service_status, s.is_trial AS service_is_trial, EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS service_payment_overdue
@@ -187,4 +190,5 @@ export async function terminateService(userId, serviceId) {
         ORDER BY d.created_at DESC
       `,
   );
+  return rows.map(deploymentNetworkMetadata);
 }

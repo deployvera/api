@@ -766,6 +766,7 @@ router.post(
   }
 
   try {
+        status: "User already exists",
         code: "IDENTITY_TAKEN",
       });
     }
@@ -1428,47 +1429,9 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 /**
  */
-
-
-  try {
-  } catch (error) {
   }
-});
-
-  try {
-
 
 });
-
-});
-
-  try {
-});
-
-  try {
-  }
-});
-
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-});
-});
-});
-
-
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  }
 });
 
   try {
@@ -1477,7 +1440,25 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    });
   } catch (error) {
+  }
+});
+
+
+  try {
+});
+
+});
+
+});
+  }
+});
+
+
+
+  try {
+    }
   }
 });
 
@@ -1486,13 +1467,40 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
   } catch (error) {
   }
-}
+});
+
+});
+});
 
   try {
   } catch (error) {
   }
 });
 
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+
+  try {
+  } catch (error) {
+  }
+
+  try {
+  } catch (error) {
+  }
+});
 
   try {
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
@@ -2129,6 +2137,14 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
+    void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
+    recordServerJourney(req.user.id, "deployment_creation");
+  } catch (error) {
+  }
+});
+
+router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
+  try {
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2153,8 +2169,6 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   }
-});
-
   try {
 });
 
@@ -2162,7 +2176,9 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
-  }
+});
+
+  try {
 });
 
   try {

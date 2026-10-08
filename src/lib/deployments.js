@@ -1,3 +1,4 @@
+import { deploymentNetworkMetadata } from "./service-network.js";
 import { runtimeFailureConfirmed } from "./runtime-failure-confirmation.js";
 import { buildTrigger } from "./build-trigger.js";
 import { buildTriggerSources } from "./build-trigger-store.js";
@@ -449,6 +450,10 @@ const installationId = (value) => {
     );
   }
 
+  const exposure = input.exposure ?? "PUBLIC";
+  if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
+    throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
+  }
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
   const githubSource = source === "github";
@@ -543,6 +548,7 @@ const installationId = (value) => {
       if (!deployKeyId || !webhookId) throw new DeployError("GITLAB_SETUP_FAILED", "GitLab erişimi kurulamadı");
 
       created = await coolify.createPrivateDeployKeyApplication({
+        branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
       });
     } else {
       const createApplication = githubSource
@@ -552,6 +558,7 @@ const installationId = (value) => {
         projectUuid,
         ...(githubAppUuid ? { githubAppUuid } : {}),
         name: slug, repoUrl: repositoryCloneUrl(repoUrl), branch, buildPack, port, isStatic, isSpa: isStatic,
+        publishDirectory, domain, exposure,
       });
     }
 
@@ -567,16 +574,19 @@ const installationId = (value) => {
       await consumeCapacity(tx, reservation.id);
         INSERT INTO deployments (
           service_id, user_id, name, repo_url, branch, build_pack, port,
+          domain, exposure, status, coolify_app_uuid, source_provider, source_project_id,
           source_installation_id,
           source_deploy_key_id, source_webhook_id, source_webhook_secret_hash,
           coolify_private_key_uuid, assigned_cpu, assigned_memory_mb, assigned_disk_gb,
         )
         VALUES (
+          ${domain}, ${exposure}, ${"QUEUED"}, ${appUuid},
         )
         RETURNING *
       `;
     });
     reservation = null;
+    return deploymentNetworkMetadata(rows[0]);
   } catch (error) {
     if (appUuid) await coolify.deleteApplication(appUuid).catch(() => {});
     if (gitlabSource && (deployKeyId || webhookId)) {
@@ -613,6 +623,7 @@ export async function findDeployment(userId, deploymentId) {
   `);
   const deployment = rows[0];
   return deployment && {
+    ...deploymentNetworkMetadata(deployment),
     commit_deploy_supported:
       Boolean(internalGiteaCloneUrl(deployment.repo_url)),
   };
@@ -774,6 +785,7 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
 const sourceMigrationOpenStates = ["BUILDING", "READY", "CUTTING_OVER"];
 
 function migrationDomains(application, deployment) {
+  if (deployment.exposure === "PRIVATE") return [];
   const domains = coolify.applicationMetadata(application).domains || [];
   if (domains.length) return domains;
   return [deployment.domain, deployment.custom_domain]
@@ -849,6 +861,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
       resourcePool,
       ...(resourcePool ? { cgroupParent: serviceCgroupParent(service.id) } : {}),
       autoDeploy: false,
+      exposure: deployment.exposure,
     });
     candidateUuid = candidate?.uuid;
 
@@ -913,6 +926,7 @@ export async function completeAdminSourceMigration(userId, deploymentId) {
     throw new DeployError("SOURCE_MIGRATION_NOT_READY", "Gitea adayı henüz çalışır durumda değil");
   }
   const domains = Array.isArray(migration.source_domains) ? migration.source_domains : [];
+  if (!domains.length && deployment.exposure !== "PRIVATE") throw new DeployError("SOURCE_MIGRATION_DOMAIN_MISSING", "Geçirilecek alan adı bulunamadı");
 
   const serviceLock = await acquireServiceMutationLocks([deployment.service_id]);
   let sourceDomainsRemoved = false;
@@ -1124,6 +1138,7 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
 
 async function syncApplicationMetadata(userId, deployment, application) {
   const metadata = coolify.applicationMetadata(application);
+  // A private app keeps its reserved public address without importing provider routes.
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   // Yönetilen GitHub/GitLab kaynaklarında Coolify'ın native anahtarı daima
   // kapalıdır; paneldeki auto_deploy bizim yetki kontrollü webhook'umuzu açar.
@@ -1206,17 +1221,9 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
- * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
- * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
- * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
- * kimliği alınmaz.
- */
-  const repoUrl = `https://github.com/${fullName}`;
-  const targets = await sql`
-    SELECT * FROM github_push_deployment_targets(${repoUrl}, ${branch}, ${webhookInstallationId})
-  `;
-  const result = { matched: targets.length, queued: 0, duplicates: 0, denied: 0, failed: 0 };
-  const accessByUser = new Map();
+  }
+}
+
 
   for (const target of targets) {
     const deliveryKey = `github:deploy-delivery:${deliveryId}:${target.deployment_id}`;
@@ -1468,6 +1475,9 @@ export async function reauthorizeLegacyGitHubDeployments() {
 }
 
 function assertCustomDomainTarget(deployment) {
+  if (deployment.exposure === "PRIVATE") {
+    throw new DeployError("PRIVATE_DOMAIN_FORBIDDEN", "Alan adı bağlamak için internet erişimini açın");
+  }
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() === "SERVICE") {
     throw new DeployError("CUSTOM_DOMAIN_UNSUPPORTED", "Bu kaynak türünde özel alan adı desteklenmiyor");
   }
@@ -1484,6 +1494,82 @@ function assertCustomDomainEligible(deployment) {
     );
   }
   assertServiceOperable(deployment);
+}
+
+/** Stop the old public container before recording privacy or queuing its replacement.
+ * A failed provider update leaves it stopped, and never claims a public app is private.
+ */
+export async function setDeploymentExposure(userId, deploymentId, exposure) {
+  if (!["PUBLIC", "PRIVATE"].includes(exposure)) throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (String(deployment.coolify_resource_kind || "APPLICATION") !== "APPLICATION" || !deployment.coolify_app_uuid) {
+    throw new DeployError("EXPOSURE_UNSUPPORTED", "Bu kaynak türünde erişim modu değiştirilemiyor");
+  }
+  assertServiceOperable(deployment);
+  const lock = await acquireServiceMutationLocks([deployment.service_id]);
+  let slot = false;
+  let restoreNativeAutoDeploy = false;
+  try {
+    await acquireBuildSlot(userId, deployment.id); slot = true;
+    const current = await findDeployment(userId, deploymentId);
+    const migration = await findSourceMigration(userId, deploymentId);
+    if (["BUILDING", "STARTING"].includes(current.status) || (migration && sourceMigrationOpenStates.includes(migration.status))) {
+      throw new DeployError("BUILD_IN_PROGRESS", "Derleme veya kaynak taşıma bitince erişim modunu değiştirin");
+    }
+    if (current.exposure === exposure) return current;
+    const application = await coolify.getApplication(current.coolify_app_uuid);
+    if (application.build_pack === "dockercompose" || application.settings?.is_container_label_readonly_enabled === false) {
+      throw new DeployError("EXPOSURE_UNSUPPORTED", "Özel proxy/Compose yapılandırmalı kaynakta erişim modu değiştirilemiyor");
+    }
+    // Existing previews are independent containers with independent public routes.
+    if (application.settings?.is_preview_deployments_enabled) throw new DeployError("EXPOSURE_PREVIEWS_EXIST", "Önizleme etkin kaynakta destek ile görüşün");
+    // Stop native repository pushes from racing the access-mode replacement.
+    if (application.settings?.is_auto_deploy_enabled === true) {
+      await coolify.setApplicationAutoDeploy(current.coolify_app_uuid, false);
+      restoreNativeAutoDeploy = true;
+    }
+    const builds = await coolify.listApplicationDeployments(current.coolify_app_uuid);
+    const entries = Array.isArray(builds) ? builds : builds?.deployments || [];
+    if (entries.some(build => Number(build.pull_request_id) > 0)) throw new DeployError("EXPOSURE_PREVIEWS_EXIST", "Önizleme içeren kaynakta destek ile görüşün");
+    if (entries.some(build => ["queued", "in_progress"].includes(String(build.status).toLowerCase()))) {
+      throw new DeployError("BUILD_IN_PROGRESS", "Derleme bitince erişim modunu değiştirin");
+    }
+    const wasRunning = coolify.applicationIsRunning(application);
+    if (wasRunning || String(application.status).startsWith("running") || String(application.status).startsWith("starting")) {
+      await coolify.stopApplication(current.coolify_app_uuid);
+      const deadline = Date.now() + 45_000;
+      while (true) {
+        const stopped = await coolify.getApplication(current.coolify_app_uuid);
+        if (["exited", "stopped"].includes(String(stopped.status).split(":")[0])) break;
+        if (Date.now() >= deadline) throw new DeployError("EXPOSURE_STOP_PENDING", "Uygulama henüz durmadı; erişim modu değişmedi. Biraz sonra tekrar deneyin");
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      await setStatus(userId, deploymentId, "STOPPED");
+    }
+    await coolify.setApplicationAccess(current.coolify_app_uuid, domains, exposure);
+    const updated = await coolify.getApplication(current.coolify_app_uuid);
+    if (exposure === "PRIVATE" && (updated.fqdn || updated.ports_mappings || updated.settings?.is_preview_deployments_enabled)) {
+      throw new DeployError("EXPOSURE_NOT_APPLIED", "Sağlayıcı dış erişimi kapatamadı; uygulama durduruldu");
+    }
+    if (exposure === "PUBLIC" && !domains.filter(Boolean).every(domain =>
+      coolify.applicationMetadata(updated).domains?.includes(String(domain).replace(/\/+$/, "")))) {
+      throw new DeployError("EXPOSURE_NOT_APPLIED", "Sağlayıcı yayın adresini uygulayamadı; erişim modu değişmedi");
+    }
+    await withUser(userId, tx => tx`UPDATE deployments SET exposure = ${exposure}, updated_at = NOW() WHERE id = ${deploymentId}`);
+    if (wasRunning) {
+      await coolify.startApplication(current.coolify_app_uuid);
+      await setStatus(userId, deploymentId, "QUEUED");
+    }
+    return findDeployment(userId, deploymentId);
+  } finally {
+    if (restoreNativeAutoDeploy) {
+      await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, true)
+        .catch(error => console.warn(`[deploy] native auto-deploy geri açılamadı: ${error.message}`));
+    }
+    if (slot) await releaseBuildSlot(userId, deploymentId);
+    await releaseServiceMutationLocks(lock.serviceIds, lock.token);
+  }
 }
 
 /** Alan adı sahipliği için 30 dakika yaşayan benzersiz DNS TXT challenge üretir. */
