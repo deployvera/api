@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { runInNewContext } from 'node:vm';
+const source=fs.readFileSync(new URL('./deployments.js',import.meta.url),'utf8');
+class DeployError extends Error {constructor(code,message){super(message);this.code=code;}}
+const normalizers=source.slice(source.indexOf('export function normalizePublishDirectory'),source.indexOf('const SERVICE_MUTATION_LOCK_TTL_SECONDS')).replaceAll('export ','');
+const section=source.slice(source.indexOf('function settingsFromProvider'),source.indexOf('/** Stop the old public container')).replaceAll('export ','');
+const normalize=runInNewContext(normalizers+'\n'+section+'\nnormalizeBuildSettings',baseContext);
+assert.equal(normalize(input,'nixpacks').nodeVersion,'22');
+assert.equal(normalize({...input,isStatic:true,publishDirectory:'/dist'},'nixpacks').port,80);
+assert.equal(normalize({...input,nodeVersion:'keep'},'nixpacks').nodeVersion,'keep');
+assert.throws(()=>normalize(input,'dockerfile'));
+assert.throws(()=>normalize(null,'nixpacks'));
+async function scenario({wrongOwner=false,activeBuild=false,failVersion=false}={}){
+ let port=3000;const calls=[];
+ let app={build_pack:'nixpacks',ports_exposes:'3000',is_static:false,is_spa:false,publish_directory:'/dist',fqdn:'https://app.example',install_command:'',build_command:'',start_command:'',settings:{is_auto_deploy_enabled:true}};
+ let envs=[{key:'NIXPACKS_NODE_VERSION',value:'20',uuid:'node-env'},{key:'NIXPACKS_PHP_VERSION',value:'8.2',uuid:'php-env'},{key:'SECRET',value:'do-not-touch',uuid:'secret-env'}];
+ const original=JSON.parse(JSON.stringify(app));
+ const coolify={applicationBuildSettings:a=>({buildPack:a.build_pack,port:Number(a.ports_exposes),isStatic:a.is_static,isSpa:a.is_spa,publishDirectory:a.publish_directory}),getApplication:async()=>({...app}),listEnvs:async()=>envs.map(e=>({...e})),setApplicationAutoDeploy:async(uuid,value)=>calls.push('auto:'+value),listApplicationDeployments:async()=>activeBuild?[{status:'in_progress'}]:[],
+ setApplicationBuildSettings:async(uuid,s,domains)=>{calls.push('settings');app={...app,ports_exposes:String(s.port),is_static:s.isStatic,is_spa:s.isStatic,publish_directory:s.publishDirectory,install_command:s.installCommand,build_command:s.buildCommand,start_command:s.startCommand,fqdn:domains};},
+ setEnv:async(uuid,key,value)=>{calls.push('env:'+key);if(failVersion && value==='22')throw new Error('provider write failed');const i=envs.findIndex(e=>e.key===key);if(i>=0)envs[i]={...envs[i],value};else envs.push({key,value,uuid:key});},deleteEnv:async(uuid,id)=>{calls.push('delete:'+id);envs=envs.filter(e=>e.uuid!==id)}};
+ const ctx={...baseContext,coolify,console,Promise,findDeployment:async()=>wrongOwner?null:{id:'app',service_id:'service',coolify_app_uuid:'provider',status:'LIVE'},assertServiceOperable:()=>{},acquireServiceMutationLocks:async()=>({serviceIds:['service'],token:'lock'}),releaseServiceMutationLocks:async()=>calls.push('unlock'),acquireBuildSlot:async()=>{},releaseBuildSlot:async()=>calls.push('release'),findSourceMigration:async()=>null,sourceMigrationOpenStates:[],withUser:async(user,fn)=>fn((strings,...values)=>{port=values[0]})};
+ const fn=runInNewContext(normalizers+'\n'+section+'\nupdateDeploymentBuildSettings',ctx);
+ try{await fn('owner','app',{...input,port:4000,custom_docker_run_options:'--privileged'});return {port,app,envs,calls,original};}catch(error){return {port,app,envs,calls,error,original};}
+}
+let r=await scenario();assert.equal(r.port,4000);assert.equal(r.app.start_command,'npm run start');assert.equal(r.app.custom_docker_run_options,undefined);assert.equal(r.envs.find(e=>e.key==='SECRET').value,'do-not-touch');assert.ok(!r.envs.some(e=>e.key==='NIXPACKS_PHP_VERSION'));assert.equal(r.calls.at(-1),'unlock');
+r=await scenario({wrongOwner:true});assert.equal(r.error.code,'DEPLOYMENT_NOT_FOUND');assert.deepEqual(r.calls,[]);
+r=await scenario({activeBuild:true});assert.equal(r.error.code,'BUILD_IN_PROGRESS');assert.ok(!r.calls.includes('settings'));assert.ok(r.calls.includes('auto:true'));
+r=await scenario({failVersion:true});assert.equal(r.port,3000);assert.equal(r.app.start_command,r.original.start_command);assert.equal(r.envs.find(e=>e.key==='NIXPACKS_NODE_VERSION').value,'20');assert.equal(r.envs.find(e=>e.key==='NIXPACKS_PHP_VERSION').value,'8.2');
+console.log('✓ build settings validation, owner/build guards, ignored privileged fields, readback, automatic PHP pins and rollback');
