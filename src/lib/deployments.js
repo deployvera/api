@@ -1509,6 +1509,7 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
   assertServiceOperable(deployment);
   const lock = await acquireServiceMutationLocks([deployment.service_id]);
   let slot = false;
+  let restoreNativeAutoDeploy = false;
   try {
     await acquireBuildSlot(userId, deployment.id); slot = true;
     const current = await findDeployment(userId, deploymentId);
@@ -1523,6 +1524,11 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     }
     // Existing previews are independent containers with independent public routes.
     if (application.settings?.is_preview_deployments_enabled) throw new DeployError("EXPOSURE_PREVIEWS_EXIST", "Önizleme etkin kaynakta destek ile görüşün");
+    // Stop native repository pushes from racing the access-mode replacement.
+    if (application.settings?.is_auto_deploy_enabled === true) {
+      await coolify.setApplicationAutoDeploy(current.coolify_app_uuid, false);
+      restoreNativeAutoDeploy = true;
+    }
     const builds = await coolify.listApplicationDeployments(current.coolify_app_uuid);
     const entries = Array.isArray(builds) ? builds : builds?.deployments || [];
     if (entries.some(build => Number(build.pull_request_id) > 0)) throw new DeployError("EXPOSURE_PREVIEWS_EXIST", "Önizleme içeren kaynakta destek ile görüşün");
@@ -1546,6 +1552,10 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     if (exposure === "PRIVATE" && (updated.fqdn || updated.ports_mappings || updated.settings?.is_preview_deployments_enabled)) {
       throw new DeployError("EXPOSURE_NOT_APPLIED", "Sağlayıcı dış erişimi kapatamadı; uygulama durduruldu");
     }
+    if (exposure === "PUBLIC" && !domains.filter(Boolean).every(domain =>
+      coolify.applicationMetadata(updated).domains?.includes(String(domain).replace(/\/+$/, "")))) {
+      throw new DeployError("EXPOSURE_NOT_APPLIED", "Sağlayıcı yayın adresini uygulayamadı; erişim modu değişmedi");
+    }
     await withUser(userId, tx => tx`UPDATE deployments SET exposure = ${exposure}, updated_at = NOW() WHERE id = ${deploymentId}`);
     if (wasRunning) {
       await coolify.startApplication(current.coolify_app_uuid);
@@ -1553,6 +1563,10 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     }
     return findDeployment(userId, deploymentId);
   } finally {
+    if (restoreNativeAutoDeploy) {
+      await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, true)
+        .catch(error => console.warn(`[deploy] native auto-deploy geri açılamadı: ${error.message}`));
+    }
     if (slot) await releaseBuildSlot(userId, deploymentId);
     await releaseServiceMutationLocks(lock.serviceIds, lock.token);
   }

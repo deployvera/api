@@ -10,7 +10,9 @@ assert.throws(()=>applicationAccessSettings([],'garbage'));
 const source=fs.readFileSync(new URL('./deployments.js',import.meta.url),'utf8');
 const fnSource=source.slice(source.indexOf('export async function setDeploymentExposure'),source.indexOf('/** Alan adı sahipliği için')).replace('export ','');
 class DeployError extends Error { constructor(code,message){super(message);this.code=code;} }
+async function scenario({notOwned=false,mode='PUBLIC',status='LIVE',activeBuild=false,failPatch=false,failStop=false,previews=false,nativeAuto=false}={}) {
   let row={id:'deployment1',service_id:'service1',coolify_app_uuid:'provider1',exposure:mode,status,domain:'https://app.example'};
+  let app={status:status==='LIVE'?'running:healthy':'exited',settings:{is_preview_deployments_enabled:previews,is_auto_deploy_enabled:nativeAuto}};
   const calls=[]; let reads=0;
     findDeployment:async(user,id)=>notOwned?null:{...row}, assertServiceOperable:()=>{},
     acquireServiceMutationLocks:async()=>({serviceIds:['service1'],token:'lock'}), releaseServiceMutationLocks:async()=>calls.push('releaseLock'),
@@ -18,6 +20,8 @@ class DeployError extends Error { constructor(code,message){super(message);this.
     setStatus:async(user,id,value)=>{row.status=value;calls.push('status:'+value)},customDomainUrls:()=>[],
     withUser:async(user,cb)=>cb((strings,...values)=>{row.exposure=values[0];calls.push('db:'+values[0])}),
     coolify:{
+      setApplicationAutoDeploy:async(uuid,value)=>calls.push(`auto:${value}`),
+      applicationMetadata:a=>({domains:a.fqdn?[a.fqdn]:[]}),
       applicationIsRunning:a=>a.status==='running:healthy',getApplication:async()=>({...app}),
       listApplicationDeployments:async()=>activeBuild?[{status:'in_progress'}]:[],
       stopApplication:async()=>{calls.push('stop');if(!failStop)app.status='exited'},
@@ -31,6 +35,7 @@ class DeployError extends Error { constructor(code,message){super(message);this.
 let result=await scenario();
 assert.deepEqual(result.calls,['acquireSlot','stop','status:STOPPED','patch:PRIVATE','db:PRIVATE','start','status:QUEUED','releaseSlot','releaseLock']);
 assert.equal(result.row.exposure,'PRIVATE');
+result=await scenario({nativeAuto:true});assert.ok(result.calls.indexOf('auto:false') < result.calls.indexOf('stop'));assert.ok(result.calls.indexOf('auto:true') > result.calls.indexOf('start'));
 result=await scenario({mode:'PRIVATE'});assert.equal(result.row.exposure,'PUBLIC');assert.ok(result.calls.includes('patch:PUBLIC'));
 result=await scenario({status:'STOPPED'});assert.ok(!result.calls.includes('start'));assert.equal(result.row.exposure,'PRIVATE');
 for(const options of [{notOwned:true},{activeBuild:true},{previews:true},{status:'BUILDING'}]) {result=await scenario(options);assert.ok(result.error);assert.ok(!result.calls.includes('stop'));assert.ok(!result.calls.includes('patch:PRIVATE'));}
