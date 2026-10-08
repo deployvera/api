@@ -448,10 +448,12 @@ export function applicationMetadata(application) {
 
 /** Yeni bir kaynak adayı, çalışan uygulamanın derleme modunu aynen kullanır. */
 export function applicationBuildSettings(application) {
+  const isStatic = (application?.is_static ?? application?.settings?.is_static) === true;
   const exposedPort = Number(String(application?.ports_exposes || "").split(",")[0]);
   return {
     buildPack: String(application?.build_pack || "nixpacks"),
     isStatic,
+    isSpa: (application?.is_spa ?? application?.settings?.is_spa) === true,
     publishDirectory: application?.publish_directory || undefined,
     port: isStatic ? 80 : (Number.isInteger(exposedPort) && exposedPort > 0 ? exposedPort : 3000),
   };
@@ -606,6 +608,22 @@ export const setApplicationDomains = (uuid, domains) =>
     method: "PATCH",
   });
 /** Private apps have neither proxy domains, published host ports nor previews. */
+export const setApplicationBuildSettings = (uuid, settings, domains) =>
+  request(`/applications/${uuid}`, {
+    method: "PATCH",
+    body: {
+      ...buildApplicationMode(settings),
+      is_static: settings.isStatic,
+      is_spa: settings.isSpa ?? settings.isStatic,
+      publish_directory: settings.publishDirectory || "/dist",
+      install_command: settings.installCommand || null,
+      build_command: settings.buildCommand || null,
+      start_command: settings.startCommand || null,
+      domains: String(domains || ""),
+      instant_deploy: false,
+    },
+  });
+
 export const setApplicationAccess = (uuid, domains, exposure) =>
   request(`/applications/${uuid}`, {
   });
@@ -796,4 +814,10 @@ export function deleteResourceEnv(kind, uuid, envUuid) {
     throw new CoolifyError(400, "Geçersiz ortam değişkeni kimliği");
   }
   return request(`${resourcePath(kind, uuid)}/envs/${encodeURIComponent(envUuid)}`, { method: "DELETE" });
+}
+
+/** Names only, for admin monitoring; never forward provider configs or secrets. */
+export async function listApplicationNames() {
+  const applications = await request("/applications");
+  return (Array.isArray(applications) ? applications : []).map(app => ({uuid:app.uuid,name:app.name}));
 }

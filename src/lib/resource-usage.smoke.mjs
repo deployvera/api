@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const at=new Date().toISOString();
+const rows=[{resource_id:'app',user_id:'owner1',user_email:'owner@example.invalid',provider_uuid:'abcdef123',provider_aliases:['candidate123'],name:'app',service_id:'service'},{resource_id:'db',user_id:'owner2',user_email:'other@example.invalid',provider_uuid:'database123',provider_aliases:[],name:'db',service_id:'other-service'}];
+const one={created:at,stats:[{n:'abcdef123-old',c:10,m:100},{n:'database123',c:5,m:50},{n:'coolify',c:4,m:200}]};
+const two={created:at,stats:[{n:'abcdef123-new',c:20,m:200},{n:'abcdef123-old',c:2,m:30},{n:'database123',c:1,m:60},{n:'coolify',c:3,m:210}]};
+const report=buildResourceUsageReport({latest:two,history:[one,two],latestHost:{created:at,stats:{cpu:40,mu:5.5,m:8,su:1,la:[5,4,3]}},hostHistory:[],system:{name:'DeployVera',info:{t:4}},range:'24h',intervalMinutes:20},rows);
+assert.equal(report.resources[0].current.cpuPercent,22);assert.equal(report.resources[0].averageMemoryMb,165);assert.equal(report.resources[0].peakMemoryMb,230);assert.equal(report.customers[0].currentMemoryMb,230);assert.equal(report.customers[1].currentMemoryMb,60);assert.equal(report.host.memoryMb,5632);assert.equal(report.unmapped[0].name,'coolify');assert.equal(report.stale,false);
+assert.ok(matchesResource('worker-abcdef123',rows[0]));assert.ok(matchesResource('candidate123-instance',rows[0]));assert.ok(!matchesResource('abcdef1234-instance',rows[0]));assert.ok(!matchesResource('other-app',rows[0]));
+assert.deepEqual(containerSamples({stats:[{n:'x',c:null,m:10},{n:'x',c:101,m:10},{n:'x',c:1,m:false}]}),[]);
+const empty=buildResourceUsageReport({history:[],hostHistory:[],system:{},range:'24h'},rows);assert.equal(empty.resources[0].current.cpuPercent,null);assert.equal(empty.resources[0].averageMemoryMb,null);assert.equal(empty.stale,true);
+const sql=fs.readFileSync(new URL('../../db/092_admin_resource_inventory.sql',import.meta.url),'utf8');assert.match(sql,/active administrator required/);assert.match(sql,/REVOKE ALL.*FROM PUBLIC/);assert.match(sql,/u\.status='ACTIVE'/);
+console.log('✓ CPU host normalization, memory units, stable project history, customer separation, unknown samples and inventory privilege guard');

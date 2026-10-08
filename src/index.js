@@ -766,6 +766,9 @@ router.post(
   }
 
   try {
+
+    if (exists) {
+      return res.status(400).json({
         status: "User already exists",
         code: "IDENTITY_TAKEN",
       });
@@ -1575,9 +1578,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 // ------------------------------------------------------------- faturalar ---
 
-  try {
-  } catch (error) {
-  }
 });
 
   try {
@@ -1585,7 +1585,10 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-    }
+  try {
+  } catch (error) {
+  }
+});
 
 /**
  * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
@@ -2137,14 +2140,16 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
-    void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
-    recordServerJourney(req.user.id, "deployment_creation");
   } catch (error) {
   }
 });
 
 router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
   try {
+    if (!deployment) {
+      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
+    }
+    res.json({ status: "ok", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2172,10 +2177,14 @@ router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, asyn
   try {
 });
 
+});
+});
+
   try {
 });
 
   try {
+  }
 });
 
   try {

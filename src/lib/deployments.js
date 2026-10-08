@@ -1496,6 +1496,90 @@ function assertCustomDomainEligible(deployment) {
   assertServiceOperable(deployment);
 }
 
+function settingsFromProvider(application, envs) {
+  const version = (...keys) => {
+    const raw = String(keys.map(key => envs.find(env => !env.is_preview && env.key === key)?.value).find(Boolean) || "auto");
+    return raw === "auto" || /^\d+(?:\.\d+){0,2}$/.test(raw) ? raw : "custom";
+  };
+  return {
+    ...coolify.applicationBuildSettings(application),
+    phpVersion: version("DEPLOYVERA_PHP_VERSION", "NIXPACKS_PHP_VERSION"),
+    installCommand: application.install_command || "",
+    buildCommand: application.build_command || "",
+    startCommand: application.start_command || "",
+  };
+}
+
+function assertBuildSettingsTarget(deployment) {
+  if (String(deployment.coolify_resource_kind || "APPLICATION") !== "APPLICATION" || !deployment.coolify_app_uuid) {
+    throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Bu kaynakta derleme ayarları panelden değiştirilemiyor");
+  }
+}
+
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new DeployError("BUILD_SETTINGS_INVALID", "Ayarlar geçersiz");
+  if (typeof input.isStatic !== "boolean") throw new DeployError("BUILD_SETTINGS_INVALID", "Statik site seçimi geçersiz");
+  const isStatic = input.isStatic;
+  if (isStatic && !STATIC_BUILD_PACKS.has(buildPack)) throw new DeployError("STATIC_BUILD_PACK_INVALID", "Statik site modu bu derleme yönteminde desteklenmiyor");
+  const port = isStatic ? 80 : Number(input.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DeployError("PORT_INVALID", "Port 1-65535 aralığında tam sayı olmalı");
+  const nodeVersion = input.nodeVersion === "keep" ? "keep" : normalizeNodeVersion(input.nodeVersion);
+  const phpVersion = input.phpVersion === "keep" ? "keep" : normalizePhpVersion(input.phpVersion);
+  if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP uygulaması için statik site modunu kapatın");
+}
+
+export async function getDeploymentBuildSettings(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  assertBuildSettingsTarget(deployment);
+  const [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
+  return settingsFromProvider(application, Array.isArray(envs) ? envs : []);
+}
+
+export async function updateDeploymentBuildSettings(userId, deploymentId, input) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
+  const lock = await acquireServiceMutationLocks([deployment.service_id]);
+  try {
+    await acquireBuildSlot(userId, deploymentId); slot = true;
+    const migration = await findSourceMigration(userId, deploymentId);
+    if (migration && sourceMigrationOpenStates.includes(migration.status)) throw new DeployError("BUILD_IN_PROGRESS", "Kaynak taşıma tamamlanınca ayarları değiştirin");
+    [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
+    if (application.settings?.is_container_label_readonly_enabled === false) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel proxy yapılandırması panelden düzenlenemiyor");
+    before = settingsFromProvider(application, envs);
+    if (application.settings?.is_auto_deploy_enabled === true) { await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, false); restoreAuto = true; }
+    const history = await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
+    const builds = Array.isArray(history) ? history : history?.deployments || [];
+    if (builds.some(build => ["queued", "in_progress"].includes(String(build.status).toLowerCase()))) throw new DeployError("BUILD_IN_PROGRESS", "Derleme bitince ayarları değiştirin");
+    changed = true;
+    await coolify.setApplicationBuildSettings(deployment.coolify_app_uuid, settings, deployment.exposure === "PRIVATE" ? "" : application.fqdn);
+      }
+    }
+    const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
+    const confirmed = settingsFromProvider(confirmedApplication, confirmedEnvs);
+        ["installCommand", "buildCommand", "startCommand"].some(key => confirmed[key].trim() !== settings[key]) ||
+      throw new DeployError("BUILD_SETTINGS_NOT_APPLIED", "Sağlayıcı ayarları doğrulanamadı; ayarları yenileyip kontrol edin");
+    }
+    await withUser(userId, tx => tx`UPDATE deployments SET port = ${settings.port}, updated_at = NOW() WHERE id = ${deploymentId}`);
+    return confirmed;
+  } catch (error) {
+    if (changed && before) {
+      try {
+        const now = await coolify.listEnvs(deployment.coolify_app_uuid);
+          const previous = envs.find(env => !env.is_preview && env.key === key);
+          if (previous) await coolify.setEnv(deployment.coolify_app_uuid, key, previous.value);
+          else for (const env of now.filter(env => !env.is_preview && env.key === key)) await coolify.deleteEnv(deployment.coolify_app_uuid, env.uuid);
+        }
+      } catch (rollbackError) { console.error(`[deploy] derleme ayarları geri alınamadı: ${rollbackError.message}`); }
+    }
+    throw error;
+  } finally {
+    if (restoreAuto) await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, true).catch(error => console.warn(`[deploy] auto-deploy geri açılamadı: ${error.message}`));
+    if (slot) await releaseBuildSlot(userId, deploymentId);
+    await releaseServiceMutationLocks(lock.serviceIds, lock.token);
+  }
+}
+
 /** Stop the old public container before recording privacy or queuing its replacement.
  * A failed provider update leaves it stopped, and never claims a public app is private.
  */

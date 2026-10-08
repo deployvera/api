@@ -373,3 +373,5 @@ for (const scenario of [
 }
 
 console.log(`✓ ${new Set(used).size} çağrı yerinin tamamı ve depo güncelleme akışı karşılanıyor`);
+
+assert.equal(client.applicationBuildSettings({settings:{is_static:true,is_spa:true},ports_exposes:"80",publish_directory:"/dist"}).isStatic,true);
