@@ -23,6 +23,9 @@ RUN apt-get update \
         libpq-dev \
         default-mysql-client \
     && docker-php-ext-install pdo_pgsql pdo_mysql mysqli \
+    && curl -fsSL --retry 3 https://pecl.php.net/get/redis-6.3.0.tgz -o /tmp/redis.tgz \
+    && echo '0d5141f634bd1db6c1ddcda053d25ecf2c4fc1c395430d534fd3f8d51dd7f0b5  /tmp/redis.tgz' | sha256sum -c - \
+    && pecl install /tmp/redis.tgz \
     && docker-php-ext-enable redis \
     && apt-get purge -y --auto-remove \
 
