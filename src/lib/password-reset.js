@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import sql from "../config/db.js";
+import { issueLoginChallenge, inspectLoginChallenge, credentialProof } from "./login-challenge.js";
 import { sendResetMail, sendPasswordChangedMail } from "./mailer.js";
 import { MIN_LENGTH, minLengthForRole, minLengthForUser } from "./password-policy.js";
 import { revokeAllAccessTokensForUser } from "./access-token-revocation.js";
@@ -189,6 +190,7 @@ export async function createChangeChallenge(userId, credential) {
 }
 
 export async function consumeChangeChallenge(token) {
+  const grant = await inspectLoginChallenge("pwchange", token);
   if (!grant) throw new ResetError("CHALLENGE_INVALID", "Süre doldu, tekrar giriş yapın");
   return grant;
 }

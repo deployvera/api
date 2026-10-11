@@ -15,6 +15,20 @@ export async function issueLoginChallenge(prefix, userId, credential, ttl) {
 
 export async function consumeLoginChallenge(prefix, token) {
   const raw = await redis.getDel(`${prefix}:${String(token || "")}`);
+  return validateLoginChallenge(raw);
+}
+
+/**
+ * Parola değiştirme jetonunu doğrulama hatasında yakmadan okur.
+ * Başarılı yazım eski parola kanıtını geçersiz kıldığı için tekrar kullanım
+ * yine auth_set_password_if_current sınırında atomik olarak reddedilir.
+ */
+export async function inspectLoginChallenge(prefix, token) {
+  const raw = await redis.get(`${prefix}:${String(token || "")}`);
+  return validateLoginChallenge(raw);
+}
+
+async function validateLoginChallenge(raw) {
   if (!raw) return null;
   let grant;
   try { grant = JSON.parse(raw); } catch { return null; }

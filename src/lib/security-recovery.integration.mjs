@@ -53,6 +53,7 @@ async function authenticated(token, read = false) {
 try {
   const account = await user();
   const token = await challenge(account);
+  const consumed = await passwords.consumeChangeChallenge(token);
   await recover(account.id);
   await assert.rejects(() => passwords.forceSetPassword(account.id, oldPassword + "attacker", consumed.credential), invalidGrant,
     "Recovery between consumption and password write must win");
@@ -71,9 +72,15 @@ try {
   await assert.rejects(() => passwords.consumeChangeChallenge(legacy), invalidGrant, "Unbound legacy grants must fail closed");
 
   const legitimate = await user();
+  const legitimateToken = await challenge(legitimate);
+  let fresh = await passwords.consumeChangeChallenge(legitimateToken);
   await assert.rejects(() => passwords.forceSetPassword(fresh.userId, "short", fresh.credential), { code: "PASSWORD_TOO_SHORT" });
+  fresh = await passwords.consumeChangeChallenge(legitimateToken);
   await assert.rejects(() => passwords.forceSetPassword(fresh.userId, oldPassword, fresh.credential), { code: "PASSWORD_SAME" });
+  fresh = await passwords.consumeChangeChallenge(legitimateToken);
   await passwords.forceSetPassword(fresh.userId, newPassword, fresh.credential);
+  await assert.rejects(() => passwords.consumeChangeChallenge(legitimateToken), invalidGrant,
+    "Successful password change must invalidate the grant");
   assert.ok(await passwords.verifyCurrentPassword(fresh.userId, newPassword), "Legitimate forced change remains usable");
   const inactive = await user();
   const inactiveGrant = await passwords.consumeChangeChallenge(await challenge(inactive));
