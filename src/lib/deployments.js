@@ -58,7 +58,10 @@ const COOLIFY_BUILD_ID = /^[a-z0-9_-]{6,100}$/i;
 const buildSlotKey = (userId) => `deploy:build-slot:${userId}`;
 const customDomainChallengeKey = (userId, deploymentId) =>
   `custom-domain:challenge:${userId}:${deploymentId}`;
+const sourceRetryKey = (deploymentId, buildId) =>
+  `deploy:source-retry:${deploymentId}:${buildId}`;
 const CUSTOM_DOMAIN_CHALLENGE_TTL_SECONDS = 30 * 60;
+const SOURCE_RETRY_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 async function acquireBuildSlot(userId, deploymentId) {
   let acquired;
@@ -1221,17 +1224,10 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
-  }
+  await recordEvent(userId, deploymentId, "DEPLOY");
+  return setStatus(userId, deploymentId, "QUEUED");
 }
 
-
-  for (const target of targets) {
-    const deliveryKey = `github:deploy-delivery:${deliveryId}:${target.deployment_id}`;
-    let accepted;
-    try {
-      accepted = await redisClient.set(deliveryKey, "processing", { NX: true, EX: 300 });
-    } catch (error) {
-      console.error(`[github-webhook] teslimat kilidi alınamadı: ${error.message}`);
       result.failed += 1;
       continue;
     }
@@ -1929,6 +1925,25 @@ export async function syncStatus(userId, deploymentId) {
 
   if (build === "failed" || build === "error") {
     await releaseBuildSlot(userId, deploymentId);
+    const diagnosis = buildFailureDiagnosis(latest?.logs);
+    const buildId = String(latest?.deployment_uuid || "");
+    if (diagnosis.code === "source_transfer" && COOLIFY_BUILD_ID.test(buildId)) {
+      const retryAccepted = await redisClient.set(sourceRetryKey(deploymentId, buildId), "1", {
+        NX: true,
+        EX: SOURCE_RETRY_TTL_SECONDS,
+      }).catch((error) => {
+        console.warn(`[deploy] kaynak aktarımı tekrar kilidi alınamadı (${deploymentId}): ${error.message}`);
+        return null;
+      });
+      if (retryAccepted === "OK") {
+        try {
+          await recordEvent(userId, deploymentId, "SOURCE_RETRY", "QUEUED", buildId);
+        } catch (error) {
+          console.warn(`[deploy] kaynak aktarımı otomatik tekrar başlatılamadı (${deploymentId}): ${error.message}`);
+        }
+      }
+    }
+      lastError: diagnosis.code === "source_transfer" ? "source_transfer" : latest?.status ?? null,
     });
   }
 
@@ -2219,6 +2234,28 @@ export async function listRollbackOptions(userId, deploymentId) {
     }
     if (provider === "GITLAB") {
     }
+  } catch (error) {
+    }
+    throw error;
+  }
+}
+
+/** Kullanıcının yetkili kaynak sağlayıcısından gerçek dal listesini getirir. */
+export async function listRepositoryBranches(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
+    return [deployment.branch];
+  }
+  await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
+
+  const provider = commitProvider(deployment);
+  try {
+    const branches = provider === "GITHUB"
+      ? await github.listRepositoryBranches(userId, deployment.repo_url)
+      : provider === "GITLAB"
+        ? await gitlab.listRepositoryBranches(userId, deployment.source_project_id)
+    return [...new Set([deployment.branch, ...branches].filter(Boolean))];
   } catch (error) {
     }
     throw error;

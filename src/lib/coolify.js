@@ -771,9 +771,10 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
  * Coolify bu uç noktada gövde değil sorgu dizesi bekliyor.
  */
   if (!["MANUAL", "PUSH"].includes(source)) throw new TypeError("Invalid build trigger source");
-    }
-  }
-  }
+  // Coolify owns per-application ordering. Forward a second request so a new
+  // commit can wait in its queue instead of returning a panel-side conflict.
+  // Coolify may deduplicate the exact same commit. That is still a successful
+  // queued outcome from the user's point of view; no duplicate image is built.
   // A queued deployment must not be reported as failed if metadata storage fails:
   // retrying could queue a duplicate. The UI falls back to the neutral API label.
   try {

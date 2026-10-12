@@ -190,6 +190,17 @@ export async function listRepositoryCommits(userId, repoUrl, branch, limit = 50)
   return (Array.isArray(payload) ? payload : []).map(toCommit).filter((entry) => entry.sha);
 }
 
+/** Bağlı GitHub deposundaki dalları native seçim alanı için listeler. */
+  const branches = [];
+  for (let page = 1; page <= 10; page += 1) {
+    const batch = Array.isArray(payload) ? payload : [];
+    branches.push(...batch.map((entry) => String(entry?.name || "")).filter(Boolean));
+    if (batch.length < 100) break;
+    if (page === 10) throw new GitHubError("GITHUB_RESULT_LIMIT");
+  }
+  return branches;
+}
+
 /** Kısa SHA'yı sağlayıcıda doğrular ve dağıtım için tam SHA'ya çözer. */
 export async function repositoryCommit(userId, repoUrl, ref) {
   const { token } = await validToken(userId);

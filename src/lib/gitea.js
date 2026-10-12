@@ -60,6 +60,14 @@ export async function listRepositoryCommits(repoUrl, branch, limit = 50) {
   return (Array.isArray(payload) ? payload : []).map((entry) => toCommit(entry, repoUrl)).filter((entry) => entry.sha);
 }
 
+/** Allowlist ile yetkilendirilmiş kurum içi depodaki dalları listeler. */
+export async function listRepositoryBranches(repoUrl) {
+  const payload = await request(`/repos/${repositoryPath(repoUrl)}/branches?limit=100`);
+  return (Array.isArray(payload) ? payload : [])
+    .map((entry) => String(entry?.name || ""))
+    .filter(Boolean);
+}
+
 /** Kısa SHA'yı Gitea'da doğrular ve tam SHA'ya çözer. */
 export async function repositoryCommit(repoUrl, ref) {
   // Gitea'nın listeleme yolu ile tek commit yolu farklıdır. İlki

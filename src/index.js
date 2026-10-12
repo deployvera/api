@@ -766,6 +766,7 @@ router.post(
   }
 
   try {
+    `;
 
     if (exists) {
       return res.status(400).json({
@@ -1578,8 +1579,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 // ------------------------------------------------------------- faturalar ---
 
-});
-
   try {
   } catch (error) {
   }
@@ -1589,6 +1588,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
   }
 });
+
+    }
 
 /**
  * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
@@ -2140,16 +2141,13 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   try {
+    void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
+    recordServerJourney(req.user.id, "deployment_creation");
   } catch (error) {
+    deployErrorResponse(res, error);
   }
 });
 
-router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
-  try {
-    if (!deployment) {
-      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
-    }
-    res.json({ status: "ok", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2178,13 +2176,11 @@ router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, asyn
 });
 
 });
-});
 
   try {
 });
 
   try {
-  }
 });
 
   try {
@@ -2256,6 +2252,14 @@ router.get("/deployments/:id/rollback-options", requireAuth, requirePrivilegedAc
 
 /** Bağlı kaynak sağlayıcısındaki dalın son commit'leri. */
 router.get("/deployments/:id/repository-commits", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Bağlı kaynak sağlayıcısındaki dallar. */
+router.get("/deployments/:id/repository-branches", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
   } catch (error) {
     deployErrorResponse(res, error);

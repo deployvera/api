@@ -9,6 +9,8 @@ assert.equal(buildTrigger({ is_api: true }), "API");
 assert.equal(buildTrigger({ is_api: false, is_webhook: false }), "MANUAL");
 console.log("✓ Build trigger provenance tests passed");
 
+// Provider-side ordering belongs to Coolify; the API must forward a second
+// request and treat exact-commit deduplication as an accepted queued outcome.
 const { readFileSync } = await import('node:fs');
 const { runInNewContext } = await import('node:vm');
 const sourceText = readFileSync(new URL('./coolify.js', import.meta.url), 'utf8');
@@ -18,6 +20,8 @@ for (const status of ['queued', 'in_progress', 'running']) {
   const trigger = runInNewContext(`(${triggerSource})`, {
     listApplicationDeployments: async () => ({ deployments: [{ status }] }),
   });
+  await trigger('app', { force: true });
+  assert.equal(requests, 1, 'active provider build must be forwarded to Coolify for queueing');
 }
 for (const source of ['MANUAL', 'PUSH']) {
   let requests = 0;
@@ -27,3 +31,4 @@ for (const source of ['MANUAL', 'PUSH']) {
   assert.equal(requests, 1);
 }
 assert.match(entry, /error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS"[\s\S]*?res.status\(409\)/);
+console.log('✓ provider-side active builds and exact-commit deduplication are accepted as queued');

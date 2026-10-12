@@ -215,6 +215,21 @@ const toCommit = (entry) => ({
   return (Array.isArray(payload) ? payload : []).map(toCommit).filter((entry) => entry.sha);
 }
 
+/** Bağlı GitLab projesindeki dalları native seçim alanı için listeler. */
+  const branches = [];
+  for (let page = 1; page <= 10; page += 1) {
+    const query = new URLSearchParams({ per_page: "100", page: String(page) });
+    const { payload, headers } = await request(
+      `/projects/${encodeURIComponent(projectId)}/repository/branches?${query}`,
+      token,
+    );
+    const batch = Array.isArray(payload) ? payload : [];
+    branches.push(...batch.map((entry) => String(entry?.name || "")).filter(Boolean));
+    if (!headers.get("x-next-page")) break;
+  }
+  return branches;
+}
+
 /** Kısa SHA'yı sağlayıcıda doğrular ve dağıtım için tam SHA'ya çözer. */
 export async function repositoryCommit(userId, projectId, ref) {
   const { token } = await validToken(userId);
