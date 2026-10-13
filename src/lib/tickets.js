@@ -1,5 +1,10 @@
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
+import {
+  TICKET_ATTACHMENT_MAX_PER_MESSAGE,
+  TICKET_ATTACHMENT_MAX_TICKET_BYTES,
+  TicketAttachmentError,
+} from "./ticket-attachments.js";
 import { sendAdminTicketActivityMail, sendTicketReplyMail } from "./mailer.js";
 
 const DEPARTMENTS = new Set(["TECHNICAL", "SALES", "BILLING"]);
@@ -64,6 +69,74 @@ export async function findTicket(userId, ticketId) {
       WHERE t.id = ${ticketId}
     `;
     if (!ticket) return null;
+    const byMessage = new Map();
+    for (const attachment of attachments) {
+      const list = byMessage.get(attachment.message_id) || [];
+      list.push(attachment);
+      byMessage.set(attachment.message_id, list);
+    }
+      ...message,
+      attachments: byMessage.get(message.id) || [],
+    })) };
+  });
+}
+
+export async function addCustomerAttachment(userId, ticketId, messageId, attachment) {
+  if (!UUID.test(String(ticketId)) || !UUID.test(String(messageId))) {
+    throw new TicketAttachmentError("ATTACHMENT_MESSAGE_INVALID", "Dosya hedefi geçersiz", 404);
+  }
+  return withUser(userId, async (tx) => {
+    const [ticket] = await tx`
+      SELECT id, status FROM tickets
+      WHERE id = ${ticketId} AND user_id = ${userId}
+      FOR UPDATE
+    `;
+    if (!ticket || ticket.status === "CLOSED") {
+      throw new TicketAttachmentError("TICKET_NOT_REPLYABLE", "Talebe dosya eklenemiyor", 409);
+    }
+    const [message] = await tx`
+      SELECT id FROM ticket_messages
+      WHERE id = ${messageId} AND ticket_id = ${ticketId}
+        AND sender_id = ${userId} AND sender_role = 'CUSTOMER'
+    `;
+    if (!message) {
+      throw new TicketAttachmentError("ATTACHMENT_MESSAGE_INVALID", "Dosya yalnız kendi mesajınıza eklenebilir", 404);
+    }
+    const [usage] = await tx`
+      SELECT
+        count(*) FILTER (WHERE message_id = ${messageId})::integer AS message_count,
+        COALESCE(sum(size_bytes), 0)::bigint AS ticket_bytes
+      FROM ticket_attachments WHERE ticket_id = ${ticketId}
+    `;
+    if (Number(usage.message_count) >= TICKET_ATTACHMENT_MAX_PER_MESSAGE) {
+      throw new TicketAttachmentError("ATTACHMENT_COUNT_EXCEEDED", "Bir mesaja en fazla 3 dosya eklenebilir", 409);
+    }
+    if (Number(usage.ticket_bytes) + attachment.buffer.length > TICKET_ATTACHMENT_MAX_TICKET_BYTES) {
+      throw new TicketAttachmentError("ATTACHMENT_TICKET_LIMIT", "Talebin toplam dosya sınırı aşıldı", 413);
+    }
+    const [stored] = await tx`
+      INSERT INTO ticket_attachments (
+        ticket_id, message_id, uploader_id, filename, mime_type,
+        size_bytes, sha256, scan_engine, content
+      ) VALUES (
+        ${ticketId}, ${messageId}, ${userId}, ${attachment.filename}, ${attachment.mimeType},
+        ${attachment.buffer.length}, ${attachment.sha256}, ${attachment.scanEngine}, ${attachment.buffer}
+      )
+      RETURNING id, ticket_id, message_id, filename, mime_type, size_bytes, sha256, created_at
+    `;
+    return stored;
+  });
+}
+
+export async function findCustomerAttachment(userId, ticketId, attachmentId) {
+  if (!UUID.test(String(ticketId)) || !UUID.test(String(attachmentId))) return null;
+  return withUser(userId, async (tx) => {
+    const [attachment] = await tx`
+      SELECT id, ticket_id, message_id, filename, mime_type, size_bytes, sha256, content
+      FROM ticket_attachments
+      WHERE id = ${attachmentId} AND ticket_id = ${ticketId}
+    `;
+    return attachment || null;
   });
 }
 
@@ -124,6 +197,21 @@ export async function adminListTickets({ status = null, limit = 100 } = {}) {
 export async function adminFindTicket(ticketId) {
   if (!UUID.test(String(ticketId))) return null;
   if (!ticket) return null;
+  const byMessage = new Map();
+  for (const attachment of attachments) {
+    const list = byMessage.get(attachment.message_id) || [];
+    list.push(attachment);
+    byMessage.set(attachment.message_id, list);
+  }
+  return { ...ticket, messages: messages.map((message) => ({
+    ...message,
+    attachments: byMessage.get(message.id) || [],
+  })) };
+}
+
+export async function adminFindAttachment(ticketId, attachmentId) {
+  if (!UUID.test(String(ticketId)) || !UUID.test(String(attachmentId))) return null;
+  return attachment || null;
 }
 
 export async function addAdminReply(adminId, ticketId, value, { theme } = {}) {

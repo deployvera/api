@@ -99,6 +99,10 @@ import {
   ProfileError,
 } from "./lib/profile.js";
 import {
+  scanTicketAttachment,
+  validateTicketAttachment,
+  TicketAttachmentError,
+} from "./lib/ticket-attachments.js";
 import {
   createTrialService,
   hasClaimedTrial,
@@ -2110,44 +2114,12 @@ router.delete("/gitlab", requireAuth, requirePrivilegedAccountUnlock, requireAcc
     gitlabErrorResponse(res, error);
   }
 });
-
-/** Dağıtım motoru bağlı mı — panel "yakında" yerine gerçek durumu göstersin. */
-router.get("/deployments/status", requireAuth, (req, res) => {
-  res.json({
-    status: "ok",
-    available: coolifyConfigured(),
-    githubAvailable: github.isConfigured() && coolifyGitHubConfigured(),
-    gitlabAvailable: gitlab.isConfigured(),
-  });
 });
 
-/**
- * Yeni dağıtım: müşterinin git deposundan konteyner.
- *
- * Kaynak limitleri hizmetin planından geliyor; istemci bunları belirleyemez.
- */
-const deploymentCreateLimiter = rateLimit({
-  keyFrom: (req) => req.user.id,
 });
-const deploymentMutationLimiter = rateLimit({
-  keyFrom: (req) => req.user.id,
-});
-const environmentMutationLimiter = rateLimit({
-  keyFrom: (req) => req.user.id,
-});
-const deploymentProviderReadLimiter = rateLimit({
-  name: "deployment-provider-read", max: 120, windowSeconds: 60,
-  keyFrom: (req) => req.user.id,
 });
 
   try {
-    void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
-    recordServerJourney(req.user.id, "deployment_creation");
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2172,15 +2144,18 @@ const deploymentProviderReadLimiter = rateLimit({
 });
 
   }
-  try {
-});
-
 });
 
   try {
 });
 
+});
+
   try {
+});
+
+  try {
+  }
 });
 
   try {
@@ -2358,6 +2333,10 @@ const ticketReplyLimiter = rateLimit({
   name: "ticket-reply", max: 30, windowSeconds: 600,
   keyFrom: (req) => `${req.user.id}:${req.params.id}`,
 });
+const ticketAttachmentLimiter = rateLimit({
+  name: "ticket-attachment", max: 20, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
+});
 
 router.get("/tickets", requireAuth, async (req, res) => {
   try {
@@ -2397,6 +2376,56 @@ router.get("/tickets/:id", requireAuth, async (req, res) => {
     res.status(500).json({ status: "Error", code: "TICKET_UNAVAILABLE" });
   }
 });
+
+router.get("/tickets/:id/attachments/:attachmentId", requireAuth, async (req, res) => {
+  try {
+    const attachment = await findCustomerAttachment(req.user.id, req.params.id, req.params.attachmentId);
+    if (!attachment) return res.status(404).json({ status: "Attachment not found", code: "ATTACHMENT_NOT_FOUND" });
+    res.set("Cache-Control", "private, no-store");
+    res.set("X-Content-Type-Options", "nosniff");
+    res.attachment(attachment.filename);
+    res.type(attachment.mime_type);
+    res.send(attachment.content);
+  } catch (error) {
+    console.error("[tickets] ek okunamadı", error);
+    res.status(500).json({ status: "Error", code: "ATTACHMENT_UNAVAILABLE" });
+  }
+});
+
+router.post(
+  "/tickets/:id/messages/:messageId/attachments",
+  requireAuth,
+  ticketAttachmentLimiter,
+  express.raw({ type: "application/octet-stream", limit: "5mb" }),
+  async (req, res) => {
+    try {
+      let filename;
+      try {
+        filename = decodeURIComponent(req.get("X-Upload-Filename") || "");
+      } catch {
+        throw new TicketAttachmentError("ATTACHMENT_NAME_INVALID", "Dosya adı geçersiz");
+      }
+      const metadata = validateTicketAttachment({
+        filename,
+        buffer: req.body,
+      });
+      const scan = await scanTicketAttachment(req.body);
+      const attachment = await addCustomerAttachment(
+        req.user.id,
+        req.params.id,
+        req.params.messageId,
+        { ...metadata, scanEngine: scan.engine, buffer: req.body },
+      );
+      res.status(201).json({ status: "Attachment uploaded", attachment });
+    } catch (error) {
+      if (error instanceof TicketAttachmentError) {
+        return res.status(error.status).json({ status: error.message, code: error.code });
+      }
+      console.error("[tickets] ek yüklenemedi", error);
+      res.status(500).json({ status: "Error", code: "ATTACHMENT_UPLOAD_FAILED" });
+    }
+  },
+);
 
 router.post(
   "/tickets/:id/replies",
@@ -2664,6 +2693,13 @@ function scheduleAutoDeployRecovery() {
   setInterval(() => void recoverCustomers(), AUTO_DEPLOY_RECOVERY_INTERVAL_MS);
   setInterval(() => void recoverInfrastructure(), INFRASTRUCTURE_RECOVERY_INTERVAL_MS);
 }
+
+app.use((error, _req, res, next) => {
+  if (error?.type === "entity.too.large") {
+    return res.status(413).json({ status: "Dosya 5 MB sınırını aşıyor", code: "ATTACHMENT_TOO_LARGE" });
+  }
+  return next(error);
+});
 
 // Tüm arayüzlerde dinliyoruz ki panele başka bir cihazdan (Tailscale, yerel
 // ağ) bakılabilsin. Dışarı açılma kararı ağ katmanının işi, uygulamanın değil.
