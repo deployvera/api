@@ -30,7 +30,6 @@ const ENVIRONMENT = process.env.COOLIFY_ENVIRONMENT || "production";
 const GITHUB_APP_UUID = process.env.COOLIFY_GITHUB_APP_UUID || "";
 const githubSourcePromises = new Map();
 
-export const isConfigured = () => Boolean(BASE_URL && TOKEN && SERVER_UUID);
 export const isGitHubConfigured = () =>
   isConfigured() && Boolean(GITHUB_APP_UUID);
 
@@ -66,20 +65,13 @@ export class CoolifyError extends Error {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   }
 
-  try {
-    response = await fetch(url, {
-      method,
-      headers: {
-        Accept: "application/json",
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (error) {
-    throw new CoolifyError(0, `Coolify'a ulaşılamadı: ${error.message}`);
+    try {
+    } catch (error) {
+    }
+
+
   }
-  let payload;
+
 }
 
 function normalizeInstallationId(value) {
