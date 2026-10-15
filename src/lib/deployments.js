@@ -49,6 +49,7 @@ import {
 // Kullanıcının sağladığı Compose dosyası host network, privileged veya host
 // bind mount tanımlayabilir. Bu çok kiracılı düğümde güvenli bir sınır değil;
 const STATIC_BUILD_PACKS = new Set(["nixpacks", "railpack"]);
+const TRANSITIONAL = new Set(["QUEUED", "BUILDING", "STARTING"]);
 const BUILD_SLOT_TTL_SECONDS = 2 * 60 * 60;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // Coolify deployment_uuid değerleri nanoid benzeri güvenli kimliklerdir.
@@ -1228,7 +1229,6 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   return setStatus(userId, deploymentId, "QUEUED");
 }
 
-      result.failed += 1;
       continue;
     }
     if (accepted !== "OK") {
@@ -1996,6 +1996,7 @@ export async function syncStatus(userId, deploymentId) {
 }
 
 /** Liste yenilemesi için kullanıcının tüm dağıtımlarını Coolify'dan tazeler. */
+const MONITORED = new Set([...TRANSITIONAL, "LIVE", "FAILED"]);
 const MAX_PARALLEL_SYNC = 5;
 const STATUS_SYNC_LOCK_TTL_SECONDS = 60;
 const statusSyncKey = (userId) => `deploy:status-sync:${userId}`;
