@@ -659,6 +659,7 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
     // İkinci faktör kuruluysa oturum HENÜZ açılmıyor. Erişim jetonunu
     // koddan önce vermek, 2FA'yı tamamen anlamsız kılardı.
     const mfaState = await mfa.getState(user.id);
+    if (!internalMode() && mfaState.enabled) {
       const challenge = await mfa.createChallenge(user.id, credentialProof(user.password));
       return res.status(200).json({
         status: "Second factor required",
@@ -762,17 +763,16 @@ router.post(
   if (isDisposableEmail(email)) {
     return res.status(400).json({ status: "Disposable email is not allowed", code: "EMAIL_DISPOSABLE" });
   }
+  if (internalMode() && !isInternalEmail(email)) {
+    return res.status(403).json({
+      status: `Only @${internalAllowedEmailDomain()} email addresses can register`,
+      code: "EMAIL_DOMAIN_NOT_ALLOWED",
     });
   }
 
+  }
+  }
   try {
-    `;
-
-    if (exists) {
-      return res.status(400).json({
-        status: "User already exists",
-        code: "IDENTITY_TAKEN",
-      });
     }
 
 
@@ -1414,6 +1414,7 @@ router.get("/password-policy", requireAuth, async (req, res) => {
       ...policy,
       maxAgeDays: PASSWORD_MAX_AGE_DAYS,
       hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
+      permanent: internalMode(),
       minLength: await minLengthForUser(req.user.id),
     });
   } catch (error) {
@@ -1423,6 +1424,7 @@ router.get("/password-policy", requireAuth, async (req, res) => {
 
 router.post("/password-policy", requireAuth, async (req, res) => {
   try {
+    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
     res.json({ status: "ok" });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
@@ -1496,15 +1498,14 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-
-  try {
-  } catch (error) {
-  }
+    }
+}
 
   try {
   } catch (error) {
   }
 });
+
 
   try {
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
