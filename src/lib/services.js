@@ -1,6 +1,7 @@
 import { deploymentNetworkMetadata } from "./service-network.js";
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
+import { internalMode } from "./internal-mode.js";
 
 /**
  * Ürün kataloğu ve abonelikler.
@@ -59,6 +60,31 @@ export async function findService(userId, serviceId) {
     WHERE s.id = ${serviceId} AND s.status <> 'TERMINATED'
   `);
   return rows[0];
+}
+
+/** Şirket içi kurulumda fatura üretmeden, 10 uygulama kotasıyla proje açar. */
+export async function createInternalProject(userId, { planId, label }) {
+  if (!internalMode()) throw new OrderError("INTERNAL_PROJECTS_DISABLED", "Kurum içi proje oluşturma kapalı");
+  const projectLabel = String(label || "").trim();
+  if (projectLabel.length < 2 || projectLabel.length > 120) {
+    throw new OrderError("INVALID_PROJECT_LABEL", "Proje adı 2-120 karakter olmalı");
+  }
+  const plan = await findPlan(planId);
+  if (!plan) throw new OrderError("PLAN_NOT_FOUND", "Kaynak profili bulunamadı");
+  const [{ country }] = await withUser(userId, (tx) => tx`SELECT country FROM users`);
+  const currency = currencyForCountry(country);
+  const [project] = await withUser(userId, (tx) => tx`
+    INSERT INTO services (
+      user_id, plan_id, label, status, billing_cycle, unit_price, currency,
+      cpu_limit, memory_mb, disk_gb, app_quota, discount_percent,
+      is_complimentary_grant, started_at, period_ends_at
+    ) VALUES (
+      ${userId}, ${plan.id}, ${projectLabel}, 'ACTIVE', 'MONTHLY', 0, ${currency},
+      ${plan.cpu_limit}, ${plan.memory_mb}, ${plan.disk_gb}, 10, 100,
+      true, NOW(), NULL
+    ) RETURNING *
+  `);
+  return project;
 }
 
 /** Dönem sonu: aylık abonelik bir ay, yıllık bir yıl sonra yenilenir. */

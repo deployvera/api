@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import "./internal-projects.smoke.mjs";
 
 process.env.INTERNAL_GITEA_PUBLIC_ORIGIN = "http://192.168.10.7:81";
 process.env.INTERNAL_GITEA_CLONE_ORIGIN = "http://ubuntu.example.ts.net:8092";

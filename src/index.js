@@ -56,6 +56,7 @@ import {
   listServices,
   findService,
   createService,
+  createInternalProject,
   founderOfferStatus,
   cancelService,
   terminateService,
@@ -773,7 +774,6 @@ router.post(
   }
   }
   try {
-    }
 
 
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
@@ -1435,8 +1435,48 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 /**
  */
-  }
 
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+    }
+  }
+});
+
+});
+
+  try {
+});
+
+  try {
+});
+
+  try {
+});
+
+  }
+});
+
+
+
+  try {
+    }
+    ]);
+  } catch (error) {
+  }
+});
+
+
+
+});
+});
+});
+});
 });
 });
 
@@ -1445,67 +1485,81 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+});
+
   try {
+  } catch (error) {
+  }
+});
+
+  try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
     });
   } catch (error) {
-  }
-});
-
-
-  try {
-});
-
-});
-
-});
-  }
-});
-
-
-
-  try {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
     }
   }
 });
 
-});
-
   try {
   } catch (error) {
   }
 });
 
-});
-});
-
+router.get("/services/:id", requireAuth, async (req, res) => {
   try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
+  } catch (error) {
+    res.status(500).json({ status: "Error loading service", error: error.message });
+  }
+});
+
+/**
+ * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
+ * gelir, tutar plandan okunur.
+ */
+const serviceOrderLimiter = rateLimit({
+  name: "service-order", max: 6, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+
+/**
+ * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
+ * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
+ * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
+ */
+async function requirePrivilegedAccountUnlock(req, res, next) {
+  try {
+    if (role !== "admin") return next();
+    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
+    return res.status(403).json({
+      status: "Admin account must unlock the management area first",
+      code: "ADMIN_UNLOCK_REQUIRED",
+    });
+  } catch (error) {
+    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
+  }
 }
 
+router.post("/services/internal-project", requireAuth, serviceOrderLimiter, reqBody(["planId", "label"]), async (req, res) => {
+  if (!internalMode()) return res.sendStatus(404);
   try {
+    const service = await createInternalProject(req.user.id, req.body);
+    recordServerJourney(req.user.id, "service_creation");
+    return res.status(201).json({ status: "Project created", service: current });
   } catch (error) {
+    if (error instanceof OrderError) return res.status(400).json({ status: error.message, code: error.code });
+    console.error("[internal] proje oluşturulamadı:", error.message);
+    return res.status(500).json({ status: "Project creation failed", code: "PROJECT_CREATE_FAILED" });
   }
 });
 
+router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
+  const { planId, billingCycle, label } = req.body;
 
   try {
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
