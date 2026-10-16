@@ -78,6 +78,7 @@ import {
 import { removeServiceProject } from "./lib/service-project-cleanup.js";
 import * as github from "./lib/github.js";
 import * as gitlab from "./lib/gitlab.js";
+import * as giteaOAuth from "./lib/gitea-oauth.js";
 import {
   acceptBundle as acceptConnectorBundle,
   authenticateUpload as authenticateConnectorUpload,
@@ -775,7 +776,6 @@ router.post(
   }
   try {
 
-
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
     // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
     // Hesap ve açıkça istenen kampanya aboneliği tek işlemde yazılır. Böylece
@@ -1435,48 +1435,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 /**
  */
-
-
-  try {
-  } catch (error) {
   }
-});
 
-  try {
-  } catch (error) {
-    }
-  }
-});
-
-});
-
-  try {
-});
-
-  try {
-});
-
-  try {
-});
-
-  }
-});
-
-
-
-  try {
-    }
-    ]);
-  } catch (error) {
-  }
-});
-
-
-
-});
-});
-});
-});
 });
 });
 
@@ -1485,76 +1445,64 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-});
-
   try {
-  } catch (error) {
-  }
-});
-
-  try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
     });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+  }
+});
+
+
+  try {
+});
+
+});
+
+});
+  }
+});
+
+
+
+  try {
     }
   }
 });
 
+});
+
   try {
   } catch (error) {
   }
 });
 
-router.get("/services/:id", requireAuth, async (req, res) => {
+});
+});
+
   try {
-    if (!service) {
-      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
     }
-  } catch (error) {
-    res.status(500).json({ status: "Error loading service", error: error.message });
-  }
-});
-
-/**
- * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
- * gelir, tutar plandan okunur.
- */
-const serviceOrderLimiter = rateLimit({
-  name: "service-order", max: 6, windowSeconds: 3600,
-  keyFrom: (req) => req.user.id,
-});
-
-/**
- * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
- * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
- * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
- */
-async function requirePrivilegedAccountUnlock(req, res, next) {
-  try {
-    if (role !== "admin") return next();
-    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
-    return res.status(403).json({
-      status: "Admin account must unlock the management area first",
-      code: "ADMIN_UNLOCK_REQUIRED",
-    });
-  } catch (error) {
-    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
-    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
-  }
 }
 
-router.post("/services/internal-project", requireAuth, serviceOrderLimiter, reqBody(["planId", "label"]), async (req, res) => {
-  if (!internalMode()) return res.sendStatus(404);
   try {
-    const service = await createInternalProject(req.user.id, req.body);
-    recordServerJourney(req.user.id, "service_creation");
-    return res.status(201).json({ status: "Project created", service: current });
   } catch (error) {
-    if (error instanceof OrderError) return res.status(400).json({ status: error.message, code: error.code });
-    console.error("[internal] proje oluşturulamadı:", error.message);
-    return res.status(500).json({ status: "Project creation failed", code: "PROJECT_CREATE_FAILED" });
   }
 });
 
@@ -1634,17 +1582,52 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
 
 // ------------------------------------------------------------- faturalar ---
 
-  try {
-  } catch (error) {
-  }
+
+
+/**
+ * Ödemeyi BAŞLATIR — artık doğrudan ONAYLAMIYOR.
+ *
+ * ₺0 fatura hâlâ anında kapanır (tahsil edilecek tutar yok). Diğerlerinde
+ * Iyzico Checkout Form oturumu açılır ve müşterinin yönlendirileceği
+ * `paymentPageUrl` dönülür; fatura yalnızca sağlayıcının sonucu callback/
+ * webhook'ta doğrulandıktan sonra PAID olur (bkz. lib/invoices.js).
+ */
+const paymentStartLimiter = rateLimit({
+  name: "payment-start", max: 6, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
+});
+const paymentCallbackLimiter = rateLimit({
+  name: "payment-callback", max: 60, windowSeconds: 3600,
+  keyFrom: clientIp,
+});
+const paymentWebhookLimiter = rateLimit({
+  name: "payment-webhook", max: 120, windowSeconds: 60,
+  keyFrom: clientIp,
 });
 
   try {
-  } catch (error) {
-  }
-});
+    recordServerJourney(req.user.id, "payment", "attempted");
+      ip: clientIp(req),
+      agreementsAccepted: req.body.agreementsAccepted === true,
+    });
 
+    if (result.free) {
+      recordServerJourney(req.user.id, "payment");
+      void notifyInvoice(req.user.email, result.invoice, {
+        paid: true,
+        lang: req.body?.lang,
+        theme: req.body?.theme,
+      });
     }
+
+  } catch (error) {
+    if (error instanceof InvoiceError) {
+        ? 503
+        : 400;
+      console.error("[iyzico] ödeme başlatılamadı:", error.message);
+    }
+  }
+});
 
 /**
  * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
@@ -1991,6 +1974,7 @@ router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requ
  */
 function deployErrorResponse(res, error) {
   if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
+  if (error instanceof giteaOAuth.GiteaOAuthError) return giteaOAuthErrorResponse(res, error);
   if (error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS") {
     return res.status(409).json({ status: "Deployment already in progress", code: "BUILD_IN_PROGRESS" });
   }
@@ -2000,6 +1984,7 @@ function deployErrorResponse(res, error) {
     let status = 400;
     if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
     else if (["DEPLOYMENT_NOT_FOUND", "BUILD_NOT_FOUND", "COMMIT_NOT_FOUND"].includes(error.code)) status = 404;
+    else if (["GITLAB_NOT_CONFIGURED", "GITHUB_NOT_CONFIGURED", "GITEA_NOT_CONFIGURED"].includes(error.code)) status = 503;
   }
   if (error.name === "CoolifyError") {
     console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
@@ -2044,6 +2029,16 @@ function gitlabErrorResponse(res, error) {
   return res.status(500).json({ status: "GitLab operation failed", code: "GITLAB_FAILED" });
 }
 
+function giteaOAuthErrorResponse(res, error) {
+  if (error instanceof giteaOAuth.GiteaOAuthError) {
+      : error.code === "GITEA_UNAVAILABLE" ? 502
+          : 400;
+    return res.status(status).json({ status: "Gitea operation failed", code: error.code });
+  }
+  console.error("[gitea-oauth]", error);
+  return res.status(500).json({ status: "Gitea operation failed", code: "GITEA_OAUTH_FAILED" });
+}
+
 const githubConnectLimiter = rateLimit({
   name: "github-connect",
   max: 10,
@@ -2062,6 +2057,12 @@ const gitlabConnectLimiter = rateLimit({
 const gitlabCallbackLimiter = rateLimit({
   name: "gitlab-callback", max: 30, windowSeconds: 3600, keyFrom: clientIp,
 });
+const giteaConnectLimiter = rateLimit({
+  name: "gitea-connect", max: 10, windowSeconds: 3600, keyFrom: (req) => req.user.id,
+});
+const giteaCallbackLimiter = rateLimit({
+  name: "gitea-callback", max: 30, windowSeconds: 3600, keyFrom: clientIp,
+});
 
 const githubPanelRedirect = (result, code) => {
   const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
@@ -2075,6 +2076,14 @@ const gitlabPanelRedirect = (result, code) => {
   const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
   const url = new URL("/clientarea/deployments/new", base);
   url.searchParams.set("gitlab", result);
+  if (code) url.searchParams.set("code", code);
+  return url.toString();
+};
+
+const giteaPanelRedirect = (result, code) => {
+  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
+  const url = new URL("/clientarea/deployments/new", base);
+  url.searchParams.set("gitea", result);
   if (code) url.searchParams.set("code", code);
   return url.toString();
 };
@@ -2164,6 +2173,44 @@ router.delete("/gitlab", requireAuth, requirePrivilegedAccountUnlock, requireAcc
   } catch (error) {
     gitlabErrorResponse(res, error);
   }
+});
+
+router.get("/gitea/status", requireAuth, async (req, res) => {
+  catch (error) { giteaOAuthErrorResponse(res, error); }
+});
+
+// A Gitea connection belongs to the signed-in user, not to the unlocked admin
+// workspace. Each user authorizes their own Gitea account and repository access.
+  catch (error) { giteaOAuthErrorResponse(res, error); }
+});
+
+  try {
+    const connection = await giteaOAuth.connectWithPersonalToken(req.user.id, req.body.token);
+    recordServerJourney(req.user.id, "source_connection");
+    res.json({ status: "ok", gitea: connection });
+  } catch (error) {
+    giteaOAuthErrorResponse(res, error);
+  }
+});
+
+router.get("/gitea/callback", giteaCallbackLimiter, async (req, res) => {
+  try {
+    const userId = await giteaOAuth.completeOAuth(req.query.code, req.query.state, sessionUserId);
+    void recordMarketingEvent(userId, "gitea_connected");
+    recordServerJourney(userId, "source_connection");
+    res.redirect(303, giteaPanelRedirect("connected"));
+  } catch (error) {
+    const code = error instanceof giteaOAuth.GiteaOAuthError ? error.code : "GITEA_OAUTH_FAILED";
+    console.error(`[gitea-oauth] callback başarısız: ${code}`);
+    res.redirect(303, giteaPanelRedirect("error", code));
+  }
+});
+
+  catch (error) { giteaOAuthErrorResponse(res, error); }
+});
+
+  try { await giteaOAuth.disconnect(req.user.id); res.json({ status: "Gitea disconnected" }); }
+  catch (error) { giteaOAuthErrorResponse(res, error); }
 });
 
 /** Dağıtım motoru bağlı mı — panel "yakında" yerine gerçek durumu göstersin. */
