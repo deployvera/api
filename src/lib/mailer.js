@@ -12,9 +12,23 @@ dotenv.config();
  * `NODE_ENV=production` ise açılışta yüksek sesle uyarıyoruz.
  */
 
+const INTERNAL_MODE = process.env.INTERNAL_MODE === "true";
+const HOST = INTERNAL_MODE ? process.env.SMTP_HOST_ALT || process.env.SMTP_HOST : process.env.SMTP_HOST;
+const USER = INTERNAL_MODE ? process.env.MAIL_USER_ALT || process.env.SMTP_USER : process.env.SMTP_USER;
+const PASS = INTERNAL_MODE ? process.env.MAIL_PASS_ALT || process.env.SMTP_PASS : process.env.SMTP_PASS;
+const FROM_NAME = INTERNAL_MODE
+  : process.env.MAIL_FROM_NAME || "DeployVera";
+const SMTP_PORT = INTERNAL_MODE ? process.env.SMTP_PORT_ALT || process.env.SMTP_PORT : process.env.SMTP_PORT;
+const SMTP_SECURE = INTERNAL_MODE
+  ? process.env.SMTP_SECURE_ALT == null
+    ? Number(SMTP_PORT || 587) === 465
+    : process.env.SMTP_SECURE_ALT !== "false"
+  : process.env.SMTP_SECURE !== "false";
 const ADMIN_NOTIFICATION_EMAIL = process.env.ADMIN_NOTIFICATION_EMAIL;
 
 export function replyToFor(kind, env = process.env) {
+  if (env.INTERNAL_MODE === "true") {
+  }
   if (kind === "manual") {
   }
   return env.SUPPORT_EMAIL || "support@deployvera.com";
@@ -61,6 +75,8 @@ function getTransporter() {
 
   transporter = nodemailer.createTransport({
     host: HOST,
+    port: Number(SMTP_PORT || 465),
+    secure: SMTP_SECURE,
     auth: { user: USER, pass: PASS },
     // SES tek bağlantıda çok sayıda mesaja izin veriyor; havuzlamak
     // kayıt yoğunluğunda el sıkışma maliyetini düşürüyor.
@@ -106,6 +122,8 @@ const escapeHtml = (value) =>
 };
 
 
+/**
+ */
 
 
   return `<!doctype html>
@@ -506,13 +524,6 @@ ${panelUrl}
   });
 
 }
-
-/** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
-  const tr = lang !== "en";
-    ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
-    : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
-
-  const text = `${title}
 
 ${lead}
 
