@@ -35,6 +35,7 @@ import {
   normalizeRepositoryUrl,
   repositoryCloneUrl,
 } from "./repository-url.js";
+import { internalMode } from "./internal-mode.js";
 
 /**
  * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
@@ -109,6 +110,7 @@ export class DeployError extends Error {
 export { repositoryCloneUrl };
 
 async function internalGiteaAllowed(userId) {
+  if (internalMode()) return true;
   const [result] = await sql`SELECT internal_gitea_user_allowed(${userId}::uuid) AS allowed`;
   return result?.allowed === true;
 }
@@ -1229,8 +1231,6 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   return setStatus(userId, deploymentId, "QUEUED");
 }
 
-      continue;
-    }
     if (accepted !== "OK") {
       result.duplicates += 1;
       continue;
