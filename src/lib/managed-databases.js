@@ -22,6 +22,9 @@ const ACTIONS = {
 };
 
 export const managedDatabaseQuota = () => {
+  const fallback = process.env.INTERNAL_MODE === "true" ? 0 : 3;
+  const configured = Number(process.env.MANAGED_DATABASE_QUOTA_PER_SERVICE ?? fallback);
+  if (configured === 0) return null;
   return Number.isInteger(configured) && configured > 0 ? configured : 3;
 };
 
@@ -232,6 +235,7 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
     const name = normalizeName(input.name);
     const databaseName = databaseNameFor(name);
     const password = crypto.randomBytes(30).toString("base64url");
+    const rootPassword = engine === "MYSQL" ? crypto.randomBytes(48).toString("base64url") : undefined;
     const encryptedPassword = encrypt(password, "managed_databases.password");
 
     }
@@ -249,6 +253,7 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
         databaseName,
         username,
         password,
+        rootPassword,
         engine,
         ...(poolAllocation.resourcePool ? poolAllocation : {}),
       });
@@ -261,6 +266,7 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
         databaseName,
         username,
         password,
+        rootPassword,
         engine,
       });
       await coolify.startManagedDatabase(providerUuid);
@@ -359,7 +365,9 @@ export async function issueManagedMongoSession(userId, id) {
   const provider = await coolify.getManagedDatabase(row.coolify_uuid);
   const parsed = adminerConnectionFromCoolify(provider);
   const target = parsed || {
+    engine: row.engine === "MYSQL" ? "mysql" : "pgsql",
     host: row.coolify_uuid,
+    port: row.engine === "MYSQL" ? 3306 : 5432,
     databaseName: row.database_name,
     username: row.username,
     password: decrypt(row.password_encrypted, "managed_databases.password"),

@@ -1,6 +1,8 @@
 /**
  */
 export function adminerConnectionFromCoolify(database) {
+  const type = String(database?.database_type || "").toLowerCase();
+  if (!["standalone-postgresql", "standalone-mysql"].includes(type)) {
     return null;
   }
 
@@ -10,6 +12,9 @@ export function adminerConnectionFromCoolify(database) {
   } catch {
     throw new Error("Coolify PostgreSQL internal URL is invalid");
   }
+  const mysql = type === "standalone-mysql";
+  if (mysql ? internal.protocol !== "mysql:" : !["postgres:", "postgresql:"].includes(internal.protocol)) {
+    throw new Error("Coolify database engine does not match its connection URL");
   }
 
   const host = internal.hostname;
@@ -21,6 +26,8 @@ export function adminerConnectionFromCoolify(database) {
     throw new Error("Coolify PostgreSQL connection fields are incomplete");
   }
 
+  if (mysql && port !== 3306) throw new Error("Coolify MySQL connection has an invalid port");
+  return { engine: mysql ? "mysql" : "pgsql", host, port, databaseName, username, password };
 }
 
 /** Coolify'ın geçici başlangıç durumunu kullanıcıya kalıcı hata diye göstermeme. */

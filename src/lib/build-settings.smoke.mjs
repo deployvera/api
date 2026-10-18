@@ -6,9 +6,12 @@ class DeployError extends Error {constructor(code,message){super(message);this.c
 const normalizers=source.slice(source.indexOf('export function normalizePublishDirectory'),source.indexOf('const SERVICE_MUTATION_LOCK_TTL_SECONDS')).replaceAll('export ','');
 const section=source.slice(source.indexOf('function settingsFromProvider'),source.indexOf('/** Stop the old public container')).replaceAll('export ','');
 const normalize=runInNewContext(normalizers+'\n'+section+'\nnormalizeBuildSettings',baseContext);
+const input={isStatic:false,port:3000,nodeVersion:'22',phpVersion:'auto',pythonVersion:'3.12',installCommand:'npm ci',buildCommand:'npm run build',startCommand:'npm run start'};
 assert.equal(normalize(input,'nixpacks').nodeVersion,'22');
+assert.equal(normalize(input,'nixpacks').pythonVersion,'3.12');
 assert.equal(normalize({...input,isStatic:true,publishDirectory:'/dist'},'nixpacks').port,80);
 assert.equal(normalize({...input,nodeVersion:'keep'},'nixpacks').nodeVersion,'keep');
+for(const change of [{port:3.5},{port:0},{port:65536},{isStatic:'true'},{nodeVersion:'22;env'},{phpVersion:'8.1'},{pythonVersion:'3.12;env'},{startCommand:'npm start\nwhoami'},{installCommand:[]},{isStatic:true,publishDirectory:'/../private'},{isStatic:true,phpVersion:'8.4'}]) assert.throws(()=>normalize({...input,...change},'nixpacks'));
 assert.throws(()=>normalize(input,'dockerfile'));
 assert.throws(()=>normalize(null,'nixpacks'));
 async function scenario({wrongOwner=false,activeBuild=false,failVersion=false}={}){

@@ -9,6 +9,7 @@ import * as coolify from "./coolify.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
 import * as gitea from "./gitea.js";
+import * as giteaOAuth from "./gitea-oauth.js";
 import { sanitizeBuildLog } from "./build-log-sanitizer.js";
 import redisClient from "../config/redis.js";
 import sql from "../config/db.js";
@@ -192,6 +193,23 @@ function normalizePhpVersion(input) {
   return input;
 }
 
+function normalizePythonVersion(input) {
+  if (input === undefined || input === null || input === "auto") return null;
+  const version = String(input).trim();
+  if (!["3.10", "3.11", "3.12", "3.13"].includes(version)) {
+    throw new DeployError("PYTHON_VERSION_INVALID", "Python sürümü otomatik, 3.10, 3.11, 3.12 veya 3.13 olmalı");
+  }
+  return version;
+}
+
+function normalizeBuildCommand(input, field) {
+  if (input === undefined || input === null || input === "") return null;
+  if (typeof input !== "string" || input.length > 2000 || /[\u0000-\u001f\u007f]/.test(input)) {
+    throw new DeployError("BUILD_COMMAND_INVALID", "Build komutları tek satırda ve en fazla 2000 karakter olmalı");
+  }
+  return input.trim() || null;
+}
+
 const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
 const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
 
@@ -369,6 +387,7 @@ const installationId = (value) => {
  */
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   try {
+    if (provider !== "GITEA" && internalGiteaCloneUrl(deployment.repo_url)) {
       if (!(await internalGiteaAllowed(userId))) {
         throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
       }
@@ -433,8 +452,16 @@ const installationId = (value) => {
       }
       return repository;
     }
+    if (provider === "GITEA") {
+      const repository = await giteaOAuth.assertRepositoryAccess(userId, deployment.repo_url);
+      if (Number(repository.id) !== Number(deployment.source_project_id)) {
+        throw new DeployError("GITEA_REPO_FORBIDDEN", "Dağıtım bu Gitea hesabının bağlı olduğu depoya ait değil");
+      }
+      return repository;
+    }
   } catch (error) {
     if (error instanceof DeployError) throw error;
+    if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof giteaOAuth.GiteaOAuthError) {
     }
     throw error;
   }
@@ -464,13 +491,17 @@ const installationId = (value) => {
   }
   const githubSource = source === "github";
   const gitlabSource = source === "gitlab";
+  const giteaSource = source === "gitea";
   const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
+  if (internalGiteaSource && !giteaSource && source !== "public") {
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Kurum içi depo normal depo alanından eklenmeli");
   }
+  if (internalGiteaSource && !giteaSource && !(await internalGiteaAllowed(userId))) {
     throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
   }
   let githubInstallationId = null;
   let gitlabRepository = null;
+  let giteaRepository = null;
   if (githubSource) {
     if (!coolify.isGitHubConfigured()) {
       throw new DeployError("GITHUB_NOT_CONFIGURED", "Coolify GitHub App kaynağı yapılandırılmamış");
@@ -492,6 +523,20 @@ const installationId = (value) => {
       gitlabRepository = await gitlab.assertRepositoryAccess(userId, repoUrl);
     } catch (error) {
       if (error instanceof gitlab.GitLabError) throw new DeployError(error.code, error.message);
+      throw error;
+    }
+  }
+  if (giteaSource) {
+    // PAT connections on older Gitea versions need only the instance origin;
+    // OAuth client credentials are required only for the OAuth flow itself.
+    if (!giteaOAuth.origin()) throw new DeployError("GITEA_NOT_CONFIGURED", "Gitea sunucu adresi yapılandırılmamış");
+    if (new URL(repoUrl).origin !== giteaOAuth.origin()) {
+      throw new DeployError("GITEA_REPO_FORBIDDEN", "Depo bağlı Gitea sunucusuna ait değil");
+    }
+    try {
+      giteaRepository = await giteaOAuth.assertRepositoryAccess(userId, repoUrl);
+    } catch (error) {
+      if (error instanceof giteaOAuth.GiteaOAuthError) throw new DeployError(error.code, error.message);
       throw error;
     }
   }
@@ -556,6 +601,9 @@ const installationId = (value) => {
       created = await coolify.createPrivateDeployKeyApplication({
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
       });
+    } else if (giteaSource) {
+        branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
+      });
     } else {
       const createApplication = githubSource
         ? coolify.createPrivateGitHubApplication
@@ -575,6 +623,11 @@ const installationId = (value) => {
     // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
     if (phpVersion) await coolify.setEnv(appUuid, "DEPLOYVERA_PHP_VERSION", phpVersion);
+    if (installCommand || buildCommand || startCommand) {
+      await coolify.setApplicationBuildSettings(appUuid, {
+        installCommand: installCommand || "", buildCommand: buildCommand || "", startCommand: startCommand || "",
+      }, exposure === "PRIVATE" ? "" : domain || "");
+    }
 
     const rows = await withUser(userId, async (tx) => {
       await consumeCapacity(tx, reservation.id);
@@ -600,12 +653,15 @@ const installationId = (value) => {
         projectId: gitlabRepository.id, deployKeyId, webhookId,
       }).catch(() => {});
     }
+      await giteaOAuth.cleanupRepositoryAccess(userId, {
+    }
     if (privateKeyUuid) await coolify.deletePrivateKey(privateKeyUuid).catch(() => {});
     await releaseCapacity(userId, reservation?.id);
     reservation = null;
     await reconcileServiceResources(userId, service.id).catch((rollbackError) => {
       console.error(`[deploy] kaynak payı geri alınamadı: ${rollbackError.message}`);
     });
+    if (error instanceof gitlab.GitLabError || error instanceof giteaOAuth.GiteaOAuthError) throw new DeployError(error.code, error.message);
     throw error;
   } finally {
     await releaseCapacity(userId, reservation?.id);
@@ -656,8 +712,10 @@ export async function updateDeployment(userId, deploymentId, input) {
   }
 
   const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
+  if (internalGiteaSource && provider !== "PUBLIC" && provider !== "GITEA") {
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Kurum içi depo normal depo alanından eklenmeli");
   }
+  if (internalGiteaSource && provider !== "GITEA" && !(await internalGiteaAllowed(userId))) {
     throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
   }
   let coolifyRepo = repositoryCloneUrl(repoUrl);
@@ -694,6 +752,10 @@ export async function updateDeployment(userId, deploymentId, input) {
         "REPOSITORY_CHANGE_UNSUPPORTED",
         "Özel GitLab projesinde farklı repo için yeni dağıtım oluşturun",
       );
+    }
+  } else if (provider === "GITEA") {
+    if (repoChanged) {
+      throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Özel Gitea deposunda farklı repo için yeni dağıtım oluşturun");
     }
   } else if (provider !== "PUBLIC") {
     throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu kaynak türünde depo değiştirilemiyor");
@@ -1148,6 +1210,7 @@ async function syncApplicationMetadata(userId, deployment, application) {
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   // Yönetilen GitHub/GitLab kaynaklarında Coolify'ın native anahtarı daima
   // kapalıdır; paneldeki auto_deploy bizim yetki kontrollü webhook'umuzu açar.
+  const authorizedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || internalGiteaCloneUrl(deployment.repo_url)
     ? undefined
     : metadata.autoDeploy;
 
@@ -1231,6 +1294,29 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   return setStatus(userId, deploymentId, "QUEUED");
 }
 
+/**
+ * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
+ * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
+ * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
+ * kimliği alınmaz.
+ */
+  const repoUrl = `https://github.com/${fullName}`;
+  const targets = await sql`
+    SELECT * FROM github_push_deployment_targets(${repoUrl}, ${branch}, ${webhookInstallationId})
+  `;
+  const result = { matched: targets.length, queued: 0, duplicates: 0, denied: 0, failed: 0 };
+  const accessByUser = new Map();
+
+  for (const target of targets) {
+    const deliveryKey = `github:deploy-delivery:${deliveryId}:${target.deployment_id}`;
+    let accepted;
+    try {
+      accepted = await redisClient.set(deliveryKey, "processing", { NX: true, EX: 300 });
+    } catch (error) {
+      console.error(`[github-webhook] teslimat kilidi alınamadı: ${error.message}`);
+      result.failed += 1;
+      continue;
+    }
     if (accepted !== "OK") {
       result.duplicates += 1;
       continue;
@@ -1387,6 +1473,8 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
   if (enabled) await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  if (provider === "GITEA" && enabled) {
+  }
     deployment.coolify_app_uuid,
     managedAutoDeploy ? false : enabled,
   );
@@ -1520,7 +1608,11 @@ function assertBuildSettingsTarget(deployment) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DeployError("PORT_INVALID", "Port 1-65535 aralığında tam sayı olmalı");
   const nodeVersion = input.nodeVersion === "keep" ? "keep" : normalizeNodeVersion(input.nodeVersion);
   const phpVersion = input.phpVersion === "keep" ? "keep" : normalizePhpVersion(input.phpVersion);
+  const pythonVersion = input.pythonVersion === "keep" ? "keep" : normalizePythonVersion(input.pythonVersion);
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP uygulaması için statik site modunu kapatın");
+    installCommand: normalizeBuildCommand(input.installCommand, "installCommand") || "",
+    buildCommand: normalizeBuildCommand(input.buildCommand, "buildCommand") || "",
+    startCommand: normalizeBuildCommand(input.startCommand, "startCommand") || "" };
 }
 
 export async function getDeploymentBuildSettings(userId, deploymentId) {
@@ -2080,6 +2172,12 @@ export async function syncAllDeployments() {
         webhookId: deployment.source_webhook_id,
       }).catch((error) => console.warn(`[gitlab] uzak erişim temizlenemedi: ${error.message}`));
     }
+    if (deployment.source_provider === "GITEA") {
+      await giteaOAuth.cleanupRepositoryAccess(userId, {
+        repositoryId: deployment.source_project_id,
+        deployKeyId: deployment.source_deploy_key_id,
+      }).catch((error) => console.warn(`[gitea] deploy key temizlenemedi: ${error.message}`));
+    }
     if (deployment.coolify_private_key_uuid) {
       await coolify.deletePrivateKey(deployment.coolify_private_key_uuid).catch(() => {});
     }
@@ -2210,6 +2308,7 @@ export async function listRollbackOptions(userId, deploymentId) {
 }
 
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  if (provider === "GITEA" && deployment.source_project_id) return "GITEA_OAUTH";
   if (internalGiteaCloneUrl(deployment.repo_url)) return "GITEA";
   if (provider === "GITHUB" && deployment.repo_url) return "GITHUB";
   if (provider === "GITLAB" && deployment.source_project_id) return "GITLAB";
@@ -2235,7 +2334,10 @@ export async function listRollbackOptions(userId, deploymentId) {
     }
     if (provider === "GITLAB") {
     }
+    if (provider === "GITEA_OAUTH") {
+    }
   } catch (error) {
+    if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof gitea.GiteaError || error instanceof giteaOAuth.GiteaOAuthError) {
     }
     throw error;
   }
@@ -2256,8 +2358,12 @@ export async function listRepositoryBranches(userId, deploymentId) {
       ? await github.listRepositoryBranches(userId, deployment.repo_url)
       : provider === "GITLAB"
         ? await gitlab.listRepositoryBranches(userId, deployment.source_project_id)
+        : provider === "GITEA_OAUTH"
+          ? await giteaOAuth.listRepositoryBranches(userId, deployment.source_project_id)
+          : await gitea.listRepositoryBranches(deployment.repo_url);
     return [...new Set([deployment.branch, ...branches].filter(Boolean))];
   } catch (error) {
+    if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof gitea.GiteaError || error instanceof giteaOAuth.GiteaOAuthError) {
     }
     throw error;
   }
@@ -2268,8 +2374,10 @@ async function resolveRepositoryCommit(userId, deployment, ref) {
   try {
     if (provider === "GITHUB") return await github.repositoryCommit(userId, deployment.repo_url, ref);
     if (provider === "GITLAB") return await gitlab.repositoryCommit(userId, deployment.source_project_id, ref);
+    if (provider === "GITEA_OAUTH") return await giteaOAuth.repositoryCommit(userId, deployment.source_project_id, ref);
     return await gitea.repositoryCommit(deployment.repo_url, ref);
   } catch (error) {
+    if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof gitea.GiteaError || error instanceof giteaOAuth.GiteaOAuthError) {
       throw new DeployError(
         ["GITEA_UNAVAILABLE", "GITEA_NOT_CONFIGURED"].includes(error.code)
           ? error.code

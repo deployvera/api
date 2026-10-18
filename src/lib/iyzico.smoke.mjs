@@ -13,6 +13,7 @@ const {
   isConfigured,
   isSuccessfulPaymentResult,
   paymentResultStatus,
+  checkoutInitializationMayHaveSucceeded,
 } = await import("./iyzico.js");
 
 assert.equal(isConfigured(), true);
@@ -66,5 +67,12 @@ assert.equal(paymentResultStatus({ status: "success", paymentStatus: "SUCCESS", 
 assert.equal(paymentResultStatus({ status: "success", paymentStatus: "SUCCESS", fraudStatus: -1 }), "FAILED");
 assert.equal(paymentResultStatus({ status: "success", paymentStatus: "SUCCESS" }), "REVIEW");
 console.log("✓ yalnız SUCCESS + fraudStatus=1 tahsilat; fraudStatus=0 inceleme kabul ediliyor");
+
+assert.equal(checkoutInitializationMayHaveSucceeded({ code: "NETWORK" }), true);
+assert.equal(checkoutInitializationMayHaveSucceeded({ code: "HTTP", detail: { status: 503 } }), true);
+assert.equal(checkoutInitializationMayHaveSucceeded({ code: "HTTP", detail: { status: 400 } }), false);
+assert.equal(checkoutInitializationMayHaveSucceeded({ code: "INIT_FAILED" }), false);
+assert.equal(checkoutInitializationMayHaveSucceeded(null, { token: "present" }), true);
+console.log("✓ belirsiz ödeme başlatmaları yeniden deneme yerine incelemeye düşüyor");
 
 console.log("✓ iyzico.js birim testleri tamam");

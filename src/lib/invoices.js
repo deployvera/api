@@ -344,6 +344,13 @@ export async function startIyzicoPayment(userId, invoiceId, { ip, agreementsAcce
       )
     `;
   } catch (error) {
+    // Ağ kopması, imza hatası veya DB hatası yanıtı kaybettirebilir ama
+    // sağlayıcı oturumu açmış olabilir. Yeni ödeme başlatmadan önce mutabakat gerekir.
+    const uncertain = iyzico.checkoutInitializationMayHaveSucceeded(error, initialized);
+    const finalize = uncertain
+      ? sql`SELECT payment_attempt_review_initialization(${conversationId})`
+      : sql`SELECT payment_attempt_fail_initialization(${conversationId})`;
+    await finalize.catch((cleanupError) => {
       console.error("[iyzico] ödeme rezervasyonu temizlenemedi:", cleanupError);
     });
     throw error;

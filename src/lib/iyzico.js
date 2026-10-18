@@ -41,6 +41,11 @@ export const paymentResultStatus = (payload) => {
 export const isSuccessfulPaymentResult = (payload) =>
   paymentResultStatus(payload) === "SUCCEEDED";
 
+export function checkoutInitializationMayHaveSucceeded(error, initialized) {
+  return Boolean(initialized) || error?.code === "NETWORK" || error?.code === "SIGNATURE_INVALID" ||
+    (error?.code === "HTTP" && Number(error?.detail?.status) >= 500);
+}
+
 export class IyzicoError extends Error {
   constructor(code, message, detail) {
     super(message);
@@ -144,6 +149,7 @@ async function request(path, body) {
   // hata yalnızca gövde hiç ayrıştırılamadığında ya da 2xx dışı bir kod
   // geldiğinde (kimlik doğrulama/ağ sorunu) atılıyor.
   if (!response.ok || !payload) {
+    throw new IyzicoError("HTTP", `Iyzico HTTP ${response.status}`, { status: response.status, payload });
   }
 
   return payload;
