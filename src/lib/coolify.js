@@ -273,6 +273,7 @@ const databaseLimits = ({ cpus, memoryMb, resourcePool = false, cgroupParent } =
 };
 
 export function buildManagedDatabasePayload({
+  projectUuid, name, databaseName, username, password, rootPassword, engine,
 }) {
   const common = {
     project_uuid: projectUuid,
@@ -297,6 +298,15 @@ export function buildManagedDatabasePayload({
     return {
       ...common,
       mongo_initdb_root_username: username,
+    };
+  }
+  if (engine === "MYSQL") {
+    return {
+      ...common,
+      mysql_root_password: rootPassword || password,
+      mysql_user: username,
+      mysql_password: password,
+      mysql_database: databaseName,
     };
   }
   throw new TypeError("Unsupported managed database engine");

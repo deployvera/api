@@ -2288,6 +2288,21 @@ const deploymentProviderReadLimiter = rateLimit({
   keyFrom: (req) => req.user.id,
 });
 
+// New-deployment helper: only reads a bounded package.json from a repository
+// the user is already authorized to deploy. It never clones or executes code.
+router.post("/deployments/inspect-repository", requireAuth, deploymentProviderReadLimiter, reqBody(["repoUrl"]), async (req, res) => {
+  try {
+    const result = await inspectRepository(req.user.id, {
+      repoUrl: req.body.repoUrl,
+      source: req.body.source,
+      branch: req.body.branch,
+    });
+    res.json({ status: "ok", inspection: result });
+  } catch (error) {
+    const code = typeof error?.code === "string" ? error.code : "REPOSITORY_INSPECTION_UNAVAILABLE";
+  }
+});
+
   let idempotencyClaim = null;
   try {
     idempotencyClaim = await claimIdempotencyRequest(

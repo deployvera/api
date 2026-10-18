@@ -193,6 +193,23 @@ function normalizePhpVersion(input) {
   return input;
 }
 
+function normalizePythonVersion(input) {
+  if (input === undefined || input === null || input === "auto") return null;
+  const version = String(input).trim();
+  if (!["3.10", "3.11", "3.12", "3.13"].includes(version)) {
+    throw new DeployError("PYTHON_VERSION_INVALID", "Python sürümü otomatik, 3.10, 3.11, 3.12 veya 3.13 olmalı");
+  }
+  return version;
+}
+
+function normalizeBuildCommand(input, field) {
+  if (input === undefined || input === null || input === "") return null;
+  if (typeof input !== "string" || input.length > 2000 || /[\u0000-\u001f\u007f]/.test(input)) {
+    throw new DeployError("BUILD_COMMAND_INVALID", "Build komutları tek satırda ve en fazla 2000 karakter olmalı");
+  }
+  return input.trim() || null;
+}
+
 const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
 const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
 
@@ -606,6 +623,11 @@ const installationId = (value) => {
     // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
     if (phpVersion) await coolify.setEnv(appUuid, "DEPLOYVERA_PHP_VERSION", phpVersion);
+    if (installCommand || buildCommand || startCommand) {
+      await coolify.setApplicationBuildSettings(appUuid, {
+        installCommand: installCommand || "", buildCommand: buildCommand || "", startCommand: startCommand || "",
+      }, exposure === "PRIVATE" ? "" : domain || "");
+    }
 
     const rows = await withUser(userId, async (tx) => {
       await consumeCapacity(tx, reservation.id);
@@ -1586,7 +1608,11 @@ function assertBuildSettingsTarget(deployment) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DeployError("PORT_INVALID", "Port 1-65535 aralığında tam sayı olmalı");
   const nodeVersion = input.nodeVersion === "keep" ? "keep" : normalizeNodeVersion(input.nodeVersion);
   const phpVersion = input.phpVersion === "keep" ? "keep" : normalizePhpVersion(input.phpVersion);
+  const pythonVersion = input.pythonVersion === "keep" ? "keep" : normalizePythonVersion(input.pythonVersion);
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP uygulaması için statik site modunu kapatın");
+    installCommand: normalizeBuildCommand(input.installCommand, "installCommand") || "",
+    buildCommand: normalizeBuildCommand(input.buildCommand, "buildCommand") || "",
+    startCommand: normalizeBuildCommand(input.startCommand, "startCommand") || "" };
 }
 
 export async function getDeploymentBuildSettings(userId, deploymentId) {

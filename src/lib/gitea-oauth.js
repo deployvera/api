@@ -180,6 +180,24 @@ export async function assertRepositoryAccess(userId, repoUrl) {
   }
 }
 
+/** Read only package.json from a repository authorized by this Gitea user. */
+export async function readPackageManifest(userId, repoUrl, branch) {
+  const { token } = await validToken(userId);
+  const repository = await assertRepositoryAccess(userId, repoUrl);
+  const path = repository.fullName.split("/").map(encodeURIComponent).join("/");
+  let payload;
+  try {
+    ({ payload } = await request(`/repos/${path}/contents/package.json?ref=${encodeURIComponent(String(branch || repository.defaultBranch || "main"))}`, token));
+  } catch (error) {
+    if (error instanceof GiteaOAuthError && error.status === 404) return null;
+    throw error;
+  }
+  const encoded = String(payload?.content || "").replace(/\s/g, "");
+  if (payload?.encoding !== "base64" || encoded.length > 180_000) return null;
+  try { return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")); }
+  catch { throw new GiteaOAuthError("GITEA_MANIFEST_INVALID", "package.json geçerli JSON değil"); }
+}
+
   const { token } = await validToken(userId);
   const repo = (await listRepositories(userId)).find((item) => Number(item.id) === Number(repositoryId));
   const path = repo.fullName.split("/").map(encodeURIComponent).join("/");

@@ -122,8 +122,7 @@ const escapeHtml = (value) =>
 };
 
 
-/**
- */
+
 
 
   return `<!doctype html>
@@ -131,6 +130,7 @@ const escapeHtml = (value) =>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 </head>
+          </table>
         </td></tr>
       </table>
     </td></tr>
@@ -524,6 +524,11 @@ ${panelUrl}
   });
 
 }
+
+    ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
+    : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
+
+  const text = `${title}
 
 ${lead}
 

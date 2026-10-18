@@ -194,6 +194,29 @@ export async function assertPublicRepository(repoUrl) {
   return payload;
 }
 
+/** Read only package.json for a repository the caller can deploy. */
+export async function readPackageManifest(userId, repoUrl, branch, publicRepository = false) {
+  let repository;
+  let token = null;
+  if (publicRepository) repository = await assertPublicRepository(repoUrl);
+  else {
+    ({ token } = await validToken(userId));
+    repository = await assertRepositoryAccess(userId, repoUrl);
+  }
+  if (!repository?.id) throw new GitLabError("GITLAB_REPO_FORBIDDEN");
+  let payload;
+  try {
+    ({ payload } = await request(`/projects/${encodeURIComponent(String(repository.id))}/repository/files/package.json?ref=${encodeURIComponent(String(branch || repository.default_branch || "main"))}`, token));
+  } catch (error) {
+    if (error instanceof GitLabError && error.status === 404) return null;
+    throw error;
+  }
+  const encoded = String(payload?.content || "").replace(/\s/g, "");
+  if (payload?.encoding !== "base64" || encoded.length > 180_000) return null;
+  try { return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")); }
+  catch { throw new GitLabError("GITLAB_MANIFEST_INVALID", "package.json geçerli JSON değil"); }
+}
+
 const toCommit = (entry) => ({
   sha: String(entry?.id || entry?.sha || ""),
   shortSha: String(entry?.short_id || entry?.id || entry?.sha || "").slice(0, 7),

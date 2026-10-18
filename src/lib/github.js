@@ -170,8 +170,27 @@ export async function assertRepositoryAccess(userId, repoUrl) {
 
   try {
   }
+}
+
+/** Read only package.json for a repository the caller can deploy. */
+export async function readPackageManifest(userId, repoUrl, branch, publicRepository = false) {
+  let repository;
+  let token = null;
+    ({ token } = await validToken(userId));
+    repository = await assertRepositoryAccess(userId, repoUrl);
   }
+  const path = String(repository.full_name || repository.fullName || "").split("/").map(encodeURIComponent).join("/");
+  if (!path) throw new GitHubError("GITHUB_REPO_FORBIDDEN");
+  let file;
+  try {
+  } catch (error) {
+    if (error instanceof GitHubError && error.code === "GITHUB_FILE_NOT_FOUND") return null;
+    throw error;
   }
+  const encoded = String(file?.content || "").replace(/\s/g, "");
+  if (file?.encoding !== "base64" || encoded.length > 180_000) return null;
+  try { return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")); }
+  catch { throw new GitHubError("GITHUB_MANIFEST_INVALID", "package.json geçerli JSON değil"); }
 }
 
 
