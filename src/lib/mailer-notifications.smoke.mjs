@@ -86,6 +86,7 @@ const login = loginAlertTemplate({
 assert.equal(login.subject, "New sign-in to your account");
 assert.match(login.text, /203\.0\.113\.4/);
 assert.match(login.html, /Ada &lt;script&gt;/);
+assert.match(login.html, /alt="DeployVera"/);
 assert.match(login.html, /Example Browser &lt;unsafe&gt;/);
 assert.doesNotMatch(login.html, /Example Browser <unsafe>/);
 
