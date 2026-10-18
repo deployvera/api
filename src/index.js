@@ -74,7 +74,10 @@ import {
 } from "./lib/invoices.js";
 import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
-import {
+  claimIdempotencyRequest,
+  completeIdempotencyRequest,
+  IdempotencyError,
+} from "./lib/idempotency.js";
 import { removeServiceProject } from "./lib/service-project-cleanup.js";
 import * as github from "./lib/github.js";
 import * as gitlab from "./lib/gitlab.js";
@@ -1605,7 +1608,17 @@ const paymentWebhookLimiter = rateLimit({
   keyFrom: clientIp,
 });
 
+  let idempotencyClaim = null;
   try {
+    idempotencyClaim = await claimIdempotencyRequest(
+      req.user.id,
+      `invoice-payment:${req.params.id}`,
+      req.get("Idempotency-Key"),
+      { invoiceId: req.params.id, agreementsAccepted: req.body.agreementsAccepted === true },
+    );
+    if (idempotencyClaim?.replay) {
+      return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
+    }
     recordServerJourney(req.user.id, "payment", "attempted");
       ip: clientIp(req),
       agreementsAccepted: req.body.agreementsAccepted === true,
@@ -1618,14 +1631,37 @@ const paymentWebhookLimiter = rateLimit({
         lang: req.body?.lang,
         theme: req.body?.theme,
       });
+      const body = { status: "Payment received", invoice: result.invoice };
+      await completeIdempotencyRequest(req.user.id, idempotencyClaim, 200, body);
+      return res.json(body);
     }
 
+    const body = { status: "Payment initialized", paymentPageUrl: result.paymentPageUrl };
+    await completeIdempotencyRequest(req.user.id, idempotencyClaim, 200, body);
+    res.json(body);
   } catch (error) {
+    if (error instanceof IdempotencyError) {
+      const status = error.code === "IDEMPOTENCY_KEY_INVALID" ? 400 : 409;
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    let status = 500;
+    let body;
     if (error instanceof InvoiceError) {
+      status = ["PAYMENT_NOT_CONFIGURED", "PAYMENTS_DISABLED"].includes(error.code)
         ? 503
         : 400;
+      body = { status: error.message, code: error.code };
+    } else if (error instanceof IyzicoError) {
       console.error("[iyzico] ödeme başlatılamadı:", error.message);
+      status = 502;
+      body = { status: "Ödeme sağlayıcısına ulaşılamadı", code: "PAYMENT_PROVIDER_ERROR" };
+    } else {
+      console.error("[invoice] ödeme başlatılamadı:", error);
+      body = { status: "Error", error: error.message };
     }
+    await completeIdempotencyRequest(req.user.id, idempotencyClaim, status, body, true)
+      .catch((saveError) => console.error("[idempotency] ödeme yanıtı saklanamadı:", saveError.message));
+    return res.status(status).json(body);
   }
 });
 
@@ -1993,6 +2029,16 @@ function deployErrorResponse(res, error) {
   return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
 }
 
+function captureDeployError(error) {
+  const result = { status: 500, body: null };
+  const response = {
+    status(status) { result.status = status; return this; },
+    json(body) { result.body = body; return this; },
+  };
+  deployErrorResponse(response, error);
+  return result;
+}
+
 function managedDatabaseErrorResponse(res, error) {
   if (error instanceof ManagedDatabaseError) {
       ? 404
@@ -2242,11 +2288,30 @@ const deploymentProviderReadLimiter = rateLimit({
   keyFrom: (req) => req.user.id,
 });
 
+  let idempotencyClaim = null;
   try {
+    idempotencyClaim = await claimIdempotencyRequest(
+      req.user.id,
+      `deployment-create:${req.params.id}`,
+      req.get("Idempotency-Key"),
+      { serviceId: req.params.id, body: req.body },
+    );
+    if (idempotencyClaim?.replay) {
+      return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
+    }
+    await completeIdempotencyRequest(req.user.id, idempotencyClaim, 201, body);
     void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
     recordServerJourney(req.user.id, "deployment_creation");
+    res.status(201).json(body);
   } catch (error) {
-    deployErrorResponse(res, error);
+    if (error instanceof IdempotencyError) {
+      const status = error.code === "IDEMPOTENCY_KEY_INVALID" ? 400 : 409;
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    const failure = captureDeployError(error);
+    await completeIdempotencyRequest(req.user.id, idempotencyClaim, failure.status, failure.body, true)
+      .catch((saveError) => console.error("[idempotency] dağıtım yanıtı saklanamadı:", saveError.message));
+    return res.status(failure.status).json(failure.body);
   }
 });
 
