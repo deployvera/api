@@ -10,6 +10,8 @@ dotenv.config();
 const CLIENT_ID = process.env.GITEA_CLIENT_ID || "";
 const CLIENT_SECRET = process.env.GITEA_CLIENT_SECRET || "";
 const CALLBACK_URL = process.env.GITEA_CALLBACK_URL || "";
+const DEPLOY_WEBHOOK_URL = process.env.GITEA_DEPLOY_WEBHOOK_URL || "";
+const DEPLOY_WEBHOOK_SECRET = process.env.GITEA_DEPLOY_WEBHOOK_SECRET || "";
 const STATE_TTL_SECONDS = 600;
 let scopeSupportCache = { checkedAt: 0, supported: false };
 
@@ -29,6 +31,16 @@ const ORIGIN = configuredOrigin();
 export const isConfigured = () => Boolean(ORIGIN && CLIENT_ID && CLIENT_SECRET && CALLBACK_URL);
 export const origin = () => ORIGIN;
 export const host = () => ORIGIN ? new URL(ORIGIN).host.toLowerCase() : null;
+export const autoDeployConfigured = () => {
+  if (!ORIGIN || !/^[a-f0-9]{64}$/i.test(DEPLOY_WEBHOOK_SECRET)) return false;
+  try {
+    const url = new URL(DEPLOY_WEBHOOK_URL);
+    return ["http:", "https:"].includes(url.protocol)
+      && !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+};
 
 async function supportsGranularScopes() {
   if (!ORIGIN) return false;
@@ -199,16 +211,39 @@ export async function readPackageManifest(userId, repoUrl, branch) {
 }
 
   const { token } = await validToken(userId);
+}
+
+export async function addPushWebhook(userId, repositoryId, name) {
+  if (!autoDeployConfigured()) throw new GiteaOAuthError("GITEA_AUTODEPLOY_UNAVAILABLE");
+  const { token } = await validToken(userId);
   const repo = (await listRepositories(userId)).find((item) => Number(item.id) === Number(repositoryId));
   const path = repo.fullName.split("/").map(encodeURIComponent).join("/");
+  const { payload } = await request(`/repos/${path}/hooks`, token, {
+    method: "POST",
+    body: JSON.stringify({
+      type: "gitea",
+      active: true,
+      events: ["push"],
+    }),
   });
   return payload;
 }
 
+export async function cleanupRepositoryAccess(userId, { repositoryId, deployKeyId, webhookId }) {
+  if (!deployKeyId && !webhookId) return;
   const { token } = await validToken(userId);
   const repo = (await listRepositories(userId)).find((item) => Number(item.id) === Number(repositoryId));
   if (!repo) return;
   const path = repo.fullName.split("/").map(encodeURIComponent).join("/");
+  for (const endpoint of [
+    webhookId ? `/repos/${path}/hooks/${encodeURIComponent(webhookId)}` : null,
+    deployKeyId ? `/repos/${path}/keys/${encodeURIComponent(deployKeyId)}` : null,
+  ].filter(Boolean)) {
+    try {
+      await request(endpoint, token, { method: "DELETE" });
+    } catch (error) {
+      if (!(error instanceof GiteaOAuthError) || error.status !== 404) throw error;
+    }
   }
 }
 

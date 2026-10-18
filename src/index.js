@@ -779,6 +779,7 @@ router.post(
   }
   try {
 
+
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
     // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
     // Hesap ve açıkça istenen kampanya aboneliği tek işlemde yazılır. Böylece
@@ -2077,6 +2078,7 @@ function gitlabErrorResponse(res, error) {
 
 function giteaOAuthErrorResponse(res, error) {
   if (error instanceof giteaOAuth.GiteaOAuthError) {
+    const status = ["GITEA_NOT_CONFIGURED", "GITEA_SCOPES_UNSUPPORTED", "GITEA_AUTODEPLOY_UNAVAILABLE"].includes(error.code) ? 503
       : error.code === "GITEA_UNAVAILABLE" ? 502
           : 400;
     return res.status(status).json({ status: "Gitea operation failed", code: error.code });
@@ -2222,14 +2224,31 @@ router.delete("/gitlab", requireAuth, requirePrivilegedAccountUnlock, requireAcc
 });
 
 router.get("/gitea/status", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", gitea: {
+      ...await giteaOAuth.status(req.user.id), connectorAllowed,
+      autoDeployAvailable: connectorAllowed && giteaOAuth.autoDeployConfigured(),
+    } });
+  }
   catch (error) { giteaOAuthErrorResponse(res, error); }
 });
+
+async function requireGiteaConnector(req, res, next) {
+  try {
+    }
+    next();
+  } catch (error) {
+    console.error(`[gitea] yetki kontrolü başarısız: ${error.message}`);
+    res.status(503).json({ status: "Gitea authorization unavailable", code: "GITEA_UNAVAILABLE" });
+  }
+}
 
 // A Gitea connection belongs to the signed-in user, not to the unlocked admin
 // workspace. Each user authorizes their own Gitea account and repository access.
   catch (error) { giteaOAuthErrorResponse(res, error); }
 });
 
+router.post("/gitea/token", requireAuth, requireGiteaConnector, giteaConnectLimiter, reqBody(["token"]), async (req, res) => {
   try {
     const connection = await giteaOAuth.connectWithPersonalToken(req.user.id, req.body.token);
     recordServerJourney(req.user.id, "source_connection");

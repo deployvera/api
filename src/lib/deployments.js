@@ -116,6 +116,9 @@ async function internalGiteaAllowed(userId) {
   return result?.allowed === true;
 }
 
+export async function internalGiteaConnectorAllowed(userId) {
+}
+
 /**
  * Depo adresi Coolify üzerinden `git clone`'a gidiyor. Çok kiracılı mevcut
  * ürün yalnız yapılandırılmış sağlayıcıları destekliyor; keyfi bir hosta izin
@@ -492,6 +495,7 @@ const installationId = (value) => {
   const githubSource = source === "github";
   const gitlabSource = source === "gitlab";
   const giteaSource = source === "gitea";
+  }
   const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
   if (internalGiteaSource && !giteaSource && source !== "public") {
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Kurum içi depo normal depo alanından eklenmeli");
@@ -569,6 +573,7 @@ const installationId = (value) => {
   let deployKeyId = null;
   let webhookId = null;
   let webhookSecret = null;
+  let giteaWebhookId = null;
   try {
     reservation = await reserveCapacity(userId, service);
     const resourceShare = await applyServiceResourceShare(
@@ -602,6 +607,13 @@ const installationId = (value) => {
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
       });
     } else if (giteaSource) {
+        if (!giteaOAuth.autoDeployConfigured()) {
+          throw new DeployError("GITEA_AUTODEPLOY_UNAVAILABLE", "Gitea push webhook sunucu tarafında yapılandırılmamış");
+        }
+        const hook = await giteaOAuth.addPushWebhook(userId, giteaRepository.id, `DeployVera ${slug}`);
+        giteaWebhookId = hook?.id ?? null;
+        if (!giteaWebhookId) throw new DeployError("GITEA_SETUP_FAILED", "Gitea push webhook oluşturulamadı");
+      }
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
       });
     } else {
@@ -637,9 +649,11 @@ const installationId = (value) => {
           source_installation_id,
           source_deploy_key_id, source_webhook_id, source_webhook_secret_hash,
           coolify_private_key_uuid, assigned_cpu, assigned_memory_mb, assigned_disk_gb,
+          resource_limits_applied_at, auto_deploy
         )
         VALUES (
           ${domain}, ${exposure}, ${"QUEUED"}, ${appUuid},
+          ${gitlabSource && webhookSecret ? gitlab.webhookSecretHash(webhookSecret) : null}, ${privateKeyUuid},
         )
         RETURNING *
       `;
@@ -1382,13 +1396,6 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
         result.duplicates += 1;
         continue;
       }
-      await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
-        console.warn(`[gitea-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
-      });
-      await recordEvent(target.user_id, target.deployment_id, "DEPLOY", "QUEUED", `Gitea push ${commit.slice(0, 7)}`)
-        .catch((error) => console.warn(`[gitea-webhook] olay kaydı yazılamadı: ${error.message}`));
-      await setStatus(target.user_id, target.deployment_id, "BUILDING")
-        .catch((error) => console.warn(`[gitea-webhook] deployment durumu güncellenemedi: ${error.message}`));
       result.queued += 1;
     } catch (error) {
       result.failed += 1;
@@ -1474,7 +1481,9 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
 
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   if (provider === "GITEA" && enabled) {
+    }
   }
+  const managedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || (provider !== "GITEA" && Boolean(internalGiteaCloneUrl(deployment.repo_url)));
     deployment.coolify_app_uuid,
     managedAutoDeploy ? false : enabled,
   );
@@ -2176,6 +2185,7 @@ export async function syncAllDeployments() {
       await giteaOAuth.cleanupRepositoryAccess(userId, {
         repositoryId: deployment.source_project_id,
         deployKeyId: deployment.source_deploy_key_id,
+        webhookId: deployment.source_webhook_id,
       }).catch((error) => console.warn(`[gitea] deploy key temizlenemedi: ${error.message}`));
     }
     if (deployment.coolify_private_key_uuid) {
