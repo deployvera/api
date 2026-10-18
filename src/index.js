@@ -2235,6 +2235,7 @@ router.get("/gitea/status", requireAuth, async (req, res) => {
 
 async function requireGiteaConnector(req, res, next) {
   try {
+    if (!(await internalGiteaConnectorAllowed(req.user.id))) {
     }
     next();
   } catch (error) {

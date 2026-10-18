@@ -117,6 +117,7 @@ async function internalGiteaAllowed(userId) {
 }
 
 export async function internalGiteaConnectorAllowed(userId) {
+  return internalGiteaAllowed(userId);
 }
 
 /**
@@ -1396,6 +1397,13 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
         result.duplicates += 1;
         continue;
       }
+      await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
+        console.warn(`[gitea-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
+      });
+      await recordEvent(target.user_id, target.deployment_id, "DEPLOY", "QUEUED", `Gitea push ${commit.slice(0, 7)}`)
+        .catch((error) => console.warn(`[gitea-webhook] olay kaydı yazılamadı: ${error.message}`));
+      await setStatus(target.user_id, target.deployment_id, "BUILDING")
+        .catch((error) => console.warn(`[gitea-webhook] deployment durumu güncellenemedi: ${error.message}`));
       result.queued += 1;
     } catch (error) {
       result.failed += 1;
@@ -2140,7 +2148,6 @@ async function syncRows(userId, rows) {
 }
 
 /** Derlemeleri ve çalışan/başlangıçta hata veren uygulamaları yoklar. */
-  const rows = await listDeployments(userId);
 }
 
 /** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */
