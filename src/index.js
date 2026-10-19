@@ -1,5 +1,8 @@
 import { compassSession } from './lib/compass-session.js';
 import express from "express";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { cloneOperation } from "./lib/gitea-clone-auth.js";
 import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
@@ -270,6 +273,27 @@ app.use((req, res, next) => {
 app.use("/api/webhooks/github/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use("/api/webhooks/gitlab/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use("/api/webhooks/gitea/deploy", express.raw({ type: "application/json", limit: "1mb" }));
+
+// Git smart HTTP: read-only, repository-scoped credentials; PAT stays in the API.
+const giteaCloneLimiter = rateLimit({ name: "gitea-clone", max: 300, windowSeconds: 60, keyFrom: clientIp });
+app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
+  express.raw({ type: "application/x-git-upload-pack-request", limit: "2mb" }), async (req, res) => {
+    const operation = req.params.operation.join("/");
+    if (!cloneOperation(req.method, operation, req.query.service)
+      || !/^[0-9a-f-]{36}$/i.test(req.params.userId) || !/^[1-9][0-9]*$/.test(req.params.repositoryId)) return res.sendStatus(404);
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 300_000);
+    res.on("close", () => abort.abort());
+    try {
+      const upstream = await giteaOAuth.cloneRepository(req.params.userId, req.params.repositoryId, req.get("Authorization"), operation,
+        { method: req.method, body: req.body, signal: abort.signal, protocol: req.get("Git-Protocol") });
+      const type = upstream.headers.get("content-type") || "";
+      if (!type.startsWith("application/x-git-upload-pack-")) { await upstream.body?.cancel(); return res.sendStatus(502); }
+      res.set({ "Content-Type": type, "Cache-Control": "no-store" });
+      await pipeline(Readable.fromWeb(upstream.body), res);
+    } catch (error) {
+      else res.destroy();
+  });
 
 function connectorError(res, error) {
   if (error instanceof ConnectorPilotError) {
@@ -775,9 +799,33 @@ router.post(
     });
   }
 
+  if (typeof password !== "string" || password.length < MIN_LENGTH) {
+    return res.status(400).json({
+      status: `Şifre en az ${MIN_LENGTH} karakter olmalı`,
+      code: "PASSWORD_TOO_SHORT",
+      minLength: MIN_LENGTH,
+    });
   }
+  if (socialSecurityNumber && !isValidTurkishNationalId(socialSecurityNumber)) {
+    return res.status(400).json({ status: "Invalid national ID", code: "PROFILE_NATIONAL_ID_INVALID" });
   }
+
   try {
+    // Şifreli sütunlarda eşitlik sorgusu çalışmaz; çakışmayı kör indeks
+    // üzerinden arıyoruz (bkz. db/002_encryption.sql).
+    const phoneHash = phoneIndex(phone);
+    const nationalIdHash = nationalIdIndex(socialSecurityNumber);
+
+    const [{ auth_identity_exists: exists }] = await sql`
+      SELECT auth_identity_exists(${email}, ${phoneHash}, ${nationalIdHash})
+    `;
+
+    if (exists) {
+      return res.status(400).json({
+        status: "User already exists",
+        code: "IDENTITY_TAKEN",
+      });
+    }
 
 
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
@@ -805,7 +853,6 @@ router.post(
         )
       `;
 
-      if (marketingConsent === true) {
       }
 
       return createdUser;
@@ -1439,9 +1486,43 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 /**
  */
+
+
+  try {
+  } catch (error) {
   }
+});
+
+  try {
+  } catch (error) {
+    }
+  }
+});
 
 });
+
+  try {
+});
+
+  try {
+  }
+});
+
+
+  try {
+  } catch (error) {
+  }
+});
+
+
+});
+});
+});
+
+  try {
+  }
+});
+
 });
 
   try {
@@ -1450,37 +1531,28 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    }
+  } catch (error) {
+  }
+});
+
+});
+
+  try {
+    }
     });
   } catch (error) {
   }
-});
-
-
-  try {
-});
-
-});
-
-});
-  }
-});
-
-
-
-  try {
-    }
-  }
-});
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-});
-});
 
   try {
   } catch (error) {
@@ -1488,34 +1560,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-    }
-}
-
-  try {
-  } catch (error) {
-  }
-});
-
-router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
-  const { planId, billingCycle, label } = req.body;
-
-  try {
-    // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
-    // sağlayıcı kimliği doğurduğu için bu sınırda profil eksiksiz olmalı.
     const purchaseProfile = await getBillingProfile(req.user.id);
 
     /*
@@ -2272,6 +2316,8 @@ router.get("/gitea/callback", giteaCallbackLimiter, async (req, res) => {
   }
 });
 
+    category: req.query.category === "public" ? "public" : "account",
+    search: typeof req.query.q === "string" ? req.query.q.slice(0, 100) : "",
   catch (error) { giteaOAuthErrorResponse(res, error); }
 });
 

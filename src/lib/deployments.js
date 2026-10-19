@@ -395,6 +395,19 @@ const installationId = (value) => {
       if (!(await internalGiteaAllowed(userId))) {
         throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
       }
+      if (repairLegacy && (await giteaOAuth.status(userId)).connected) {
+        const repository = await giteaOAuth.assertRepositoryAccess(userId, deployment.repo_url);
+        await coolify.setApplicationSource(deployment.coolify_app_uuid, {
+          repoUrl: await giteaOAuth.repositoryCloneUrl(userId, repository.id), branch: deployment.branch,
+        });
+        await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, false);
+        await withUser(userId, tx => tx`
+          UPDATE deployments SET source_provider = 'GITEA', source_project_id = ${repository.id},
+        `);
+        deployment.source_provider = "GITEA";
+        deployment.source_project_id = repository.id;
+        return repository;
+      }
       return null;
     }
     if (provider === "GITHUB") {
@@ -457,9 +470,15 @@ const installationId = (value) => {
       return repository;
     }
     if (provider === "GITEA") {
+      if (!(await internalGiteaConnectorAllowed(userId))) throw new DeployError("INTERNAL_GITEA_CONNECTOR_FORBIDDEN");
       const repository = await giteaOAuth.assertRepositoryAccess(userId, deployment.repo_url);
       if (Number(repository.id) !== Number(deployment.source_project_id)) {
         throw new DeployError("GITEA_REPO_FORBIDDEN", "Dağıtım bu Gitea hesabının bağlı olduğu depoya ait değil");
+      }
+      if (repairLegacy) {
+        const cloneUrl = await giteaOAuth.repositoryCloneUrl(userId, repository.id);
+        const application = await coolify.getApplication(deployment.coolify_app_uuid);
+        if (application.git_repository !== cloneUrl) await coolify.setApplicationSource(deployment.coolify_app_uuid, { repoUrl: cloneUrl, branch: deployment.branch });
       }
       return repository;
     }
@@ -491,6 +510,7 @@ const installationId = (value) => {
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
+  let source = String(input.source || "public").toLowerCase();
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
   const githubSource = source === "github";
@@ -615,6 +635,7 @@ const installationId = (value) => {
         giteaWebhookId = hook?.id ?? null;
         if (!giteaWebhookId) throw new DeployError("GITEA_SETUP_FAILED", "Gitea push webhook oluşturulamadı");
       }
+      created = await coolify.createPublicApplication({
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
       });
     } else {
@@ -702,6 +723,7 @@ export async function findDeployment(userId, deploymentId) {
   return deployment && {
     ...deploymentNetworkMetadata(deployment),
     commit_deploy_supported:
+      ["GITHUB", "GITLAB", "GITEA"].includes(String(deployment.source_provider || "").toUpperCase()) ||
       Boolean(internalGiteaCloneUrl(deployment.repo_url)),
   };
 }
@@ -1397,6 +1419,9 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
         result.duplicates += 1;
         continue;
       }
+      const deployment = await findDeployment(target.user_id, target.deployment_id);
+      if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND");
+      await assertDeploymentSourceAccess(target.user_id, deployment, { repairLegacy: true });
       await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
         console.warn(`[gitea-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
       });
@@ -1456,10 +1481,6 @@ export async function recoverMissedGitHubPushes(limit = 100) {
         continue;
       }
       try {
-        await redisClient.set(lockKey, "queued", { EX: 86_400 });
-        await recordEvent(
-          target.user_id,
-          target.deployment_id,
           "DEPLOY",
           "QUEUED",
           `GitHub push recovery ${head.shortSha}`,
@@ -2148,6 +2169,7 @@ async function syncRows(userId, rows) {
 }
 
 /** Derlemeleri ve çalışan/başlangıçta hata veren uygulamaları yoklar. */
+  const rows = await listDeployments(userId);
 }
 
 /** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */

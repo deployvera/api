@@ -4,6 +4,7 @@ import redisClient from "../config/redis.js";
 import sql from "../config/db.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import { withUser } from "./db-context.js";
+import { clonePassword, validCloneAuthorization } from "./gitea-clone-auth.js";
 
 dotenv.config();
 
@@ -170,18 +171,28 @@ export async function connectWithPersonalToken(userId, rawToken) {
   return { username: String(account.login) };
 }
 
+export async function listRepositories(userId, { category = "account", search = "" } = {}) {
   const { token } = await validToken(userId);
   const repositories = [];
   for (let page = 1; page <= 10; page += 1) {
     const query = new URLSearchParams({ limit: "50", page: String(page), sort: "updated", affiliation: "owner,collaborator,organization_member" });
+    if (category === "public") {
+      query.delete("affiliation"); query.set("q", String(search).slice(0, 100));
+      query.set("private", "false");
+    }
+    const { payload } = await request(`${category === "public" ? "/repos/search" : "/user/repos"}?${query}`, token);
+    const batch = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
     repositories.push(...batch.map((repo) => ({
       id: Number(repo.id), fullName: String(repo.full_name || ""),
       htmlUrl: String(repo.html_url || ""), sshUrl: String(repo.ssh_url || ""),
       private: repo.private === true, defaultBranch: String(repo.default_branch || "main"),
       permissions: {
+        read: true,
         write: repo.permissions?.push === true || repo.permissions?.admin === true,
         admin: repo.permissions?.admin === true,
       },
+    })).filter((repo) => Number.isSafeInteger(repo.id) && repo.fullName && repo.htmlUrl && (category !== "public" || !repo.private)));
+    if (category === "public") break; // Search is bounded; the user can refine it.
     if (batch.length < 50) break;
     if (page === 10) throw new GiteaOAuthError("GITEA_RESULT_LIMIT");
   }
@@ -189,7 +200,34 @@ export async function connectWithPersonalToken(userId, rawToken) {
 }
 
 export async function assertRepositoryAccess(userId, repoUrl) {
-  }
+  const url = new URL(repoUrl);
+  if (url.origin !== ORIGIN || url.username || url.password || url.search || url.hash) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
+  const parts = url.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").split("/");
+  if (parts.length !== 2 || parts.some(part => !/^[a-z0-9_.-]+$/i.test(part) || part === "." || part === "..")) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
+  const { token } = await validToken(userId);
+  if (!Number.isSafeInteger(Number(repo.id)) || !repo.full_name) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
+  return { id: Number(repo.id), fullName: String(repo.full_name), htmlUrl: String(repo.html_url),
+    sshUrl: String(repo.ssh_url || ""), private: repo.private === true,
+    defaultBranch: String(repo.default_branch || "main"),
+    permissions: { read: true, write: repo.permissions?.push === true, admin: repo.permissions?.admin === true } };
+}
+
+export async function repositoryCloneUrl(userId, repositoryId) {
+  const base = process.env.GITEA_CLONE_API_URL || process.env.GITEA_CALLBACK_URL || process.env.GITEA_DEPLOY_WEBHOOK_URL || process.env.CONNECTOR_PUBLIC_API_URL;
+  if (!base) throw new GiteaOAuthError("GITEA_NOT_CONFIGURED", "GITEA_CLONE_API_URL yapılandırılmalı");
+  const url = new URL(`/api/gitea/git/${encodeURIComponent(userId)}/${repositoryId}`, base);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new GiteaOAuthError("GITEA_NOT_CONFIGURED");
+  const { token } = await validToken(userId);
+  url.username = "deployvera";
+  return url.toString();
+}
+
+export async function cloneRepository(userId, repositoryId, authorization, operation, { method, body, signal, protocol }) {
+  if (method === "GET") url.searchParams.set("service", "git-upload-pack");
+    headers: { Authorization: `Basic ${Buffer.from(`${row.gitea_username}:${token}`).toString("base64")}`,
+      ...(method === "POST" ? { "Content-Type": "application/x-git-upload-pack-request" } : {}),
+      ...(protocol === "version=2" ? { "Git-Protocol": protocol } : {}) },
+    ...(method === "POST" ? { body } : {}) });
 }
 
 /** Read only package.json from a repository authorized by this Gitea user. */
@@ -256,6 +294,9 @@ const toCommit = (entry) => ({
 });
 
 async function repositoryPath(userId, repositoryId) {
+  const { token } = await validToken(userId);
+  if (Number(repository.id) !== Number(repositoryId) || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository.full_name || "")) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
+  return repository.full_name.split("/").map(encodeURIComponent).join("/");
 }
 
 export async function listRepositoryBranches(userId, repositoryId) {
@@ -268,6 +309,7 @@ export async function listRepositoryBranches(userId, repositoryId) {
 export async function listRepositoryCommits(userId, repositoryId, branch, limit = 50) {
   const { token } = await validToken(userId);
   const path = await repositoryPath(userId, repositoryId);
+  const query = new URLSearchParams({ sha: String(branch || "main"), limit: String(Math.min(100, Math.max(1, Number(limit) || 50))), stat: "false", verification: "false", files: "false" });
   return (Array.isArray(payload) ? payload : []).map(toCommit).filter((item) => item.sha);
 }
 
