@@ -630,6 +630,11 @@ router.post("/webhooks/gitea/deploy", giteaDeployWebhookLimiter, async (req, res
   } catch {
     return res.status(400).json({ status: "Invalid webhook payload", code: "WEBHOOK_PAYLOAD_INVALID" });
   }
+  // Kullanıcı depolarındaki hook'lar depoya özel türetilmiş sırla imzalanır; paylaşılan
+  // sistem sırrı yalnız yönetici tarafından kurulan sistem webhook'u içindir.
+    return res.status(401).json({ status: "Invalid webhook signature", code: "WEBHOOK_SIGNATURE_INVALID" });
+  }
+  if (req.get("X-Gitea-Event") !== "push") return res.status(202).json({ status: "Ignored event" });
   const push = giteaPushCoordinates(payload);
   if (!push) return res.status(202).json({ status: "Ignored push" });
 
@@ -853,6 +858,7 @@ router.post(
         )
       `;
 
+      if (marketingConsent === true) {
       }
 
       return createdUser;
@@ -1505,43 +1511,47 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-  }
-});
-
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-});
-});
 });
 
   try {
+});
+
   }
 });
 
-});
 
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
 
   try {
     }
+  }
+});
+
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+});
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
   } catch (error) {
   }
 });
@@ -1562,14 +1572,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
 
-    /*
-     * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura
-     * kesilmiyor, hizmet doğrudan açılıyor. Rol JETONDAN değil
-     * veritabanından okunuyor — yetkisi alınmış bir hesap ücretsiz hizmet
-     * almaya devam etmesin.
-     */
-    const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${req.user.id})`;
-    const complimentary = role === "admin";
 
     const service = await createService(req.user.id, {
       planId,

@@ -219,10 +219,12 @@ export async function repositoryCloneUrl(userId, repositoryId) {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new GiteaOAuthError("GITEA_NOT_CONFIGURED");
   const { token } = await validToken(userId);
   url.username = "deployvera";
+  url.password = clonePassword(userId, repositoryId);
   return url.toString();
 }
 
 export async function cloneRepository(userId, repositoryId, authorization, operation, { method, body, signal, protocol }) {
+  if (!validCloneAuthorization(authorization, userId, repositoryId)) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
   if (method === "GET") url.searchParams.set("service", "git-upload-pack");
     headers: { Authorization: `Basic ${Buffer.from(`${row.gitea_username}:${token}`).toString("base64")}`,
       ...(method === "POST" ? { "Content-Type": "application/x-git-upload-pack-request" } : {}),
@@ -248,7 +250,10 @@ export async function readPackageManifest(userId, repoUrl, branch) {
   catch { throw new GiteaOAuthError("GITEA_MANIFEST_INVALID", "package.json geçerli JSON değil"); }
 }
 
-  const { token } = await validToken(userId);
+/** Per-repository hook secret; the shared deploy secret is never given to user repositories. */
+export function pushWebhookSecret(repositoryId) {
+  if (!/^[a-f0-9]{64}$/i.test(DEPLOY_WEBHOOK_SECRET) || !Number.isSafeInteger(repositoryId) || repositoryId <= 0) return "";
+  return crypto.createHmac("sha256", DEPLOY_WEBHOOK_SECRET).update(`gitea-push:${repositoryId}`).digest("hex");
 }
 
 export async function addPushWebhook(userId, repositoryId, name) {
@@ -262,6 +267,7 @@ export async function addPushWebhook(userId, repositoryId, name) {
       type: "gitea",
       active: true,
       events: ["push"],
+      config: { url: DEPLOY_WEBHOOK_URL, content_type: "json", secret: pushWebhookSecret(Number(repo.id)) },
     }),
   });
   return payload;

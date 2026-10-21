@@ -699,6 +699,7 @@ const installationId = (value) => {
         )
         VALUES (
           ${domain}, ${exposure}, ${"QUEUED"}, ${appUuid},
+          ${gitlabRepository?.id ?? giteaRepository?.id ?? null}, ${githubInstallationId}, ${gitlabSource ? deployKeyId : null}, ${gitlabSource ? webhookId : giteaWebhookId},
           ${gitlabSource && webhookSecret ? gitlab.webhookSecretHash(webhookSecret) : null}, ${privateKeyUuid},
         )
         RETURNING *
@@ -713,7 +714,10 @@ const installationId = (value) => {
         projectId: gitlabRepository.id, deployKeyId, webhookId,
       }).catch(() => {});
     }
+    if (giteaSource && giteaWebhookId) {
       await giteaOAuth.cleanupRepositoryAccess(userId, {
+        repositoryId: giteaRepository.id, webhookId: giteaWebhookId,
+      }).catch((cleanupError) => console.warn(`[gitea] webhook temizlenemedi: ${cleanupError.message}`));
     }
     if (privateKeyUuid) await coolify.deletePrivateKey(privateKeyUuid).catch(() => {});
     await releaseCapacity(userId, reservation?.id);
@@ -1445,6 +1449,16 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
 }
 
 /** İmzalı Gitea push'u aynı repo+dalı kullanan yetkili dağıtımlara iletir. */
+  // Stored repo_url values use either the Internal public origin or the connector origin.
+  const origins = [...new Set([process.env.INTERNAL_GITEA_PUBLIC_ORIGIN, giteaOAuth.origin()].filter(Boolean))];
+  if (!origins.length) return { matched: 0, queued: 0, duplicates: 0, failed: 0 };
+  const targetsById = new Map();
+  for (const origin of origins) {
+    const repoUrl = new URL(`/${fullName}`, origin).toString().replace(/\/$/, "");
+      targetsById.set(target.deployment_id, target);
+    }
+  }
+  const targets = [...targetsById.values()];
   const result = { matched: targets.length, queued: 0, duplicates: 0, failed: 0 };
   for (const target of targets) {
     const key = `gitea:deploy-delivery:${deliveryId}:${target.deployment_id}`;
@@ -1559,13 +1573,10 @@ async function createGiteaPushWebhook(userId, repositoryId, name) {
 export async function setAutoDeploy(userId, deploymentId, enabled) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-  }
-  const managedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || (provider !== "GITEA" && Boolean(internalGiteaCloneUrl(deployment.repo_url)));
-    deployment.coolify_app_uuid,
-    managedAutoDeploy ? false : enabled,
-  );
-  await withUser(userId, (tx) => tx`
-    UPDATE deployments SET auto_deploy = ${Boolean(enabled)}, updated_at = NOW()
+
+  if (enabled) await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
+
+  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
     WHERE id = ${deploymentId}
   `);
   return findDeployment(userId, deploymentId);
