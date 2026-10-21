@@ -111,6 +111,12 @@ export class DeployError extends Error {
 
 export { repositoryCloneUrl };
 
+  if (!BUILD_PACKS.has(value)) {
+    throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Seçilen derleme yöntemi desteklenmiyor; başka bir yönteme otomatik çevrilmedi");
+  }
+  return value;
+}
+
 async function internalGiteaAllowed(userId) {
   if (internalMode()) return true;
   const [result] = await sql`SELECT internal_gitea_user_allowed(${userId}::uuid) AS allowed`;
@@ -366,7 +372,6 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
-async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -1511,7 +1516,6 @@ export async function recoverMissedGitHubPushes(limit = 100) {
   return result;
 }
 
- */
 export async function setAutoDeploy(userId, deploymentId, enabled) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");

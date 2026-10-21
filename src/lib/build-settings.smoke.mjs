@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import { runInNewContext } from 'node:vm';
 const source=fs.readFileSync(new URL('./deployments.js',import.meta.url),'utf8');
 class DeployError extends Error {constructor(code,message){super(message);this.code=code;}}
+const creationSource = source.slice(source.indexOf('export function normalizeCreationBuildPack'), source.indexOf('\nasync function internalGiteaAllowed')).replace('export ', '');
+const creation = runInNewContext(creationSource + '\nnormalizeCreationBuildPack', { DeployError, BUILD_PACKS: new Set(['nixpacks','railpack','static','dockerfile']) });
+for (const pack of ['dockercompose', 'unknown', '', null, {}]) assert.throws(() => creation(pack), { code: 'BUILD_SETTINGS_UNSUPPORTED' });
 const normalizers=source.slice(source.indexOf('export function normalizePublishDirectory'),source.indexOf('const SERVICE_MUTATION_LOCK_TTL_SECONDS')).replaceAll('export ','');
 const section=source.slice(source.indexOf('function settingsFromProvider'),source.indexOf('/** Stop the old public container')).replaceAll('export ','');
 const normalize=runInNewContext(normalizers+'\n'+section+'\nnormalizeBuildSettings',baseContext);
