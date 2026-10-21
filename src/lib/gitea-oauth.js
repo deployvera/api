@@ -122,9 +122,18 @@ async function parse(response) {
 const connection = async (userId) =>
   withUser(userId, async (tx) => (await tx`SELECT * FROM gitea_connections`)[0] ?? null);
 
+async function legacyOAuthAllowed(userId) {
+  if (internalMode()) return true;
+  const [result] = await sql`SELECT internal_gitea_user_allowed(${userId}::uuid) AS allowed`;
+  return result?.allowed === true;
+}
+
 export async function startOAuth(userId, allowLegacyAccess = false) {
   if (!isConfigured()) throw new GiteaOAuthError("GITEA_NOT_CONFIGURED");
   const granularScopes = await supportsGranularScopes();
+  // Older Gitea grants full account access: require connector permission and
+  // explicit consent, including allowlisted users on the production panel.
+  if (!granularScopes && !(allowLegacyAccess === true && await legacyOAuthAllowed(userId))) {
     throw new GiteaOAuthError("GITEA_SCOPES_UNSUPPORTED");
   }
   const state = crypto.randomBytes(32).toString("base64url");
@@ -158,6 +167,7 @@ export async function status(userId) {
     configured: isConfigured(),
     personalTokenAvailable: Boolean(ORIGIN),
     supportsGranularScopes: await supportsGranularScopes(),
+    legacyOAuthAvailable: isConfigured() && await legacyOAuthAllowed(userId),
   };
 }
 
