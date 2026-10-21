@@ -407,11 +407,23 @@ const installationId = (value) => {
           repoUrl: await giteaOAuth.repositoryCloneUrl(userId, repository.id), branch: deployment.branch,
         });
         await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, false);
+        // Otomatik dağıtım açıkken geçiş yapılıyorsa imzalı push webhook'u kurulur;
+        // kurulamazsa sessizce kapanır ve kullanıcı ayarı yeniden açabilir.
+        const webhookId = deployment.auto_deploy === true
+          ? await createGiteaPushWebhook(userId, repository.id, `DeployVera ${deployment.name}`).catch((error) => {
+            console.warn(`[gitea] legacy otomatik dağıtım webhook'u kurulamadı: ${error.message}`);
+            return null;
+          })
+          : null;
         await withUser(userId, tx => tx`
           UPDATE deployments SET source_provider = 'GITEA', source_project_id = ${repository.id},
+            source_webhook_id = ${webhookId}, auto_deploy = ${webhookId !== null}, updated_at = NOW()
+          WHERE id = ${deployment.id}
         `);
         deployment.source_provider = "GITEA";
         deployment.source_project_id = repository.id;
+        deployment.source_webhook_id = webhookId;
+        deployment.auto_deploy = webhookId !== null;
         return repository;
       }
       return null;
@@ -1527,6 +1539,26 @@ export async function recoverMissedGitHubPushes(limit = 100) {
   return result;
 }
 
+// Gitea deposuna imzalı push-only webhook kurar; OAuth/PAT hatalarını DeployError'a çevirir.
+async function createGiteaPushWebhook(userId, repositoryId, name) {
+  if (!giteaOAuth.autoDeployConfigured()) {
+    throw new DeployError("GITEA_AUTODEPLOY_UNAVAILABLE", "Gitea push webhook sunucu tarafında yapılandırılmamış");
+  }
+  try {
+    const hook = await giteaOAuth.addPushWebhook(userId, repositoryId, name);
+    if (!hook?.id) throw new DeployError("GITEA_SETUP_FAILED", "Gitea push webhook oluşturulamadı");
+    return hook.id;
+  } catch (error) {
+    if (error instanceof giteaOAuth.GiteaOAuthError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+}
+
+/**
+ */
+export async function setAutoDeploy(userId, deploymentId, enabled) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   }
   const managedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || (provider !== "GITEA" && Boolean(internalGiteaCloneUrl(deployment.repo_url)));
     deployment.coolify_app_uuid,
