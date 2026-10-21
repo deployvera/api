@@ -16,6 +16,21 @@ assert.equal(normalize({...input,isStatic:true,publishDirectory:'/dist'},'nixpac
 assert.equal(normalize({...input,nodeVersion:'keep'},'nixpacks').nodeVersion,'keep');
 for(const change of [{port:3.5},{port:0},{port:65536},{isStatic:'true'},{nodeVersion:'22;env'},{phpVersion:'8.1'},{pythonVersion:'3.12;env'},{startCommand:'npm start\nwhoami'},{installCommand:[]},{isStatic:true,publishDirectory:'/../private'},{isStatic:true,phpVersion:'8.4'}]) assert.throws(()=>normalize({...input,...change},'nixpacks'));
 assert.throws(()=>normalize(input,'dockerfile'));
+const dockerSettings = normalize({...input,nodeVersion:'auto',phpVersion:'auto',pythonVersion:'auto'},'dockerfile');
+assert.equal(dockerSettings.buildPack,'dockerfile', 'Dockerfile must never fall back to Nixpacks');
+assert.throws(()=>normalize(input,'dockercompose'), {code:'BUILD_SETTINGS_UNSUPPORTED'}, 'generic form must not overwrite Compose');
+const readSettings = runInNewContext(normalizers+'\n'+section+'\ngetDeploymentBuildSettings', {
+ ...baseContext,
+ findDeployment: async()=>({coolify_app_uuid:'provider'}),
+ coolify: {
+  getApplication:async()=>({build_pack:'dockercompose',docker_compose_location:'/docker-compose.yml'}),
+  listEnvs:async()=>[],
+  applicationBuildSettings:a=>({buildPack:a.build_pack}),
+ },
+});
+const composeSettings = await readSettings('owner','app');
+assert.equal(composeSettings.buildPack,'dockercompose');
+assert.equal(composeSettings.composeFile,'/docker-compose.yml');
 assert.throws(()=>normalize(null,'nixpacks'));
 async function scenario({wrongOwner=false,activeBuild=false,failVersion=false}={}){
  let port=3000;const calls=[];

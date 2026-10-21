@@ -1234,6 +1234,13 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
       return false;
     });
   }
+  // Renew while the same runtime fault persists, not just when sending mail.
+  // Brief running/restarting flaps must not reopen the alert after one hour.
+  if (String(extra.lastError || "").startsWith("runtime_")) {
+    await redisClient.expire(`deploy:runtime-alert:${deploymentId}`, 3600).catch((error) => {
+      console.warn(`[deploy] runtime bildirim kilidi yenilenemedi: ${error.message}`);
+    });
+  }
   // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
   if (notify && notifyAllowed) {
     if (notify.notifyCustomer) {
@@ -1256,6 +1263,8 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
 async function syncApplicationMetadata(userId, deployment, application) {
   const metadata = coolify.applicationMetadata(application);
   // A private app keeps its reserved public address without importing provider routes.
+  const providerBuildPack = ["nixpacks", "railpack", "dockerfile", "dockercompose", "static"].includes(application?.build_pack)
+    ? application.build_pack : null;
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   // Yönetilen GitHub/GitLab kaynaklarında Coolify'ın native anahtarı daima
   // kapalıdır; paneldeki auto_deploy bizim yetki kontrollü webhook'umuzu açar.
@@ -1267,6 +1276,7 @@ async function syncApplicationMetadata(userId, deployment, application) {
   try {
     await withUser(userId, (tx) => tx`
       UPDATE deployments
+          build_pack = COALESCE(${providerBuildPack}::text, build_pack),
           custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
           auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
           updated_at = NOW()
@@ -1279,6 +1289,7 @@ async function syncApplicationMetadata(userId, deployment, application) {
     console.warn(`[deploy] özel alan adı içe aktarılamadı (${deployment.id}): alan adı kullanımda`);
     await withUser(userId, (tx) => tx`
       UPDATE deployments
+          build_pack = COALESCE(${providerBuildPack}::text, build_pack),
           auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
           updated_at = NOW()
       WHERE id = ${deployment.id}
@@ -1516,15 +1527,6 @@ export async function recoverMissedGitHubPushes(limit = 100) {
   return result;
 }
 
-export async function setAutoDeploy(userId, deploymentId, enabled) {
-  const deployment = await findDeployment(userId, deploymentId);
-  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
-
-  if (enabled) await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
-
-  const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
-  if (provider === "GITEA" && enabled) {
-    }
   }
   const managedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || (provider !== "GITEA" && Boolean(internalGiteaCloneUrl(deployment.repo_url)));
     deployment.coolify_app_uuid,
@@ -1640,6 +1642,7 @@ function settingsFromProvider(application, envs) {
   return {
     ...coolify.applicationBuildSettings(application),
     phpVersion: version("DEPLOYVERA_PHP_VERSION", "NIXPACKS_PHP_VERSION"),
+    composeFile: application.build_pack === "dockercompose" ? application.docker_compose_location : undefined,
     installCommand: application.install_command || "",
     buildCommand: application.build_command || "",
     startCommand: application.start_command || "",
@@ -1672,6 +1675,7 @@ export async function getDeploymentBuildSettings(userId, deploymentId) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertBuildSettingsTarget(deployment);
   const [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
+  if (application.build_pack !== "dockercompose" && (!BUILD_PACKS.has(String(application.build_pack)) || application.settings?.is_container_label_readonly_enabled === false)) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel proxy yapılandırması panelden düzenlenemiyor");
   return settingsFromProvider(application, Array.isArray(envs) ? envs : []);
 }
 
