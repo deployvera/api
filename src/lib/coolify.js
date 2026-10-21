@@ -804,13 +804,17 @@ export const cancelDeployment = (uuid) => request(`/deployments/${uuid}/cancel`,
 
 // -------------------------------------------------------- ortam değişkeni ---
 
+export const setEnv = (uuid, key, value, options) =>
+  setResourceEnv("APPLICATION", uuid, key, value, options);
 
 export const listEnvs = (uuid) => request(`/applications/${uuid}/envs`);
 
 export const deleteEnv = (uuid, envUuid) =>
   deleteResourceEnv("APPLICATION", uuid, envUuid);
 
+export async function setResourceEnv(kind, uuid, key, value, options = {}) {
   const path = `${resourcePath(kind, uuid)}/envs`;
+  const body = { key, value, ...options };
   try {
     return await request(path, { method: "POST", body });
   } catch (error) {

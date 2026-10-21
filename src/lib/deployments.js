@@ -1,4 +1,5 @@
 import { deploymentNetworkMetadata } from "./service-network.js";
+import { validateInitialEnv } from "./initial-env.js";
 import { runtimeFailureConfirmed } from "./runtime-failure-confirmation.js";
 import { buildTrigger } from "./build-trigger.js";
 import { buildTriggerSources } from "./build-trigger-store.js";
@@ -491,6 +492,9 @@ const installationId = (value) => {
   return null;
 }
 
+  let initialEnv;
+  try { initialEnv = validateInitialEnv(input.envVars); }
+  catch (error) { throw new DeployError(error.message, "Geçersiz başlangıç ortam değişkenleri"); }
   const service = await findService(userId, serviceId);
   if (!service) throw new DeployError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
   if (service.plan_kind !== "CONTAINER") {
@@ -657,6 +661,9 @@ const installationId = (value) => {
     // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
     if (phpVersion) await coolify.setEnv(appUuid, "DEPLOYVERA_PHP_VERSION", phpVersion);
+    for (const entry of initialEnv) {
+      catch { throw new DeployError("ENV_WRITE_FAILED", "Başlangıç ortam değişkenleri kaydedilemedi"); }
+    }
     if (installCommand || buildCommand || startCommand) {
       await coolify.setApplicationBuildSettings(appUuid, {
         installCommand: installCommand || "", buildCommand: buildCommand || "", startCommand: startCommand || "",
@@ -1481,6 +1488,10 @@ export async function recoverMissedGitHubPushes(limit = 100) {
         continue;
       }
       try {
+        await redisClient.set(lockKey, "queued", { EX: 86_400 });
+        await recordEvent(
+          target.user_id,
+          target.deployment_id,
           "DEPLOY",
           "QUEUED",
           `GitHub push recovery ${head.shortSha}`,
@@ -1500,7 +1511,6 @@ export async function recoverMissedGitHubPushes(limit = 100) {
   return result;
 }
 
-/**
  */
 export async function setAutoDeploy(userId, deploymentId, enabled) {
   const deployment = await findDeployment(userId, deploymentId);
