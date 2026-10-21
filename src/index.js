@@ -2126,6 +2126,7 @@ function giteaOAuthErrorResponse(res, error) {
   if (error instanceof giteaOAuth.GiteaOAuthError) {
     const status = ["GITEA_NOT_CONFIGURED", "GITEA_SCOPES_UNSUPPORTED", "GITEA_AUTODEPLOY_UNAVAILABLE"].includes(error.code) ? 503
       : error.code === "GITEA_UNAVAILABLE" ? 502
+        : ["GITEA_REPO_FORBIDDEN", "GITEA_WEBHOOK_FORBIDDEN", "GITEA_NOT_CONNECTED", "GITEA_RECONNECT_REQUIRED"].includes(error.code) ? 403
           : 400;
     return res.status(status).json({ status: "Gitea operation failed", code: error.code });
   }

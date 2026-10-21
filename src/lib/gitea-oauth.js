@@ -89,6 +89,9 @@ async function parse(response) {
     });
     return { payload: await parse(response), headers: response.headers };
   } catch (error) {
+    if (error.status === 403 && ["POST", "PATCH"].includes(options.method) && /\/hooks(?:\/[^/]+)?$/.test(path)) {
+      throw new GiteaOAuthError("GITEA_WEBHOOK_FORBIDDEN", "Webhook için depo yöneticisi yetkisini ve token yazma izinlerini kontrol edin", 403);
+    }
     if (error instanceof GiteaOAuthError) throw error;
     throw new GiteaOAuthError("GITEA_UNAVAILABLE", error.message);
   }
@@ -277,6 +280,7 @@ export async function addPushWebhook(userId, repositoryId, name) {
   if (!autoDeployConfigured()) throw new GiteaOAuthError("GITEA_AUTODEPLOY_UNAVAILABLE");
   const { token } = await validToken(userId);
   const repo = (await listRepositories(userId)).find((item) => Number(item.id) === Number(repositoryId));
+  if (!repo?.permissions.admin) throw new GiteaOAuthError("GITEA_WEBHOOK_FORBIDDEN", "Bu depoda webhook oluşturma yetkisi yok");
   const path = repo.fullName.split("/").map(encodeURIComponent).join("/");
   const { payload } = await request(`/repos/${path}/hooks`, token, {
     method: "POST",
@@ -295,6 +299,7 @@ export async function updatePushWebhook(userId, repositoryId, hookId) {
   if (!autoDeployConfigured()) throw new GiteaOAuthError("GITEA_AUTODEPLOY_UNAVAILABLE");
   const { token } = await validToken(userId);
   const repo = (await listRepositories(userId)).find((item) => Number(item.id) === Number(repositoryId));
+  if (!repo?.permissions.admin) throw new GiteaOAuthError("GITEA_WEBHOOK_FORBIDDEN", "Bu depoda webhook güncelleme yetkisi yok");
   const path = repo.fullName.split("/").map(encodeURIComponent).join("/");
   const { payload } = await request(`/repos/${path}/hooks/${encodeURIComponent(hookId)}`, token, {
     method: "PATCH",

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 process.env.GITEA_URL = "http://gitea.test:81";
 process.env.GITEA_CLONE_API_URL = "http://api.test:4000";
+process.env.GITEA_DEPLOY_WEBHOOK_URL = "http://api.test:4000/api/webhooks/gitea/deploy";
+process.env.GITEA_DEPLOY_WEBHOOK_SECRET = "a".repeat(64);
 const token = "test-personal-token-never-sent-to-coolify";
 let source = await readFile(new URL("./gitea-oauth.js", import.meta.url), "utf8");
 source = source
@@ -19,12 +21,21 @@ globalThis.fetch = async (url, options) => {
   calls.push({ url: String(url), options });
   const u = new URL(url);
   if (u.pathname.includes(".git/")) return new Response("git-packet", { headers: { "content-type": "application/x-git-upload-pack-advertisement" } });
+  if (u.pathname === "/api/v1/user/repos") return Response.json([repo]);
+  if (u.pathname.includes("/hooks")) return Response.json({ message: "insufficient scope" }, { status: 403 });
   if (u.pathname.endsWith("/repos/search")) return Response.json({ data: [{ ...repo, private: false }, repo] });
   if (u.pathname.endsWith("/commits")) return Response.json([{ sha: "a".repeat(40), commit: { message: "hello" } }]);
   return Response.json(repo);
 };
 try {
   assert.equal((await gitea.assertRepositoryAccess("alice", repo.html_url)).permissions.admin, false);
+  repo.private = false;
+  await assert.rejects(gitea.addPushWebhook("alice", 42, "test"), { code: "GITEA_WEBHOOK_FORBIDDEN" });
+  await assert.rejects(gitea.updatePushWebhook("alice", 42, 1), { code: "GITEA_WEBHOOK_FORBIDDEN" });
+  repo.permissions.admin = true;
+  await assert.rejects(gitea.addPushWebhook("alice", 42, "test"), { code: "GITEA_WEBHOOK_FORBIDDEN" });
+  repo.permissions.admin = false;
+  repo.private = true;
   await assert.rejects(gitea.assertRepositoryAccess("alice", "http://evil.test/org/project"));
   const publicRepos = await gitea.listRepositories("alice", { category: "public", search: "project" });
   assert.equal(publicRepos.length, 1);
