@@ -2292,6 +2292,7 @@ async function requireGiteaConnector(req, res, next) {
 
 // A Gitea connection belongs to the signed-in user, not to the unlocked admin
 // workspace. Each user authorizes their own Gitea account and repository access.
+  try { res.json({ status: "ok", url: await giteaOAuth.startOAuth(req.user.id, req.body?.allowLegacyAccess === true) }); }
   catch (error) { giteaOAuthErrorResponse(res, error); }
 });
 

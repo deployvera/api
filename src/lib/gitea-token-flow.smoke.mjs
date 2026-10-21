@@ -9,6 +9,7 @@ source = source
   .replace('import redisClient from "../config/redis.js";', 'const redisClient = {};')
   .replace('import { encrypt, decrypt } from "../config/crypto.js";', 'const encrypt = x => x, decrypt = x => x;')
   .replace('import { generateDeployKey } from "./gitlab-crypto.js";', 'const generateDeployKey = () => {};')
+  .replace('import { internalMode } from "./internal-mode.js";', 'const internalMode = () => false;')
   .replace('"./gitea-clone-auth.js"', JSON.stringify(new URL("./gitea-clone-auth.js", import.meta.url).href));
 const gitea = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 const repo = { id: 42, full_name: "org/project", html_url: "http://gitea.test:81/org/project", private: true, permissions: { pull: true, admin: false } };

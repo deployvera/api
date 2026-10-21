@@ -1568,6 +1568,20 @@ async function createGiteaPushWebhook(userId, repositoryId, name) {
   }
 }
 
+// Mevcut hook'u depoya özel sırla günceller; Gitea'da silinmişse yenisini kurar.
+async function refreshGiteaPushWebhook(userId, deployment) {
+  const name = `DeployVera ${deployment.name}`;
+  if (deployment.source_webhook_id) {
+    try {
+      await giteaOAuth.updatePushWebhook(userId, deployment.source_project_id, deployment.source_webhook_id);
+      return deployment.source_webhook_id;
+    } catch (error) {
+      if (!(error instanceof giteaOAuth.GiteaOAuthError) || error.status !== 404) throw error;
+    }
+  }
+  return createGiteaPushWebhook(userId, deployment.source_project_id, name);
+}
+
 /**
  */
 export async function setAutoDeploy(userId, deploymentId, enabled) {
@@ -1577,6 +1591,22 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
   if (enabled) await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  if (provider === "GITEA" && enabled) {
+    // Yeniden etkinleştirme hook'u depoya özel sırla günceller; hook yoksa ya da Gitea'dan silinmişse yeniden kurar.
+    const webhookId = await refreshGiteaPushWebhook(userId, deployment);
+    if (webhookId !== deployment.source_webhook_id) {
+      await withUser(userId, (tx) => tx`
+        UPDATE deployments SET source_webhook_id = ${webhookId}, updated_at = NOW()
+        WHERE id = ${deploymentId}
+      `);
+    }
+  }
+  const managedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || (provider !== "GITEA" && Boolean(internalGiteaCloneUrl(deployment.repo_url)));
+    deployment.coolify_app_uuid,
+    managedAutoDeploy ? false : enabled,
+  );
+  await withUser(userId, (tx) => tx`
+    UPDATE deployments SET auto_deploy = ${Boolean(enabled)}, updated_at = NOW()
     WHERE id = ${deploymentId}
   `);
   return findDeployment(userId, deploymentId);
@@ -1667,10 +1697,6 @@ function assertCustomDomainTarget(deployment) {
   }
 }
 
-function assertCustomDomainEligible(deployment) {
-  assertCustomDomainTarget(deployment);
-    throw new DeployError(
-      "CUSTOM_DOMAIN_TRIAL_FORBIDDEN",
       "Özel alan adı 14 günlük deneme paketinde kullanılamaz",
     );
   }
@@ -2429,8 +2455,6 @@ export async function listRollbackOptions(userId, deploymentId) {
   // bağlanma hatası verirken aynı kaydın deploy işlemi çalışıyordu.
   await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
-  try {
-    if (provider === "GITHUB") {
     }
     if (provider === "GITLAB") {
     }

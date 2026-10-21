@@ -5,6 +5,7 @@ import sql from "../config/db.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import { withUser } from "./db-context.js";
 import { clonePassword, validCloneAuthorization } from "./gitea-clone-auth.js";
+import { internalMode } from "./internal-mode.js";
 
 dotenv.config();
 
@@ -121,7 +122,11 @@ async function parse(response) {
 const connection = async (userId) =>
   withUser(userId, async (tx) => (await tx`SELECT * FROM gitea_connections`)[0] ?? null);
 
+export async function startOAuth(userId, allowLegacyAccess = false) {
   if (!isConfigured()) throw new GiteaOAuthError("GITEA_NOT_CONFIGURED");
+  const granularScopes = await supportsGranularScopes();
+    throw new GiteaOAuthError("GITEA_SCOPES_UNSUPPORTED");
+  }
   const state = crypto.randomBytes(32).toString("base64url");
   await redisClient.set(`gitea:oauth:${state}`, String(userId), { EX: STATE_TTL_SECONDS });
   const url = new URL("/login/oauth/authorize", ORIGIN);
@@ -130,6 +135,8 @@ const connection = async (userId) =>
   url.searchParams.set("response_type", "code");
   url.searchParams.set("state", state);
   // Read is used for account/repository checks; write:repository is needed
+  // to install a push webhook. Legacy servers ignore scopes, so none is sent.
+  if (granularScopes) url.searchParams.set("scope", "read:user read:repository write:repository");
   return url.toString();
 }
 
@@ -265,6 +272,23 @@ export async function addPushWebhook(userId, repositoryId, name) {
     method: "POST",
     body: JSON.stringify({
       type: "gitea",
+      active: true,
+      events: ["push"],
+      config: { url: DEPLOY_WEBHOOK_URL, content_type: "json", secret: pushWebhookSecret(Number(repo.id)) },
+    }),
+  });
+  return payload;
+}
+
+/** Hook'u depoya özel sırla günceller; eski paylaşılan sırla kurulmuş hook'lar da bu yoldan geçer. */
+export async function updatePushWebhook(userId, repositoryId, hookId) {
+  if (!autoDeployConfigured()) throw new GiteaOAuthError("GITEA_AUTODEPLOY_UNAVAILABLE");
+  const { token } = await validToken(userId);
+  const repo = (await listRepositories(userId)).find((item) => Number(item.id) === Number(repositoryId));
+  const path = repo.fullName.split("/").map(encodeURIComponent).join("/");
+  const { payload } = await request(`/repos/${path}/hooks/${encodeURIComponent(hookId)}`, token, {
+    method: "PATCH",
+    body: JSON.stringify({
       active: true,
       events: ["push"],
       config: { url: DEPLOY_WEBHOOK_URL, content_type: "json", secret: pushWebhookSecret(Number(repo.id)) },
