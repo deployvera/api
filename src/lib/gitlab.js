@@ -239,6 +239,8 @@ const toCommit = (entry) => ({
 }
 
 /** Bağlı GitLab projesindeki dalları native seçim alanı için listeler. */
+export async function listRepositoryBranches(userId, projectId, publicRepository = false) {
+  const token = publicRepository ? null : (await validToken(userId)).token;
   const branches = [];
   for (let page = 1; page <= 10; page += 1) {
     const query = new URLSearchParams({ per_page: "100", page: String(page) });

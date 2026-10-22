@@ -81,6 +81,7 @@ import {
   completeIdempotencyRequest,
   IdempotencyError,
 } from "./lib/idempotency.js";
+import { inspectRepository, repositoryBranches } from "./lib/repository-inspection.js";
 import { removeServiceProject } from "./lib/service-project-cleanup.js";
 import * as github from "./lib/github.js";
 import * as gitlab from "./lib/gitlab.js";
@@ -2371,6 +2372,13 @@ router.post("/deployments/inspect-repository", requireAuth, deploymentProviderRe
   } catch (error) {
     const code = typeof error?.code === "string" ? error.code : "REPOSITORY_INSPECTION_UNAVAILABLE";
   }
+});
+
+router.post("/deployments/repository-branches", requireAuth, deploymentProviderReadLimiter, reqBody(["repoUrl"]), async (req, res) => {
+  try {
+    const branches = await repositoryBranches(req.user.id, { repoUrl: req.body.repoUrl, source: req.body.source });
+    res.json({ branches: [...new Set(branches)] });
+  } catch (error) { deployErrorResponse(res, error); }
 });
 
   let idempotencyClaim = null;

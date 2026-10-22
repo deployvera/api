@@ -210,6 +210,8 @@ export async function listRepositoryCommits(userId, repoUrl, branch, limit = 50)
 }
 
 /** Bağlı GitHub deposundaki dalları native seçim alanı için listeler. */
+export async function listRepositoryBranches(userId, repoUrl, publicRepository = false) {
+  const repoPath = (repo.fullName || repo.full_name).split("/").map(encodeURIComponent).join("/");
   const branches = [];
   for (let page = 1; page <= 10; page += 1) {
     const batch = Array.isArray(payload) ? payload : [];
