@@ -1381,6 +1381,10 @@ router.post("/change-password", requireAuth, reqBody(["currentPassword", "passwo
 // Veritabanı parolası/oturumu gibi sır erişimleri, kısa ömürlü access tokena
 // ek olarak yakın zamanda girilmiş hesap parolasını (ve açıksa MFA'yı) ister.
 const accountReauthLimiter = rateLimit({
+  // Admins frequently authorize several independent secret/environment
+  // changes in one session. Keep a finite ceiling while leaving customer
+  // brute-force limits unchanged.
+  name: "account-reauth", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 900,
   keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
 
@@ -1516,7 +1520,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
 });
 
-
+  try {
   }
 });
 
@@ -2346,12 +2350,15 @@ router.get("/deployments/status", requireAuth, (req, res) => {
  * Kaynak limitleri hizmetin planından geliyor; istemci bunları belirleyemez.
  */
 const deploymentCreateLimiter = rateLimit({
+  name: "deployment-create", max: (req) => req.user?.role === "admin" ? 30 : 6, windowSeconds: 3600,
   keyFrom: (req) => req.user.id,
 });
 const deploymentMutationLimiter = rateLimit({
+  name: "deployment-mutation", max: (req) => req.user?.role === "admin" ? 60 : 12, windowSeconds: 600,
   keyFrom: (req) => req.user.id,
 });
 const environmentMutationLimiter = rateLimit({
+  name: "environment-mutation", max: (req) => req.user?.role === "admin" ? 600 : 120, windowSeconds: 3600,
   keyFrom: (req) => req.user.id,
 });
 const deploymentProviderReadLimiter = rateLimit({

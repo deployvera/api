@@ -97,12 +97,20 @@ async function parse(response) {
   }
 }
 
+async function exchange(grant) {
   if (!isConfigured()) throw new GiteaOAuthError("GITEA_NOT_CONFIGURED");
   let response;
   try {
     response = await fetch(new URL("/login/oauth/access_token", ORIGIN), {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: CLIENT_ID,
+        client_secret: CLIENT_SECRET,
+        ...(typeof grant === "string"
+          ? { grant_type: "authorization_code", code: grant, redirect_uri: CALLBACK_URL }
+          : grant),
+      }),
       signal: AbortSignal.timeout(15_000),
     });
   } catch (error) {
@@ -113,11 +121,26 @@ async function parse(response) {
   return tokens;
 }
 
+const expiresAt = (seconds) => seconds ? new Date(Date.now() + Number(seconds) * 1000) : null;
+
+async function saveConnection(userId, tokens, account) {
+  const accessToken = typeof tokens === "string" ? tokens : tokens.access_token;
+  const refreshToken = typeof tokens === "string" ? null : tokens.refresh_token || null;
+  const accessTokenExpiresAt = typeof tokens === "string" ? null : expiresAt(tokens.expires_in);
   await withUser(userId, (tx) => tx`
+    INSERT INTO gitea_connections (user_id, gitea_user_id, gitea_username, access_token, refresh_token, access_token_expires_at)
+    VALUES (
+      ${userId}, ${account.id}, ${account.login},
+      ${encrypt(accessToken, "gitea_connections.access_token")},
+      ${refreshToken ? encrypt(refreshToken, "gitea_connections.refresh_token") : null},
+      ${accessTokenExpiresAt}
+    )
     ON CONFLICT (user_id) DO UPDATE SET
       gitea_user_id = EXCLUDED.gitea_user_id,
       gitea_username = EXCLUDED.gitea_username,
       access_token = EXCLUDED.access_token,
+      refresh_token = EXCLUDED.refresh_token,
+      access_token_expires_at = EXCLUDED.access_token_expires_at,
       updated_at = NOW()
   `);
 }
@@ -158,19 +181,84 @@ export async function completeOAuth(code, state, expectedUserId) {
   if (!userId || !expectedUserId || String(userId) !== String(expectedUserId)) throw new GiteaOAuthError("GITEA_STATE_INVALID");
   const tokens = await exchange(String(code));
   const { payload: account } = await request("/user", tokens.access_token);
+  await saveConnection(userId, tokens, account);
   return userId;
 }
 
 async function validToken(userId) {
+  const current = await connection(userId);
+  const currentToken = current ? decrypt(current.access_token, "gitea_connections.access_token") : null;
+  if (!current || !currentToken) throw new GiteaOAuthError("GITEA_NOT_CONNECTED");
+  const currentExpiry = current.access_token_expires_at ? new Date(current.access_token_expires_at).getTime() : null;
+  if (!currentExpiry || currentExpiry > Date.now() + 60_000) return { token: currentToken, row: current };
+
+  // Lock this user's connection while refreshing: Gitea can invalidate an
+  // already-used refresh token, so concurrent API/clone requests must not
+  // race and overwrite each other's token rotation.
+  return withUser(userId, async (tx) => {
+    const [row] = await tx`SELECT * FROM gitea_connections FOR UPDATE`;
+    const token = row ? decrypt(row.access_token, "gitea_connections.access_token") : null;
+    if (!row || !token) throw new GiteaOAuthError("GITEA_NOT_CONNECTED");
+    const expires = row.access_token_expires_at ? new Date(row.access_token_expires_at).getTime() : null;
+    if (!expires || expires > Date.now() + 60_000) return { token, row };
+
+    const refreshToken = row.refresh_token
+      ? decrypt(row.refresh_token, "gitea_connections.refresh_token")
+      : null;
+    if (!refreshToken) throw new GiteaOAuthError("GITEA_RECONNECT_REQUIRED");
+
+    let tokens;
+    try {
+      tokens = await exchange({ grant_type: "refresh_token", refresh_token: refreshToken });
+    } catch (error) {
+      if (error instanceof GiteaOAuthError && [400, 401].includes(error.status)) {
+        throw new GiteaOAuthError("GITEA_RECONNECT_REQUIRED", "Gitea oturumunun yenileme süresi dolmuş; hesabınızı yeniden bağlayın", error.status);
+      }
+      throw error;
+    }
+    if (!tokens.access_token) throw new GiteaOAuthError("GITEA_RECONNECT_REQUIRED");
+
+    const nextRefreshToken = tokens.refresh_token || refreshToken;
+    const nextExpiry = expiresAt(tokens.expires_in);
+    const encryptedAccessToken = encrypt(tokens.access_token, "gitea_connections.access_token");
+    const encryptedRefreshToken = encrypt(nextRefreshToken, "gitea_connections.refresh_token");
+    await tx`
+      UPDATE gitea_connections
+      SET access_token = ${encryptedAccessToken}, refresh_token = ${encryptedRefreshToken},
+          access_token_expires_at = ${nextExpiry}, updated_at = NOW()
+    `;
+    return {
+      token: tokens.access_token,
+      row: { ...row, access_token: encryptedAccessToken, refresh_token: encryptedRefreshToken,
+        access_token_expires_at: nextExpiry },
+    };
+  });
 }
 
 export async function status(userId) {
   const row = await connection(userId);
+  let needsReconnect = false;
+  if (row) {
+    try {
+      const { token } = await validToken(userId);
+      // Rows created before refresh-token support have no expiry metadata.
+      // Validate those once against Gitea so the settings screen can identify
+      // an already-expired legacy OAuth token instead of claiming it is fine.
+      if (!row.access_token_expires_at) await request("/user", token);
+    } catch (error) {
+      if (error instanceof GiteaOAuthError && ["GITEA_RECONNECT_REQUIRED", "GITEA_NOT_CONNECTED"].includes(error.code)) {
+        needsReconnect = true;
+      } else {
+        throw error;
+      }
+    }
+  }
   return {
     configured: isConfigured(),
     personalTokenAvailable: Boolean(ORIGIN),
     supportsGranularScopes: await supportsGranularScopes(),
     legacyOAuthAvailable: isConfigured() && await legacyOAuthAllowed(userId),
+    connected: Boolean(row), needsReconnect, username: row?.gitea_username ?? null, origin: ORIGIN,
   };
 }
 
@@ -243,7 +331,6 @@ export async function repositoryCloneUrl(userId, repositoryId) {
   return url.toString();
 }
 
-export async function cloneRepository(userId, repositoryId, authorization, operation, { method, body, signal, protocol }) {
   if (!validCloneAuthorization(authorization, userId, repositoryId)) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
   if (method === "GET") url.searchParams.set("service", "git-upload-pack");
     headers: { Authorization: `Basic ${Buffer.from(`${row.gitea_username}:${token}`).toString("base64")}`,
