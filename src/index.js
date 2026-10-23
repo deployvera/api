@@ -293,6 +293,10 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
       res.set({ "Content-Type": type, "Cache-Control": "no-store" });
       await pipeline(Readable.fromWeb(upstream.body), res);
     } catch (error) {
+      if (!res.headersSent) {
+        const reconnect = ["GITEA_RECONNECT_REQUIRED", "GITEA_NOT_CONNECTED"].includes(error?.code);
+        );
+      }
       else res.destroy();
   });
 
@@ -859,8 +863,6 @@ router.post(
         )
       `;
 
-      if (marketingConsent === true) {
-      }
 
       return createdUser;
     });
@@ -1514,8 +1516,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
 });
 
-  try {
-});
 
   }
 });
