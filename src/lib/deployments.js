@@ -341,6 +341,30 @@ async function applyServiceResourceShare(userId, service, deploymentCount) {
   return share;
 }
 
+function scheduleServiceResourceReconciliation(userId, serviceId) {
+  const timer = setTimeout(async () => {
+    let lock = null;
+    for (let attempt = 0; attempt < 10 && !lock; attempt += 1) {
+      lock = await acquireServiceMutationLocks([serviceId]).catch((error) => {
+        if (error.code !== "SERVICE_BUSY") {
+          console.warn(`[deploy] kaynak hizmet uzlaştırma kilidi alınamadı (${serviceId}): ${error.message}`);
+        }
+        return null;
+      });
+      if (!lock && attempt < 9) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (!lock) return;
+    try {
+      await reconcileServiceResources(userId, serviceId);
+    } catch (error) {
+      console.warn(`[deploy] kaynak hizmet payı arka planda uzlaştırılamadı (${serviceId}): ${error.message}`);
+    } finally {
+      await releaseServiceMutationLocks(lock.serviceIds, lock.token);
+    }
+  }, 0);
+  timer.unref?.();
+}
+
 export async function reconcileServiceResources(userId, serviceId) {
   const service = await findService(userId, serviceId);
   if (!service || service.plan_kind !== "CONTAINER") return 0;
@@ -1276,6 +1300,8 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
   }
   // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
   if (notify && notifyAllowed) {
+    const errorCode = notify.failureKind === "runtime" ? "RUNTIME_CRASH_LOOP"
+      : notify.failureKind === "health" ? "RUNTIME_HEALTHCHECK_FAILED" : "BUILD_FAILED";
     if (notify.notifyCustomer) {
       void sendDeploymentFailureMail({ to: notify.email, deployment })
         .catch((error) => console.warn(`[mail] müşteri build hata bildirimi gönderilemedi: ${error.message}`));
@@ -1714,6 +1740,14 @@ function assertCustomDomainTarget(deployment) {
   }
 }
 
+function assertCustomDomainEligible(deployment) {
+  assertCustomDomainTarget(deployment);
+    throw new DeployError(
+      "CUSTOM_DOMAIN_TRIAL_FORBIDDEN",
+      "Özel alan adı 14 günlük deneme paketinde kullanılamaz",
+    );
+  }
+  assertServiceOperable(deployment);
 }
 
 function settingsFromProvider(application, envs) {
@@ -2430,7 +2464,6 @@ function cleanBuildLog(raw) {
     }));
   }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
-  const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
 }
 
 export async function listRollbackOptions(userId, deploymentId) {

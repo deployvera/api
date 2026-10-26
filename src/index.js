@@ -383,6 +383,16 @@ app.get(/^\/api\/connector\/git\/repo\.git\/(.+)$/, async (req, res) => {
 });
 app.use(express.json({ limit: "64kb" }));
 app.use(userActivityMiddleware);
+// aynı isteğin hata yanıtından tetiklenir; tekrar deneme zamanlayıcısına bağlı
+// değildir ve e-postaya ham sağlayıcı metni/secret eklenmez.
+app.use((req, res, next) => {
+  const sendJson = res.json.bind(res);
+  res.json = (body) => {
+    }
+    return sendJson(body);
+  };
+  next();
+});
 
 app.use("/api", router);
 const port = process.env.PORT || 3000;
@@ -864,10 +874,12 @@ router.post(
         )
       `;
 
+      if (marketingConsent === true) {
+      }
 
+      return createdUser;
     });
 
-    recordServerJourney(newUser.id, "registration_submit");
 
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -1518,20 +1530,20 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-});
-
-  try {
-
   }
 });
 
 
-
   try {
-    }
+  } catch (error) {
   }
 });
 
+
+});
+});
+});
+});
 });
 
   try {
@@ -1577,25 +1589,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
-
-
-    const service = await createService(req.user.id, {
-      planId,
-      billingCycle,
-      label,
-      complimentary,
     });
-    recordServerJourney(req.user.id, "service_creation");
 
-    // Ücretsiz olsa bile fatura kesiliyor: her hizmetin bir kaydı olmalı ve
-    // hizmeti açan tek şey ödenmiş fatura olmalı.
-    const plan = await findPlan(service.plan_id);
-    const planName = plan?.name?.tr ?? service.plan_id;
-    const invoice = await invoiceForService(service, {
-      planName: complimentary ? `${planName} — yönetici hesabı (ücretsiz)` : planName,
-      // Ücretsiz hizmet beklemesin; ödeme sağlayıcısına da gitmiyor.
-      autoPay: complimentary ? true : undefined,
-    });
 
     /*
      * Bildirim gönderimi siparişi bloklamıyor; hata günlüğe düşer.
@@ -2109,6 +2104,24 @@ function managedDatabaseErrorResponse(res, error) {
   return res.status(500).json({ status: "Database operation failed", code: "DATABASE_OPERATION_FAILED" });
 }
 
+function notifyAdminApiErrorCode(req, error, fallbackCode) {
+  if (!req?.user?.id) return Promise.resolve();
+  const code = String(error?.code || fallbackCode).slice(0, 80);
+  const route = `${String(req.method || "").slice(0, 12)} ${String(req.path || "").slice(0, 180)}`;
+  return (async () => {
+    const [account] = await sql`SELECT email FROM users WHERE id=${req.user.id}`;
+    await sendAdminOperationalErrorMail({
+      code,
+      customerEmail: account?.email || req.user.email || "bilinmiyor",
+      serviceId,
+      poolState: error?.poolState || "API_ERROR",
+      action: route,
+    });
+  })().catch((mailError) => {
+    console.error(`[mail] yönetici hata bildirimi gönderilemedi (${code}): ${mailError.message}`);
+  });
+}
+
 function githubErrorResponse(res, error) {
   if (error instanceof github.GitHubError) {
     const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
@@ -2418,60 +2431,6 @@ router.post("/deployments/repository-branches", requireAuth, deploymentProviderR
   }
 });
 
-router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
-  try {
-    if (!deployment) {
-      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
-    }
-    res.json({ status: "ok", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Görünen proje adı ile git deposu/dalını güvenli biçimde günceller. */
-router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["name", "repoUrl"]), async (req, res) => {
-  try {
-    res.json({ status: "Deployment updated", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır. */
-router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["serviceId"]), async (req, res) => {
-  try {
-    res.json({ status: "Deployment moved", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-/** Derlemeyi tetikler (yeniden dağıt). */
-  try {
-      force: req.body?.force === true,
-    });
-    res.json({ status: "Deployment triggered", deployment });
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-});
-
-  catch (error) { deployErrorResponse(res, error); }
-});
-  catch (error) { deployErrorResponse(res, error); }
-});
-
-});
-
-/** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
-  try {
-    const verification = await prepareCustomDomainVerification(
-      req.params.id,
-      req.body.domain,
-    );
-    res.json({ status: "Domain verification prepared", verification });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2481,6 +2440,33 @@ router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUn
   } catch (error) {
     deployErrorResponse(res, error);
   }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  }
+  try {
+});
+
+});
+
+  try {
+});
+
+  try {
+});
+
+  try {
 });
 
   try {

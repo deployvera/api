@@ -622,6 +622,7 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
+  const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const html = layout({
     lang: "tr",
     body: (c) => `
@@ -639,7 +640,9 @@ export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, 
   const safeEmail = String(customerEmail || "bilinmiyor").replace(/[\r\n<>]/g, "").slice(0, 254);
   const safeId = String(serviceId || "bilinmiyor").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 80);
   const safeState = String(poolState || "bilinmiyor").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
+  const safeAction = String(action || "").replace(/[^a-zA-Z0-9_./: -]/g, "").slice(0, 180);
   const safeError = String(poolError || "").replace(/[\r\n<>]/g, " ").slice(0, 300);
+  const text = `${subject}\n\nHata kodu: ${safeCode}\nMüşteri: ${safeEmail}\nHizmet: ${safeId}\nDurum: ${safeState}\nİşlem: ${safeAction}\n${safeError ? `Not: ${safeError}\n` : ""}\n${adminUrl}`;
     <table role="presentation" style="width:100%;border-collapse:collapse;">
     </table>
     ${safeError ? `<p class="nb-muted" style="margin:14px 0;color:${c.muted};font-size:13px;">${escapeHtml(safeError)}</p>` : ""}
