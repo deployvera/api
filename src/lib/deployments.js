@@ -537,6 +537,8 @@ const installationId = (value) => {
   const githubSource = source === "github";
   const gitlabSource = source === "gitlab";
   const giteaSource = source === "gitea";
+  if (giteaSource && !giteaOAuth.isConfigured()) {
+    throw new DeployError("GITEA_NOT_CONFIGURED", "Gitea bağlantısı sunucuda yapılandırılmamış");
   }
   const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
   if (internalGiteaSource && !giteaSource && source !== "public") {
@@ -1697,10 +1699,6 @@ function assertCustomDomainTarget(deployment) {
   }
 }
 
-      "Özel alan adı 14 günlük deneme paketinde kullanılamaz",
-    );
-  }
-  assertServiceOperable(deployment);
 }
 
 function settingsFromProvider(application, envs) {
@@ -2455,6 +2453,8 @@ export async function listRollbackOptions(userId, deploymentId) {
   // bağlanma hatası verirken aynı kaydın deploy işlemi çalışıyordu.
   await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
+  try {
+    if (provider === "GITHUB") {
     }
     if (provider === "GITLAB") {
     }

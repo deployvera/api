@@ -286,6 +286,7 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
     const timeout = setTimeout(() => abort.abort(), 300_000);
     res.on("close", () => abort.abort());
     try {
+      if (!giteaOAuth.isConfigured()) return res.sendStatus(503);
       const upstream = await giteaOAuth.cloneRepository(req.params.userId, req.params.repositoryId, req.get("Authorization"), operation,
         { method: req.method, body: req.body, signal: abort.signal, protocol: req.get("Git-Protocol") });
       const type = upstream.headers.get("content-type") || "";
@@ -864,11 +865,9 @@ router.post(
       `;
 
 
-      return createdUser;
+
+
     });
-
-    recordServerJourney(newUser.id, "registration_submit");
-
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
     // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
@@ -1521,6 +1520,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+});
+
   }
 });
 
@@ -2287,7 +2288,8 @@ router.get("/gitea/status", requireAuth, async (req, res) => {
 
 async function requireGiteaConnector(req, res, next) {
   try {
-    if (!(await internalGiteaConnectorAllowed(req.user.id))) {
+    if (!giteaOAuth.isConfigured()) {
+      return res.status(503).json({ status: "Gitea is not configured", code: "GITEA_NOT_CONFIGURED" });
     }
     next();
   } catch (error) {
@@ -2314,6 +2316,7 @@ router.post("/gitea/token", requireAuth, requireGiteaConnector, giteaConnectLimi
 
 router.get("/gitea/callback", giteaCallbackLimiter, async (req, res) => {
   try {
+    if (!sessionUserId || !giteaOAuth.isConfigured()) throw new giteaOAuth.GiteaOAuthError("GITEA_NOT_CONFIGURED");
     const userId = await giteaOAuth.completeOAuth(req.query.code, req.query.state, sessionUserId);
     void recordMarketingEvent(userId, "gitea_connected");
     recordServerJourney(userId, "source_connection");
