@@ -865,9 +865,10 @@ router.post(
       `;
 
 
-
-
     });
+
+    recordServerJourney(newUser.id, "registration_submit");
+
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
     // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
@@ -1520,7 +1521,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-});
 
   }
 });
@@ -2418,6 +2418,60 @@ router.post("/deployments/repository-branches", requireAuth, deploymentProviderR
   }
 });
 
+router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
+  try {
+    if (!deployment) {
+      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
+    }
+    res.json({ status: "ok", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Görünen proje adı ile git deposu/dalını güvenli biçimde günceller. */
+router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["name", "repoUrl"]), async (req, res) => {
+  try {
+    res.json({ status: "Deployment updated", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır. */
+router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["serviceId"]), async (req, res) => {
+  try {
+    res.json({ status: "Deployment moved", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Derlemeyi tetikler (yeniden dağıt). */
+  try {
+      force: req.body?.force === true,
+    });
+    res.json({ status: "Deployment triggered", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+});
+
+  catch (error) { deployErrorResponse(res, error); }
+});
+  catch (error) { deployErrorResponse(res, error); }
+});
+
+});
+
+/** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
+  try {
+    const verification = await prepareCustomDomainVerification(
+      req.params.id,
+      req.body.domain,
+    );
+    res.json({ status: "Domain verification prepared", verification });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2427,33 +2481,6 @@ router.post("/deployments/repository-branches", requireAuth, deploymentProviderR
   } catch (error) {
     deployErrorResponse(res, error);
   }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-  }
-  try {
-});
-
-});
-
-  try {
-});
-
-  try {
-});
-
-  try {
 });
 
   try {

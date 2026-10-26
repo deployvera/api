@@ -372,6 +372,7 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
+async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -1152,10 +1153,24 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   if (targetService.status !== "ACTIVE" || targetService.payment_overdue) {
     throw new DeployError("SERVICE_INACTIVE", "Hedef hizmet etkin değil");
   }
+  const sourcePoolState = String(sourceService.resource_pool_state || "");
+  const sourceDiskPoolState = String(sourceService.disk_pool_state || "");
+  const sourceIsRecoverableError = sourcePoolState === "ERROR" &&
+    !["ATTACHING", "ERROR"].includes(sourceDiskPoolState);
+  const sourceBlocked = !sourceIsRecoverableError && serviceResourcePoolMutationsBlocked(sourceService);
+  const targetBlocked = serviceResourcePoolMutationsBlocked(targetService);
   if (
+    sourceBlocked || targetBlocked
   ) {
+    const blockedService = targetBlocked ? targetService : sourceService;
+    const error = new DeployError(
       "RESOURCE_POOL_MAINTENANCE",
+      "Kaynak veya hedef hizmet kaynak havuzu doğrulanamadı. Hedef havuz sağlamsa bu dağıtım güvenli biçimde taşınabilir; diğer işlemler havuz onarılana kadar bekletilir.",
     );
+    error.serviceId = blockedService.id;
+    error.poolState = String(blockedService.resource_pool_state || blockedService.disk_pool_state || "ERROR");
+    error.poolError = String(blockedService.resource_pool_error || blockedService.disk_pool_error || "").slice(0, 300);
+    throw error;
   }
   const serviceLock = await acquireServiceMutationLocks([sourceService.id, targetService.id]);
   let reservation = null;

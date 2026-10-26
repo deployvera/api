@@ -633,6 +633,22 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
 
 export const sendAdminDeploymentFailureMail = (options) =>
 
+/** Havuz kilitleri için yöneticiye kod ve güvenli kaynak bağlamı gönderir; secret/log içermez. */
+export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, poolState, poolError, action }) {
+  const safeCode = String(code || "UNKNOWN").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
+  const safeEmail = String(customerEmail || "bilinmiyor").replace(/[\r\n<>]/g, "").slice(0, 254);
+  const safeId = String(serviceId || "bilinmiyor").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 80);
+  const safeState = String(poolState || "bilinmiyor").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
+  const safeError = String(poolError || "").replace(/[\r\n<>]/g, " ").slice(0, 300);
+    <table role="presentation" style="width:100%;border-collapse:collapse;">
+    </table>
+    ${safeError ? `<p class="nb-muted" style="margin:14px 0;color:${c.muted};font-size:13px;">${escapeHtml(safeError)}</p>` : ""}
+  });
+  return { subject, text, html };
+}
+
+export const sendAdminOperationalErrorMail = (options) =>
+
 /** Yönetici dağıtım detayından müşteriye gönderilen teknik destek mesajı. */
   const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
   const safeMessage = String(message).trim().slice(0, 4000);
