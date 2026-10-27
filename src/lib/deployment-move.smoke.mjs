@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('./deployments.js', import.meta.url), 'utf8');
 const original = { id: 'deployment', service_id: 'target', coolify_app_uuid: 'app',
   resource_move_source_service_id: 'source', resource_move_source_environment_uuid: 'old-env',
+  resource_move_job_uuid: 'replacement-job', resource_move_expires_at: new Date(Date.now() + 10 * 60_000),
   resource_move_requires_host_proof: true, resource_move_verified_at: new Date(),
 };
 for (const [name, overrides, jobStatus, healthy, expected] of [
@@ -49,6 +50,7 @@ for (const [name, overrides, jobStatus, healthy, expected] of [
   assert.equal(calls.at(-1), 'unlock', name);
   const cleared = writes.some(x => x.sql.includes('resource_move_source_service_id=NULL'));
   assert.equal(cleared, expected === null, name);
+  if (name === 'queued old healthy container' || name === 'finished but unhealthy' || name === 'finished but no host proof') assert.equal(calls.join(','), 'unlock', name);
   if (name === 'failed replacement rolls back') {
     assert.equal(calls.slice(0, 3).join(','), 'move-back,limits,restart');
     assert.ok(writes.some(x => x.sql.includes('resource_move_rolling_back=TRUE')));
@@ -63,7 +65,15 @@ for (const buildPack of ['nixpacks', 'dockercompose']) {
   const calls = [];
   const restart = runInNewContext(`(${restartSource})`, {
     getApplication: async () => ({ build_pack: buildPack }),
+    request: async (path, options) => {
+      calls.push({ path, options });
+      return buildPack === 'dockercompose'
+        ? { deployments: [{ resource_uuid: 'app', deployment_uuid: 'compose-job' }] }
+        : { deployment_uuid: 'restart-job' };
+    },
   });
+  const result = await restart('app');
   assert.equal(calls[0].path, buildPack === 'dockercompose' ? '/deploy' : '/applications/app/restart');
+  assert.equal(result.deployment_uuid, buildPack === 'dockercompose' ? 'compose-job' : 'restart-job');
 }
 console.log('✓ Compose restarts regenerate all services through the Compose buildpack');

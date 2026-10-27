@@ -658,6 +658,9 @@ export async function restartApplication(uuid) {
   // Coolify's restart-only job generates a single-app Compose file. A Compose
   // application must regenerate all of its services, including its database.
   if (application?.build_pack === "dockercompose") {
+    const result = await request("/deploy", { method: "POST", query: { uuid, force: false }, timeoutMs: 30_000 });
+    return { ...result, deployment_uuid: result?.deployment_uuid ||
+      result?.deployments?.find(job => job.resource_uuid === uuid)?.deployment_uuid };
   }
   return request(`/applications/${uuid}/restart`, { method: "POST" });
 }
