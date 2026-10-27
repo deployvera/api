@@ -224,6 +224,7 @@ function normalizeBuildCommand(input, field) {
 const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
 const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
 
+async function acquireServiceMutationLocks(serviceIds, exceptMoveId = null) {
   const token = crypto.randomBytes(24).toString("base64url");
   const acquired = [];
   try {
@@ -240,6 +241,8 @@ const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`
       }
       acquired.push(serviceId);
     }
+    const [pending] = await sql`SELECT deployment_resource_move_busy(${serviceIds}::uuid[], ${exceptMoveId}::uuid) AS busy`;
+    if (pending?.busy) throw new DeployError("SERVICE_BUSY", "Hizmet taşıması doğrulanıyor; lütfen tamamlanmasını bekleyin");
   } catch (error) {
     await releaseServiceMutationLocks(acquired, token);
     if (error instanceof DeployError) throw error;
@@ -368,6 +371,7 @@ function scheduleServiceResourceReconciliation(userId, serviceId) {
 export async function reconcileServiceResources(userId, serviceId) {
   const service = await findService(userId, serviceId);
   if (!service || service.plan_kind !== "CONTAINER") return 0;
+  if (serviceResourcePoolMutationsBlocked(service)) return 0;
   const [{ count }] = await withUser(userId, (tx) => tx`
   `);
   if (!count) return 0;
@@ -1202,14 +1206,20 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   let movedInCoolify = false;
   let didMoveInCoolify = false;
   let movedInDatabase = false;
+  let moveBuildSlot = false;
 
   try {
+    await acquireBuildSlot(userId, deploymentId);
+    moveBuildSlot = true;
+    const lockedDeployment = await findDeployment(userId, deploymentId);
+    if (lockedDeployment.service_id !== sourceService.id || lockedDeployment.resource_move_source_service_id) {
+      throw new DeployError("SERVICE_BUSY", "Dağıtımın hizmeti değişti; listeyi yenileyip tekrar deneyin");
+    }
     const targetShare = await applyServiceResourceShare(
       targetService,
       reservation.effectiveCount,
     );
       coolify.getApplication(deployment.coolify_app_uuid),
-    ]);
     if (!sourceEnvironmentUuid) {
     }
     const targetEnvironment = await coolify.ensureProjectEnvironment(targetProjectUuid);
@@ -1220,18 +1230,36 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
         UPDATE deployments
         SET service_id = ${targetService.id}, assigned_cpu = ${targetShare.cpus},
             assigned_memory_mb = ${targetShare.memoryMb}, assigned_disk_gb = ${targetShare.diskGb},
+            resource_move_source_service_id = ${sourceService.id},
+            resource_move_source_environment_uuid = ${sourceEnvironmentUuid},
+            resource_move_expires_at = NOW() + INTERVAL '20 minutes',
+            resource_move_verified_at = NULL, resource_move_job_uuid = NULL,
+            resource_move_requires_host_proof = ${targetShare.resourcePool},
+            resource_move_rolling_back = FALSE, status = 'STARTING',
             resource_limits_applied_at = NOW(), updated_at = NOW()
         WHERE id = ${deploymentId}
       `;
     });
     movedInDatabase = true;
     reservation = null;
+    // The host permits the old, still limited source slice until the exact
+    // replacement job finishes and every running container has target proof.
+    const restart = await coolify.restartApplication(deployment.coolify_app_uuid);
+    await withUser(userId, tx => tx`UPDATE deployments
+      SET resource_move_job_uuid=${restart.deployment_uuid}, updated_at=NOW() WHERE id=${deploymentId}`);
     // Taşıma yeni ortamda yeniden başlatma tetikler. Eski LIVE kaydını
     // korursak liste gerçek sağlayıcı durumunu yoklamaz ve erişilemeyen
     // uygulama "Yayında" görünür. STARTING, sonraki liste yenilemelerinin
     // sağlayıcıdan durumu uzlaştırmasını garanti eder.
     await setStatus(userId, deploymentId, "STARTING");
   } catch (error) {
+    // An accepted restart can outlive an API timeout. Let the persisted move
+    // monitor settle/cancel it before rollback, never race a queued job here.
+    if (movedInDatabase) {
+      console.error(`[deploy] taşıma izleyici tarafından uzlaştırılacak (${deploymentId}): ${error.message}`);
+      throw error;
+    }
+    if (moveBuildSlot && !movedInDatabase) await releaseBuildSlot(userId, deploymentId);
     if (didMoveInCoolify) {
       await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)
         .catch((rollbackError) => {
@@ -1367,6 +1395,9 @@ async function syncApplicationMetadata(userId, deployment, application) {
  * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
  * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
+  if (deployment.resource_move_source_service_id) {
+    throw new DeployError("SERVICE_BUSY", "Hizmet taşıması doğrulanıyor; lütfen tamamlanmasını bekleyin");
+  }
   if (serviceResourcePoolMutationsBlocked({
     resource_pool_state: deployment.service_resource_pool_state,
     disk_pool_state: deployment.service_disk_pool_state,
@@ -1795,23 +1826,11 @@ export async function getDeploymentBuildSettings(userId, deploymentId) {
   return settingsFromProvider(application, Array.isArray(envs) ? envs : []);
 }
 
-export async function updateDeploymentBuildSettings(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
   const lock = await acquireServiceMutationLocks([deployment.service_id]);
   try {
-    await acquireBuildSlot(userId, deploymentId); slot = true;
-    const migration = await findSourceMigration(userId, deploymentId);
-    if (migration && sourceMigrationOpenStates.includes(migration.status)) throw new DeployError("BUILD_IN_PROGRESS", "Kaynak taşıma tamamlanınca ayarları değiştirin");
-    [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
-    if (application.settings?.is_container_label_readonly_enabled === false) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel proxy yapılandırması panelden düzenlenemiyor");
-    before = settingsFromProvider(application, envs);
-    if (application.settings?.is_auto_deploy_enabled === true) { await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, false); restoreAuto = true; }
-    const history = await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
-    const builds = Array.isArray(history) ? history : history?.deployments || [];
-    if (builds.some(build => ["queued", "in_progress"].includes(String(build.status).toLowerCase()))) throw new DeployError("BUILD_IN_PROGRESS", "Derleme bitince ayarları değiştirin");
-    changed = true;
     await coolify.setApplicationBuildSettings(deployment.coolify_app_uuid, settings, deployment.exposure === "PRIVATE" ? "" : application.fqdn);
       }
     }
@@ -2153,9 +2172,93 @@ export async function stopAllForService(userId, serviceId) {
  * Bu yüzden önce son DAĞITIM kaydına bakıyoruz (sırada/sürüyor/bitti),
  * uygulama durumunu ancak dağıtım bittiğinde belirleyici sayıyoruz.
  */
+async function syncResourceMove(userId, initial) {
+  const lock = await acquireServiceMutationLocks(
+    [initial.service_id, initial.resource_move_source_service_id], initial.id,
+  ).catch(error => { if (error.code !== "SERVICE_BUSY") throw error; return null; });
+  if (!lock) return initial;
+  try {
+    const current = await findDeployment(userId, initial.id);
+    if (!current.resource_move_source_service_id) return null;
+    if (!current.resource_move_job_uuid) {
+      const history = await coolify.listApplicationDeployments(current.coolify_app_uuid);
+      const since = new Date(current.resource_move_expires_at).getTime() - 20 * 60_000;
+      const accepted = (Array.isArray(history) ? history : history?.deployments || [])
+        .find(build => new Date(build.created_at || build.started_at).getTime() >= since);
+      if (accepted?.deployment_uuid) {
+        await withUser(userId, tx => tx`UPDATE deployments SET resource_move_job_uuid=${accepted.deployment_uuid}
+          WHERE id=${current.id}`);
+        return current;
+      }
+    }
+    const job = current.resource_move_job_uuid
+      ? await coolify.getDeployment(current.resource_move_job_uuid) : null;
+    const app = await coolify.getApplication(current.coolify_app_uuid);
+    const terminal = ["finished", "failed", "error", "cancelled", "cancelled-by-user"].includes(job?.status);
+    const stopped = current.status === "STOPPED" && /^(exited|stopped)(:|$)/.test(String(app?.status || "")) && terminal;
+      await withUser(userId, tx => tx`UPDATE deployments SET
+        resource_move_source_service_id=NULL, resource_move_source_environment_uuid=NULL,
+        resource_move_expires_at=NULL, resource_move_verified_at=NULL,
+        WHERE id=${current.id}`);
+      scheduleServiceResourceReconciliation(userId, current.resource_move_source_service_id);
+      scheduleServiceResourceReconciliation(userId, current.service_id);
+      await releaseBuildSlot(userId, current.id);
+      return stopped ? current : null;
+    }
+    if (current.status === "STOPPED") {
+      if (job && !terminal) await coolify.cancelDeployment(current.resource_move_job_uuid);
+      return current;
+    }
+    const failed = ["failed", "error", "cancelled", "cancelled-by-user"].includes(job?.status);
+    const expired = new Date(current.resource_move_expires_at).getTime() <= Date.now() + 60_000;
+    if (!failed && !expired) return setStatus(userId, current.id, "STARTING");
+    if (current.resource_move_rolling_back) {
+      return setStatus(userId, current.id, "FAILED", { lastError: "resource_move_rollback_failed" });
+    }
+    // Cancellation is asynchronous. Do not rewrite provider settings while a
+    // queued/in-progress replacement could still start with the old settings.
+    if (job && !["finished", "failed", "error", "cancelled", "cancelled-by-user"].includes(job.status)) {
+      await coolify.cancelDeployment(current.resource_move_job_uuid);
+      return setStatus(userId, current.id, "STARTING");
+    }
+    if (!job) {
+      const builds = await coolify.listApplicationDeployments(current.coolify_app_uuid);
+      const active = (Array.isArray(builds) ? builds : builds?.deployments || [])
+        .find(build => ["queued", "in_progress", "running"].includes(build.status));
+      if (active) {
+        await coolify.cancelDeployment(active.deployment_uuid);
+        return setStatus(userId, current.id, "STARTING");
+      }
+    }
+    const source = await findService(userId, current.resource_move_source_service_id);
+    if (!source || !current.resource_move_source_environment_uuid) {
+      return setStatus(userId, current.id, "FAILED", { lastError: "resource_move_rollback_unavailable" });
+    }
+    await coolify.moveApplication(current.coolify_app_uuid, current.resource_move_source_environment_uuid);
+    const share = deploymentResourceShare(source, count + 1);
+    await coolify.setApplicationResourceLimits(current.coolify_app_uuid, share);
+    await withUser(userId, tx => tx`UPDATE deployments SET service_id=${source.id},
+      assigned_cpu=${share.cpus}, assigned_memory_mb=${share.memoryMb}, assigned_disk_gb=${share.diskGb},
+      resource_move_source_service_id=${current.service_id}, resource_move_expires_at=NOW() + INTERVAL '20 minutes',
+      resource_move_verified_at=NULL, resource_move_job_uuid=NULL, resource_move_rolling_back=TRUE,
+      resource_move_requires_host_proof=${share.resourcePool},
+      status='STARTING', updated_at=NOW() WHERE id=${current.id}`);
+    const restart = await coolify.restartApplication(current.coolify_app_uuid);
+    await withUser(userId, tx => tx`UPDATE deployments SET resource_move_job_uuid=${restart?.deployment_uuid || null}
+      WHERE id=${current.id}`);
+    return setStatus(userId, current.id, "STARTING", { lastError: "resource_move_rolled_back" });
+  } finally {
+    await releaseServiceMutationLocks(lock.serviceIds, lock.token);
+  }
+}
+
 export async function syncStatus(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.resource_move_source_service_id) {
+    const pending = await syncResourceMove(userId, deployment);
+    if (pending) return pending;
+  }
 
   const isService = deployment.coolify_resource_kind === "SERVICE";
   const [app, builds] = await Promise.all([
@@ -2464,6 +2567,7 @@ function cleanBuildLog(raw) {
     }));
   }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
+  const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
 }
 
 export async function listRollbackOptions(userId, deploymentId) {

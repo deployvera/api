@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+const source = readFileSync(new URL('./deployments.js', import.meta.url), 'utf8');
+const original = { id: 'deployment', service_id: 'target', coolify_app_uuid: 'app',
+  resource_move_source_service_id: 'source', resource_move_source_environment_uuid: 'old-env',
+  resource_move_requires_host_proof: true, resource_move_verified_at: new Date(),
+};
+for (const [name, overrides, jobStatus, healthy, expected] of [
+  ['queued old healthy container', {}, 'queued', true, 'STARTING'],
+  ['finished but no host proof', { resource_move_verified_at: null }, 'finished', true, 'STARTING'],
+  ['finished but unhealthy', {}, 'finished', false, 'STARTING'],
+  ['finished and proven', {}, 'finished', true, null],
+  ['nonpool move', { resource_move_verified_at: null, resource_move_requires_host_proof: false }, 'finished', true, null],
+  ['failed replacement rolls back', {}, 'failed', false, 'STARTING'],
+  ['expired queued job cancels first', { resource_move_expires_at: new Date(0) }, 'queued', true, 'STARTING'],
+  ['failed rollback stays blocked', { resource_move_rolling_back: true }, 'failed', false, 'FAILED'],
+]) {
+  const current = { ...original, ...overrides };
+  const writes = [], calls = [], reconciles = [];
+  const sync = runInNewContext(`(${syncSource})`, {
+    Date, console,
+    acquireServiceMutationLocks: async (ids, exception) => {
+      assert.deepEqual([...ids], ['target', 'source']); assert.equal(exception, 'deployment');
+      return { serviceIds: ids, token: 'lock' };
+    },
+    releaseServiceMutationLocks: async () => calls.push('unlock'),
+    findDeployment: async () => current,
+    findService: async () => ({ id: 'source' }),
+    deploymentResourceShare: () => ({ cpus: 1, memoryMb: 512, diskGb: 10, resourcePool: true }),
+    releaseBuildSlot: async () => calls.push('release-build'),
+    scheduleServiceResourceReconciliation: (_u, id) => reconciles.push(id),
+    setStatus: async (_u, _id, status) => ({ status }),
+    withUser: async (_u, task) => task(async (strings, ...values) => {
+      const sql = strings.join('?'); writes.push({ sql, values });
+      return sql.includes('count(*)') ? [{ count: 2 }] : [];
+    }),
+    coolify: {
+      getDeployment: async uuid => { assert.equal(uuid, 'replacement-job'); return { status: jobStatus }; },
+      getApplication: async () => ({}), applicationIsRunning: () => healthy,
+      cancelDeployment: async () => calls.push('cancel'),
+      moveApplication: async (_id, env) => { assert.equal(env, 'old-env'); calls.push('move-back'); },
+      setApplicationResourceLimits: async () => calls.push('limits'),
+      restartApplication: async () => { calls.push('restart'); return { deployment_uuid: 'rollback-job' }; },
+    },
+  });
+  const result = await sync('user', current);
+  assert.equal(result?.status ?? null, expected, name);
+  assert.equal(calls.at(-1), 'unlock', name);
+  const cleared = writes.some(x => x.sql.includes('resource_move_source_service_id=NULL'));
+  assert.equal(cleared, expected === null, name);
+  if (name === 'failed replacement rolls back') {
+    assert.equal(calls.slice(0, 3).join(','), 'move-back,limits,restart');
+    assert.ok(writes.some(x => x.sql.includes('resource_move_rolling_back=TRUE')));
+  }
+  if (name === 'expired queued job cancels first') assert.equal(calls.join(','), 'cancel,unlock');
+  console.log('✓ service move: ' + name);
+}
+
+const providerSource = readFileSync(new URL('./coolify.js', import.meta.url), 'utf8');
+const restartSource = providerSource.match(/export (async function restartApplication[\s\S]*?)\n\nexport const resourcePath/)[1];
+for (const buildPack of ['nixpacks', 'dockercompose']) {
+  const calls = [];
+  const restart = runInNewContext(`(${restartSource})`, {
+    getApplication: async () => ({ build_pack: buildPack }),
+  });
+  assert.equal(calls[0].path, buildPack === 'dockercompose' ? '/deploy' : '/applications/app/restart');
+}
+console.log('✓ Compose restarts regenerate all services through the Compose buildpack');

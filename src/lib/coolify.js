@@ -653,6 +653,14 @@ export const deleteApplication = (uuid) =>
   });
 
 export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });
+export async function restartApplication(uuid) {
+  const application = await getApplication(uuid);
+  // Coolify's restart-only job generates a single-app Compose file. A Compose
+  // application must regenerate all of its services, including its database.
+  if (application?.build_pack === "dockercompose") {
+  }
+  return request(`/applications/${uuid}/restart`, { method: "POST" });
+}
 
 export const resourcePath = (kind, uuid) => {
   const normalized = String(kind || "APPLICATION").toUpperCase();

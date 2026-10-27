@@ -17,6 +17,7 @@ export function serviceResourcePoolActive(service, env = process.env) {
 }
 
 export function serviceResourcePoolMutationsBlocked(service) {
+  return ["READY", "ATTACHING", "ERROR"].includes(String(service?.resource_pool_state || "")) ||
     ["ATTACHING", "ERROR"].includes(String(service?.disk_pool_state || ""));
 }
 
@@ -51,6 +52,13 @@ export function deploymentResourceShare(
   };
 
   const pooled = forcePool || serviceResourcePoolActive(service);
+  // Maintenance removes burst rights, never the parent assignment. Otherwise
+  // the periodic share reconciler erases --cgroup-parent and recovery loops.
+  const attachParent = pooled || parentRequired;
+  if (parentRequired && !forcePool && (process.env.SERVICE_RESOURCE_POOLS_ENABLED !== "true" ||
+      process.env.COOLIFY_CGROUP_PARENT_SUPPORTED !== "true")) {
+    throw new Error("RESOURCE_POOL_CONFIG_MISMATCH");
+  }
   const diskPooled = forceDiskPool || serviceDiskPoolActive(service);
   const cpus = pooled ? Number(service.cpu_limit) : divide(service.cpu_limit, 2);
   const memoryMb = pooled ? Number(service.memory_mb) : divide(service.memory_mb);
@@ -72,6 +80,8 @@ export function deploymentResourceShare(
     cpus,
     memoryMb,
     diskGb,
+    resourcePool: attachParent,
     diskPool: diskPooled,
+    ...(attachParent ? { serviceId: service.id, cgroupParent: serviceCgroupParent(service.id) } : {}),
   };
 }
