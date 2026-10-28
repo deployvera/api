@@ -847,3 +847,6 @@ export async function listApplicationNames() {
   const applications = await request("/applications");
   return (Array.isArray(applications) ? applications : []).map(app => ({uuid:app.uuid,name:app.name}));
 }
+
+/** Native reverse-proxy Basic Auth; credentials are never returned by DeployVera. */
+export const setApplicationPreviewAuth=(uuid,settings)=>request(`/applications/${uuid}`,{method:"PATCH",body:settings});

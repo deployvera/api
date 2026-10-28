@@ -2,6 +2,7 @@ import {recordLegalAcceptance} from "./legal-acceptance.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
+import { BILLING_CURRENCIES, currencyForCountry } from "./billing-region.js";
 import { internalMode } from "./internal-mode.js";
 
 /**
@@ -16,16 +17,25 @@ const CYCLES = new Set(["MONTHLY", "YEARLY"]);
 
 /** Katalog yıllık fiyatı aylık eşdeğer tutar; fatura dönem toplamını ister. */
 export function priceForBillingCycle(plan, cycle, currency = "TRY") {
+  if (!BILLING_CURRENCIES.has(currency)) throw new OrderError("INVALID_CURRENCY", "Unsupported currency");
+  const suffix = currency === "TRY" ? "" : "_" + currency.toLowerCase();
+  const monthly = plan["monthly_price" + suffix];
+  const yearly = plan["yearly_price" + suffix];
+  if (monthly == null || yearly == null || !Number.isFinite(Number(monthly)) || !Number.isFinite(Number(yearly))) throw new OrderError("PLAN_CURRENCY_UNAVAILABLE", "Bu para birimi için fiyat henüz belirlenmedi");
 }
 
 export function listPlans({ category = null, includeUnavailable = false, currency = "TRY" } = {}) {
+  if (!BILLING_CURRENCIES.has(currency)) throw new OrderError("INVALID_CURRENCY", "Unsupported currency");
   return sql`
     SELECT id, category, kind, name,
+           CASE WHEN ${currency}='USD' THEN monthly_price_usd WHEN ${currency}='EUR' THEN monthly_price_eur ELSE monthly_price END AS monthly_price,
+           CASE WHEN ${currency}='USD' THEN yearly_price_usd WHEN ${currency}='EUR' THEN yearly_price_eur ELSE yearly_price END AS yearly_price,
            ${currency}::text AS currency,
     FROM plans
     WHERE (${includeUnavailable} OR active = true)
       AND (${category}::text IS NULL OR category = ${category})
       AND (${currency} <> 'USD' OR (monthly_price_usd IS NOT NULL AND yearly_price_usd IS NOT NULL))
+      AND (${currency} <> 'EUR' OR (monthly_price_eur IS NOT NULL AND yearly_price_eur IS NOT NULL))
     ORDER BY sort_order
   `;
 }
@@ -108,8 +118,10 @@ export class OrderError extends Error {
  */
 export async function createService(
   userId,
+  { planId, billingCycle = "MONTHLY", label = null, complimentary = false, legalAcceptance = null, currency: requestedCurrency = null },
 ) {
   // Ücretsiz hizmette tutar sıfır; fatura yine kesiliyor ki kayıt kalsın.
+  if (planId === "container-free") throw new OrderError("FREE_PLAN_ENDPOINT_REQUIRED", "Ücretsiz paket tek hesaplık etkinleştirme yolunu kullanmalıdır");
   const cycle = String(billingCycle).toUpperCase();
   if (!CYCLES.has(cycle)) {
     throw new OrderError("INVALID_CYCLE", "billingCycle MONTHLY ya da YEARLY olmalı");
@@ -132,6 +144,7 @@ export async function createService(
   // fatura satırında ise dönemin tamamı tutulur; aksi hâlde yıllık sipariş
   // yanlışlıkla yalnızca tek aylık tutarla açılır.
   const [{ country }] = await withUser(userId, (tx) => tx`SELECT country FROM users`);
+  const currency = requestedCurrency ?? currencyForCountry(country);
   const baseUnitPrice = priceForBillingCycle(plan, cycle, currency);
   const now = new Date();
 

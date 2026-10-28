@@ -154,6 +154,8 @@ export function requireAdminActionReauth(req, res, next) {
 }
 
 export const counts = async () => {
+  const [[row], [eur]] = await Promise.all([sql`SELECT * FROM admin_counts()`, sql`SELECT * FROM admin_eur_invoice_totals()`]);
+  return {...row,...eur};
 };
 
 export const listUsers = ({ limit = 50, offset = 0, search = null, scope = "VERIFIED" } = {}) =>
@@ -266,6 +268,8 @@ export async function getInvoice(invoiceId) {
 export const listPlansAll = () => sql`SELECT * FROM admin_list_plans()`;
 
 export async function updatePlan(planId, input) {
+  for(const key of ["monthlyPriceEur","yearlyPriceEur"]) if(input[key]!=null && (typeof input[key]!=="number" || !Number.isFinite(input[key]) || input[key]<0)) throw new Error("Invalid EUR price");
+  const [plan] = await tx`
     SELECT * FROM admin_update_plan(
       ${planId}, ${input.monthlyPrice}, ${input.yearlyPrice},
       ${input.monthlyPriceUsd}, ${input.yearlyPriceUsd}, ${input.active},
@@ -273,7 +277,12 @@ export async function updatePlan(planId, input) {
       ${input.appQuota ?? null}
     )
   `;
+  if (Object.hasOwn(input,"monthlyPriceEur") || Object.hasOwn(input,"yearlyPriceEur")) {
+    const [updated] = await tx`SELECT * FROM admin_set_plan_eur(${planId},${Object.hasOwn(input,"monthlyPriceEur")?input.monthlyPriceEur:plan.monthly_price_eur},${Object.hasOwn(input,"yearlyPriceEur")?input.yearlyPriceEur:plan.yearly_price_eur})`;
+    return updated;
+  }
   return plan;
+  });
 }
 
 export async function setServiceStatus(serviceId, status) {

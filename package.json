@@ -6,6 +6,7 @@
     "test:iyzico": "node src/lib/iyzico.smoke.mjs",
     "test:payments": "node src/lib/payment-lifecycle.integration.mjs",
     "test:founder": "node src/lib/founder-offer.smoke.mjs",
+    "test:currencies": "node src/lib/pricing.smoke.mjs && node src/lib/billing-currency.integration.mjs",
     "test:legal": "node src/lib/legal-acceptance.smoke.mjs && node src/lib/legal-billing.integration.mjs",
     "test:free-service": "node src/lib/free-service-guard.smoke.mjs",
     "test:pricing": "node src/lib/pricing.smoke.mjs",
