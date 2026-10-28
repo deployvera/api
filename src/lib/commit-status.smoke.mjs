@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {commitRelation} from './commit-relation.js';
 const text=fs.readFileSync(new URL('./deployments.js',import.meta.url),'utf8');
+const source=text.match(/export (async function deploymentCommitStatus[\s\S]*?\n})/)[1];
 class DeployError extends Error {constructor(code){super(code);this.code=code;}}
  findDeployment:async(user)=>user===owner?{branch:'main',last_deployed_at:'fixture'}:null,
  redisClient:{get:async()=>null,set:async()=>{}},
