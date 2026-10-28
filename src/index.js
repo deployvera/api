@@ -2301,6 +2301,8 @@ router.delete("/gitlab", requireAuth, requirePrivilegedAccountUnlock, requireAcc
 
 router.get("/gitea/status", requireAuth, async (req, res) => {
   try {
+    const connectorAllowed = giteaOAuth.isConfigured() && await internalGiteaConnectorAllowed(req.user.id);
+    if (!connectorAllowed) return res.json({status:"ok",gitea:{configured:false,connected:false,connectorAllowed:false,autoDeployAvailable:false}});
     res.json({ status: "ok", gitea: {
       ...await giteaOAuth.status(req.user.id), connectorAllowed,
       autoDeployAvailable: connectorAllowed && giteaOAuth.autoDeployConfigured(),
@@ -2311,6 +2313,9 @@ router.get("/gitea/status", requireAuth, async (req, res) => {
 
 async function requireGiteaConnector(req, res, next) {
   try {
+    if (!(await internalGiteaConnectorAllowed(req.user.id))) {
+      return res.status(403).json({status:"Gitea access is not enabled for this account",code:"INTERNAL_GIT_ACCESS_FORBIDDEN"});
+    }
     if (!giteaOAuth.isConfigured()) {
       return res.status(503).json({ status: "Gitea is not configured", code: "GITEA_NOT_CONFIGURED" });
     }

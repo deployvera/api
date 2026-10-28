@@ -154,7 +154,12 @@ async function legacyOAuthAllowed(userId) {
   return result?.allowed === true;
 }
 
+async function assertConnectorAllowed(userId) {
+  if (!(await legacyOAuthAllowed(userId))) throw new GiteaOAuthError("INTERNAL_GIT_ACCESS_FORBIDDEN");
+}
+
 export async function startOAuth(userId, allowLegacyAccess = false) {
+  await assertConnectorAllowed(userId);
   if (!isConfigured()) throw new GiteaOAuthError("GITEA_NOT_CONFIGURED");
   const granularScopes = await supportsGranularScopes();
   // Older Gitea grants full account access: require connector permission and
@@ -179,6 +184,7 @@ export async function completeOAuth(code, state, expectedUserId) {
   if (!code || !state) throw new GiteaOAuthError("GITEA_OAUTH_FAILED");
   const userId = await redisClient.sendCommand(["GETDEL", `gitea:oauth:${state}`]);
   if (!userId || !expectedUserId || String(userId) !== String(expectedUserId)) throw new GiteaOAuthError("GITEA_STATE_INVALID");
+  await assertConnectorAllowed(userId);
   const tokens = await exchange(String(code));
   const { payload: account } = await request("/user", tokens.access_token);
   await saveConnection(userId, tokens, account);
@@ -186,6 +192,7 @@ export async function completeOAuth(code, state, expectedUserId) {
 }
 
 async function validToken(userId) {
+  await assertConnectorAllowed(userId);
   const current = await connection(userId);
   const currentToken = current ? decrypt(current.access_token, "gitea_connections.access_token") : null;
   if (!current || !currentToken) throw new GiteaOAuthError("GITEA_NOT_CONNECTED");
@@ -266,6 +273,7 @@ export async function status(userId) {
  * PAT scopes are supported by older Gitea versions that lack granular OAuth scopes.
  */
 export async function connectWithPersonalToken(userId, rawToken) {
+  await assertConnectorAllowed(userId);
   const token = String(rawToken || "").trim();
   if (!ORIGIN) throw new GiteaOAuthError("GITEA_NOT_CONFIGURED");
   if (token.length < 20 || token.length > 500 || /\s/.test(token)) {
@@ -331,6 +339,7 @@ export async function repositoryCloneUrl(userId, repositoryId) {
   return url.toString();
 }
 
+export async function cloneRepository(userId, repositoryId, authorization, operation, { method, body, signal, protocol }) {
   if (!validCloneAuthorization(authorization, userId, repositoryId)) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
   if (method === "GET") url.searchParams.set("service", "git-upload-pack");
     headers: { Authorization: `Basic ${Buffer.from(`${row.gitea_username}:${token}`).toString("base64")}`,
