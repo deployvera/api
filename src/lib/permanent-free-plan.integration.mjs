@@ -17,11 +17,14 @@ try{
  const claims=await Promise.all(Array.from({length:6},()=>asUser(owner,tx=>tx`SELECT * FROM public_free_service_create('Permanent free')`)));
  assert.equal(new Set(claims.map(r=>r[0].id)).size,1,'atomic one free service per verified account');
  assert.equal((await sql`SELECT count(*)::int n FROM invoices WHERE user_id=${owner}`)[0].n,0,'no invoice, card or billing event');
+ assert.equal((await sql`SELECT active FROM plans WHERE id='container-basic'`)[0].active,true);
  await sql`UPDATE services SET started_at=NOW()-interval '1 year' WHERE id=${service.id}`;
  const due=await sql`SELECT * FROM billing_services_due(365)`;assert.equal(due.some(s=>s.id===service.id),false,'permanent free service does not renew into an invoice');
  const attempts=await Promise.allSettled(Array.from({length:6},()=>reserve(owner,service)));
+ assert.equal(attempts.filter(r=>r.status==='fulfilled').length,1,'one concurrent deployment slot');
  for(const r of attempts.filter(r=>r.status==='rejected'))assert.equal(r.reason.code,'QUOTA_EXCEEDED');
  await sql`DELETE FROM deployment_capacity_reservations WHERE service_id=${service.id}`;
+ for(let i=0;i<1;i++)await asUser(owner,tx=>tx`INSERT INTO deployments(service_id,user_id,name,repo_url,branch,port,status)VALUES(${service.id},${owner},${'app-'+i},'https://github.com/example/app','main',3000,'QUEUED')`);
  await assert.rejects(reserve(owner,service),{code:'QUOTA_EXCEEDED'});
  assert.equal((await asUser(other,tx=>tx`SELECT * FROM services WHERE id=${service.id}`)).length,0,'tenant isolation');
 }finally{for(const id of ids)await sql`DELETE FROM users WHERE id=${id}`;await sql.end()}
