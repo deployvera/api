@@ -2441,8 +2441,6 @@ router.post("/deployments/repository-branches", requireAuth, deploymentProviderR
 
 router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
   try {
-    if (!deployment) {
-      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -2545,6 +2543,10 @@ router.get("/deployments/:id/rollback-options", requireAuth, requirePrivilegedAc
   } catch (error) {
     deployErrorResponse(res, error);
   }
+});
+
+router.get("/deployments/:id/commit-status", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  catch (error) { deployErrorResponse(res, error); }
 });
 
 /** Bağlı kaynak sağlayıcısındaki dalın son commit'leri. */

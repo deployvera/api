@@ -250,6 +250,13 @@ export const listAudit = async (limit = 100) => {
 export const listServices = ({ limit = 100, offset = 0, status = null } = {}) =>
   sql`SELECT * FROM admin_list_services(${limit}, ${offset}, ${status})`;
 
+export const listDeployments = async ({ limit = 100, offset = 0, liveOnly = false } = {}) => {
+  const rows = await sql`SELECT * FROM admin_list_deployments(${limit}, ${offset}, ${liveOnly})`;
+  if (!rows.length) return rows;
+  const states = await sql`SELECT * FROM admin_deployment_release_evidence(${rows.map(row => row.id)}::uuid[])`;
+  const evidence = new Map(states.map(row => [row.id, row.latest_build]));
+  return rows.map(row => ({ ...row, latest_build: evidence.get(row.id) ?? null }));
+};
 
 export const listDatabases = () => sql`SELECT * FROM admin_database_inventory()`;
 

@@ -58,6 +58,7 @@ export const profileForResponse = (
   has_identity_record: Boolean(user.social_security_number),
   email_verified: user.email_verified,
   phone_verified: user.phone_verified,
+  discount_percent: Number(user.discount_percent ?? 0),
   build_failure_notifications: user.build_failure_notifications,
   created_at: user.created_at,
 });

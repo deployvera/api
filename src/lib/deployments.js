@@ -6,6 +6,8 @@ import { buildTriggerSources } from "./build-trigger-store.js";
 import crypto from "crypto";
 import { withUser } from "./db-context.js";
 import { findService, listDeployments } from "./services.js";
+import { releaseEvidence } from "./release-evidence.js";
+import { commitRelation } from "./commit-relation.js";
 import * as coolify from "./coolify.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
@@ -1220,6 +1222,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
       reservation.effectiveCount,
     );
       coolify.getApplication(deployment.coolify_app_uuid),
+    ]);
     if (!sourceEnvironmentUuid) {
     }
     const targetEnvironment = await coolify.ensureProjectEnvironment(targetProjectUuid);
@@ -1288,11 +1291,13 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
       WHERE d.id = ${deploymentId}
       FOR UPDATE OF d
     `;
+    becameLive = status === "LIVE" && before?.status !== "LIVE" && extra.published === true;
     becameBuilding = status === "BUILDING" && before?.status !== "BUILDING";
     await tx`
       UPDATE deployments
       SET status = ${status},
           last_error = ${extra.lastError ?? null},
+          latest_build = CASE WHEN ${TRANSITIONAL.has(status) && extra.preserveAttempt !== true} THEN NULL ELSE latest_build END,
           -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
           -- gerçekten yayına çıkıldığında güncellenmeli.
           last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
@@ -1831,7 +1836,6 @@ export async function getDeploymentBuildSettings(userId, deploymentId) {
   assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
   const lock = await acquireServiceMutationLocks([deployment.service_id]);
   try {
-    await coolify.setApplicationBuildSettings(deployment.coolify_app_uuid, settings, deployment.exposure === "PRIVATE" ? "" : application.fqdn);
       }
     }
     const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
@@ -2260,6 +2264,7 @@ export async function syncStatus(userId, deploymentId) {
     if (pending) return pending;
   }
 
+  const updateStatus = (status, extra = {}) => setStatus(userId, deploymentId, status, { ...extra, preserveAttempt: true });
   const isService = deployment.coolify_resource_kind === "SERVICE";
   const [app, builds] = await Promise.all([
     coolify.getResource(deployment.coolify_resource_kind, deployment.coolify_app_uuid),
@@ -2275,6 +2280,11 @@ export async function syncStatus(userId, deploymentId) {
   // Liste en yeniden eskiye geliyor.
   const latest = list[0];
   const build = String(latest?.status || "").toLowerCase();
+  const evidence = releaseEvidence(list);
+  if (!isService && latest) await withUser(userId, tx => tx`
+      last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
+      OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
+  `);
 
   const confirmRuntimeFailure = (reason) => runtimeFailureConfirmed(
     redisClient, deploymentId, latest, reason,
@@ -2285,9 +2295,11 @@ export async function syncStatus(userId, deploymentId) {
 
   if (build === "queued") {
     await confirmRuntimeFailure(null);
+    return updateStatus("QUEUED");
   }
   if (build === "in_progress" || build === "running") {
     await confirmRuntimeFailure(null);
+    return updateStatus("BUILDING");
   }
 
   if (build === "failed" || build === "error") {
@@ -2305,11 +2317,13 @@ export async function syncStatus(userId, deploymentId) {
       if (retryAccepted === "OK") {
         try {
           await recordEvent(userId, deploymentId, "SOURCE_RETRY", "QUEUED", buildId);
+          return updateStatus("QUEUED", { lastError: null });
         } catch (error) {
           console.warn(`[deploy] kaynak aktarımı otomatik tekrar başlatılamadı (${deploymentId}): ${error.message}`);
         }
       }
     }
+    return updateStatus("FAILED", {
       lastError: diagnosis.code === "source_transfer" ? "source_transfer" : latest?.status ?? null,
     });
   }
@@ -2322,11 +2336,14 @@ export async function syncStatus(userId, deploymentId) {
   const hasPublishedBuild = list.some((entry) => String(entry.status || "").toLowerCase() === "finished");
   if (!isService && !deployment.last_deployed_at && !hasPublishedBuild) {
     if (["cancelled", "cancelled-by-user"].includes(build)) {
+      return updateStatus("STOPPED");
     }
     if (!latest) {
       const falseRuntimeFailure = ["runtime_unhealthy", "runtime_crash_loop", "runtime_restarting"].includes(deployment.last_error);
       if (deployment.status === "STOPPED" || (deployment.status === "FAILED" && !falseRuntimeFailure)) return deployment;
+      return updateStatus("QUEUED");
     }
+    return updateStatus("STARTING");
   }
 
   // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
@@ -2337,20 +2354,25 @@ export async function syncStatus(userId, deploymentId) {
     const crashLoop = Number(app?.restart_count || 0) >= 3 || app?.restart_limit_reached === true;
     const confirmed = crashLoop && await confirmRuntimeFailure("runtime_crash_loop");
     if (!crashLoop) await confirmRuntimeFailure(null);
+    return updateStatus(confirmed ? "FAILED" : "STARTING", {
       lastError: confirmed ? "runtime_crash_loop" : "runtime_restarting",
     });
   }
   if (runtime === "starting" || (runtime === "running" && health === "starting")) {
     await confirmRuntimeFailure(null);
+    return updateStatus("STARTING");
   }
   if (runtime === "unhealthy" || health === "unhealthy") {
     await releaseBuildSlot(userId, deploymentId);
     if (!await confirmRuntimeFailure("runtime_unhealthy")) {
+      return updateStatus("STARTING");
     }
+    return updateStatus("FAILED", { lastError: "runtime_unhealthy" });
   }
   await confirmRuntimeFailure(null);
   if (coolify.applicationIsRunning(app)) {
     await releaseBuildSlot(userId, deploymentId);
+    if (isService || build === "finished") await withUser(userId, (tx) => tx`
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
       WHERE id = (
         SELECT id FROM deployment_events
@@ -2358,6 +2380,7 @@ export async function syncStatus(userId, deploymentId) {
         ORDER BY created_at DESC LIMIT 1
       )
     `);
+    const deployedAt = isService && deployment.status !== "LIVE" ? new Date() : evidence.publishedAt;
   }
   return findDeployment(userId, deploymentId);
 }
@@ -2605,18 +2628,27 @@ export async function listRollbackOptions(userId, deploymentId) {
   // bağlanma hatası verirken aynı kaydın deploy işlemi çalışıyordu.
   await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
+  const ref = commitRef && /^[a-f\d]{7,40}$/i.test(commitRef) ? commitRef : deployment.branch;
   try {
     if (provider === "GITHUB") {
+      return await github.listRepositoryCommits(userId, deployment.repo_url, ref, 50);
     }
     if (provider === "GITLAB") {
+      return await gitlab.listRepositoryCommits(userId, deployment.source_project_id, ref, 50);
     }
     if (provider === "GITEA_OAUTH") {
+      return await giteaOAuth.listRepositoryCommits(userId, deployment.source_project_id, ref, 50);
     }
+    return await gitea.listRepositoryCommits(deployment.repo_url, ref, 50);
   } catch (error) {
     if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof gitea.GiteaError || error instanceof giteaOAuth.GiteaOAuthError) {
     }
     throw error;
   }
+}
+
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 }
 
 /** Kullanıcının yetkili kaynak sağlayıcısından gerçek dal listesini getirir. */
