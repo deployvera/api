@@ -68,6 +68,7 @@ export async function getProfile(userId, options = {}) {
     const [user] = await tx`
       SELECT id, email, name, surname, phone, address, city, country, zip,
              role, status, birthdate, gender, social_security_number,
+             build_failure_notifications, founder_discount_percent AS discount_percent
       FROM users
     `;
     return user ? profileForResponse(user, options) : null;
