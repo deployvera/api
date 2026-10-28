@@ -46,6 +46,7 @@ import {
   clearRefreshCookie,
 } from "./lib/cookies.js";
 
+import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
@@ -231,6 +232,7 @@ const PRIVATE_HOST =
 function isAllowedOrigin(origin) {
   if (!origin) return false;
   if (CORS_ORIGINS.includes(origin)) return true;
+  if (isLocalDevelopmentOrigin(origin)) return true;
   if (!ALLOW_PRIVATE) return false;
 
   try {
@@ -890,6 +892,8 @@ router.post(
       return createdUser;
     });
 
+    recordServerJourney(newUser.id, "registration_submit");
+
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
     // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
@@ -1542,7 +1546,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
 
-  try {
   } catch (error) {
   }
 });
@@ -1568,7 +1571,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-  } catch (error) {
   }
 });
 

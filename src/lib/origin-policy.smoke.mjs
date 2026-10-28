@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./origin-policy.js";
+
+for (const origin of ["http://localhost:5173", "http://localhost:5174", "http://127.0.0.1:5196", "https://localhost:3000", "http://[::1]:5173"]) assert.equal(isLocalDevelopmentOrigin(origin), true, origin);
+for (const origin of ["null", "file://localhost", "https://localhost.evil.test", "http://evil.localhost:5173", "https://localhost@evil.test", "http://192.168.1.6:5173", "http://localhost:5173/path", "http://localhost:5173?foo=1"]) assert.equal(isLocalDevelopmentOrigin(origin), false, origin);
+
+// Exercise the production allowlist wrapper with private-network mode disabled.
+const originFunction = appSource.slice(appSource.indexOf("function isAllowedOrigin("), appSource.indexOf("app.use((req, res, next) => {\n  const origin = req.headers.origin;"));
+const allows = new Function("CORS_ORIGINS", "ALLOW_PRIVATE", "PRIVATE_HOST", "isLocalDevelopmentOrigin", `${originFunction}; return isAllowedOrigin;`)(["https://deployvera.com"], false, /never/, isLocalDevelopmentOrigin);
+assert.equal(allows("http://localhost:5173"), true);
+assert.equal(allows("https://deployvera.com"), true);
+assert.equal(allows("https://attacker.apps.deployvera.com"), false);
 
 const check = (overrides) => shouldRejectBrowserOrigin({
   origin: "https://evil.apps.deployvera.com",
