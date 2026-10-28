@@ -57,6 +57,7 @@ import {
   listPlans,
   findPlan,
   listServices,
+  createFreeService,
   findService,
   createService,
   createInternalProject,
@@ -881,7 +882,6 @@ router.post(
     });
 
 
-
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
     // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
     // yani OTP adımı tamamen atlanabilirdi. Oturum doğrulamadan sonra başlar.
@@ -1508,7 +1508,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
 
-
 /**
  */
 
@@ -1530,20 +1529,18 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-  }
 });
+
+  try {
+});
+
 
 
   try {
-  } catch (error) {
+    }
   }
 });
 
-
-});
-});
-});
-});
 });
 
   try {

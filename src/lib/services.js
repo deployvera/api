@@ -218,3 +218,6 @@ export async function listDeployments(userId, serviceId = null) {
   );
   return rows.map(deploymentNetworkMetadata);
 }
+
+  return service;
+}

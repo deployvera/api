@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import postgres from 'postgres';
+import fs from 'node:fs';
+import vm from 'node:vm';
+if(process.env.NODE_ENV!=='test'||process.env.DB_HOST!=='127.0.0.1'||process.env.DB_NAME!=='deployvera_freemium_release')throw Error('Disposable local test database required');
+const sql=postgres({host:process.env.DB_HOST,port:Number(process.env.DB_PORT),username:process.env.DB_USER,password:process.env.DB_PASSWORD,database:process.env.DB_NAME});
+const ids=[];
+const asUser=(id,fn)=>sql.begin(async tx=>{await tx`SET LOCAL ROLE hosting_app`;await tx`SELECT set_config('app.user_id',${id},true)`;return fn(tx)});
+const source=fs.readFileSync(new URL('./deployments.js',import.meta.url),'utf8');
+class DeployError extends Error{constructor(code,message){super(message);this.code=code}}
+const reserve=vm.runInNewContext('('+source.match(/(async function reserveCapacity[\s\S]*?)\nasync function releaseCapacity/)[1]+')',{withUser:asUser,DeployError});
+try{
+ for(const verified of [true,false]){const[u]=await sql`INSERT INTO users(email,password,status,email_verified)VALUES(${`free-${crypto.randomUUID()}@example.test`},'fixture','ACTIVE',${verified})RETURNING id`;ids.push(u.id)}
+ const[owner,other]=ids;
+ await assert.rejects(asUser(other,tx=>tx`SELECT * FROM public_free_service_create(NULL)`),/FREE_EMAIL_REQUIRED/);
+ const claims=await Promise.all(Array.from({length:6},()=>asUser(owner,tx=>tx`SELECT * FROM public_free_service_create('Permanent free')`)));
+ assert.equal(new Set(claims.map(r=>r[0].id)).size,1,'atomic one free service per verified account');
+ assert.equal((await sql`SELECT count(*)::int n FROM invoices WHERE user_id=${owner}`)[0].n,0,'no invoice, card or billing event');
+ await sql`UPDATE services SET started_at=NOW()-interval '1 year' WHERE id=${service.id}`;
+ const due=await sql`SELECT * FROM billing_services_due(365)`;assert.equal(due.some(s=>s.id===service.id),false,'permanent free service does not renew into an invoice');
+ const attempts=await Promise.allSettled(Array.from({length:6},()=>reserve(owner,service)));
+ for(const r of attempts.filter(r=>r.status==='rejected'))assert.equal(r.reason.code,'QUOTA_EXCEEDED');
+ await sql`DELETE FROM deployment_capacity_reservations WHERE service_id=${service.id}`;
+ await assert.rejects(reserve(owner,service),{code:'QUOTA_EXCEEDED'});
+ assert.equal((await asUser(other,tx=>tx`SELECT * FROM services WHERE id=${service.id}`)).length,0,'tenant isolation');
+}finally{for(const id of ids)await sql`DELETE FROM users WHERE id=${id}`;await sql.end()}
