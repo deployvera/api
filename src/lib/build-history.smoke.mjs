@@ -1,0 +1,6 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import {runInNewContext} from 'node:vm';
+let requested;
+await list('owner','project',{skip:'30',take:'10'});assert.equal(requested.skip,30);assert.equal(requested.take,10);
+await list('owner','project',{skip:-4,take:1000});assert.equal(requested.skip,0);assert.equal(requested.take,100);
+console.log('✓ provider build pagination is bounded and offsets are preserved');

@@ -2567,6 +2567,9 @@ function cleanBuildLog(raw) {
 }
 
 /** Bir dağıtımın derleme geçmişi. Kayıt metinleri listede taşınmıyor. */
+export async function listBuilds(userId, deploymentId, page = {}) {
+  const skip = Math.max(0, Math.min(1_000_000_000, Math.trunc(Number(page.skip) || 0)));
+  const take = Math.max(1, Math.min(100, Math.trunc(Number(page.take) || 20)));
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
@@ -2574,6 +2577,7 @@ function cleanBuildLog(raw) {
     const events = await withUser(userId, (tx) => tx`
       SELECT * FROM deployment_events
       WHERE deployment_id = ${deploymentId}
+      ORDER BY created_at DESC, id DESC LIMIT ${take} OFFSET ${skip}
     `);
     return events.map((event) => ({
       id: `event:${event.id}`,
