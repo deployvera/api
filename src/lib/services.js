@@ -1,3 +1,4 @@
+import {recordLegalAcceptance} from "./legal-acceptance.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
@@ -162,6 +163,7 @@ export async function createService(
       ? 0
       : Math.round(baseUnitPrice * (1 - discountPercent / 100) * 100) / 100;
 
+    const created = await tx`
       INSERT INTO services (
         user_id, plan_id, label, status, billing_cycle, unit_price, currency,
         cpu_limit, memory_mb, disk_gb, app_quota, discount_percent,
@@ -175,6 +177,8 @@ export async function createService(
       )
       RETURNING *
     `;
+    await recordLegalAcceptance(tx,userId,"SERVICE_PAID",legalAcceptance,created[0].id,{planId,billingCycle:cycle,unitPrice,currency});
+    return created;
   });
 
   return rows[0];
@@ -219,5 +223,10 @@ export async function listDeployments(userId, serviceId = null) {
   return rows.map(deploymentNetworkMetadata);
 }
 
+export async function createFreeService(userId, label = null, legalAcceptance = null) {
+ return withUser(userId,async tx=>{
+  const [service]=await tx`SELECT * FROM public_free_service_create(${label})`;
+  await recordLegalAcceptance(tx,userId,"SERVICE_FREE",legalAcceptance,service.id,{planId:service.plan_id,unitPrice:0});
   return service;
+ });
 }
