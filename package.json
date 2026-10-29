@@ -18,6 +18,7 @@
     "test:connector": "node src/lib/connector-pilot.integration.mjs",
     "test:security": "node src/lib/activity.smoke.mjs && node src/lib/tenant-isolation.smoke.mjs",
     "db:migrate": "sh scripts/migrate.sh",
+    "db:migrate:remote": "node scripts/migrate-remote.mjs",
   },
   "keywords": [],
   "author": "",

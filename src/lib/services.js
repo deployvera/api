@@ -198,9 +198,12 @@ export async function createService(
 }
 
 /** Dönem sonunda kapanmak üzere iptal. Kaynaklar hemen silinmez. */
+export async function cancelService(userId, serviceId, expectedStatus = null) {
   const rows = await withUser(userId, (tx) => tx`
     UPDATE services
     SET status = 'CANCELLED', cancelled_at = NOW(), updated_at = NOW()
+    WHERE id = ${serviceId} AND status IN ('PENDING', 'PROVISIONING', 'ACTIVE', 'SUSPENDED')
+      AND (${expectedStatus}::text IS NULL OR status::text=${expectedStatus})
     RETURNING *
   `);
   return rows[0];

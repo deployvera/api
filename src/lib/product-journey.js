@@ -1,3 +1,4 @@
+import {MEASUREMENT_POLICY_VERSION,measurementAllowedForUser} from "./measurement-consent.js";
 import crypto from "crypto";
 import sql from "../config/db.js";
 
@@ -25,6 +26,7 @@ export class ProductJourneyError extends Error {
 }
 
 export function validateJourneyEvent(input) {
+  if (!input || input.consent !== true || input.policyVersion !== MEASUREMENT_POLICY_VERSION) {
     throw new ProductJourneyError("MEASUREMENT_CONSENT_REQUIRED", "Measurement consent is required");
   }
   if (!uuid.test(String(input.id || "")) || !uuid.test(String(input.sessionId || ""))) {
@@ -69,6 +71,7 @@ export async function recordJourneyEvent(input, userId = null, source = "browser
 
 /** Ölçüm hiçbir zaman ürünün asıl işini engellemez. */
 export function recordServerJourney(userId, step, state = "completed") {
+  void measurementAllowedForUser(userId).then(allowed=>allowed?recordJourneyEvent({step,state},userId,"server"):false).catch((error) => {
     console.warn(`[journey] ${step}/${state} kaydedilemedi: ${error.message}`);
   });
 }

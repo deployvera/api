@@ -218,6 +218,7 @@ async function remindExpiringComplimentaryServices() {
     const reminded = await remindOverdue();
     const complimentaryReminded = await remindExpiringComplimentaryServices();
     const complimentarySuspended = await suspendExpiredComplimentaryServices();
+    await sql`SELECT journey_prune_events()`;
     const [{ cleanup_stale_unverified_users: staleUsersDeleted }] = await sql`
       SELECT cleanup_stale_unverified_users(NOW() - interval '72 hours')
     `;
