@@ -1,4 +1,5 @@
 import sql from '../config/db.js';
+import {withUser} from './db-context.js';
 import { listApplicationNames } from './coolify.js';
 let applicationNamesCache = null;
 async function applicationNames() {
@@ -44,4 +45,18 @@ export function buildResourceUsageReport(data, inventory) {
 export async function resourceUsageReport(adminId,range='24h') {
   const inventory=await sql`SELECT * FROM admin_resource_inventory(${adminId}::uuid)`;
   return buildResourceUsageReport({...data,applicationNames:names},inventory);
+}
+
+// Customer reports are built from their own RLS inventory and never expose host/other-tenant data.
+  const report=buildResourceUsageReport(data,owned);
+  return {
+    range:report.range,intervalMinutes:report.intervalMinutes,latestAt:report.latestAt,stale:report.stale,cpuCount:report.cpuCount,
+    resources:report.resources.map(r=>({id:r.resource_id,serviceId:r.service_id,name:r.name,kind:r.resource_kind,status:r.status,current:r.current,timeline:r.timeline,averageCpuPercent:r.averageCpuPercent,averageMemoryMb:r.averageMemoryMb,peakCpuPercent:r.peakCpuPercent,peakMemoryMb:r.peakMemoryMb})),
+  };
+}
+export async function customerResourceUsage(userId,range='24h') {
+    const inventory=await tx`
+      SELECT d.id AS resource_id,d.service_id,d.user_id,d.name,d.status,coalesce(d.coolify_resource_kind,'APPLICATION')::text AS resource_kind,
+      UNION ALL
+      SELECT md.id,md.service_id,md.user_id,md.name,md.status,md.engine::text,md.coolify_uuid::text,ARRAY[md.coolify_uuid]
 }
