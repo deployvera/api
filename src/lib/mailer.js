@@ -525,6 +525,7 @@ ${panelUrl}
 
 }
 
+  const tr = lang !== "en";
     ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
     : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
 
