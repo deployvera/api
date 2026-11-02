@@ -12,6 +12,8 @@ export function validateInitialEnv(entries) {
     if (/^(?:COOLIFY_|NIXPACKS_|DEPLOYVERA_)/i.test(key)) throw new Error("ENV_KEY_RESERVED");
     bytes += Buffer.byteLength(key + value);
     if (bytes > 65536) throw new Error("ENV_TOO_MANY");
+    if (entry.buildTime !== undefined && typeof entry.buildTime !== "boolean") throw new Error("ENV_SCOPE_INVALID");
     seen.add(key);
+    return { key, value, ...(entry.buildTime !== undefined ? {buildTime:entry.buildTime} : {}) };
   });
 }

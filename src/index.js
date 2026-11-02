@@ -907,6 +907,7 @@ router.post(
 
     recordServerJourney(newUser.id, "registration_submit");
 
+    });
   } catch (error) {
     res.status(500).json({ status: "Error registering user", error: error.message });
   }
@@ -1616,41 +1617,9 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
     });
-
-
-    /*
-     * Bildirim gönderimi siparişi bloklamıyor; hata günlüğe düşer.
-     *
-     * Faturayı olduğu gibi geçiyoruz. Bir dönem hizmetle birleştirilip
-     * gönderiliyordu (`{...service, ...invoice}`); iki nesnede de id,
-     * status ve currency olduğu için hangisinin kazandığı yayılma
-     * sırasına bakıyordu — şablonun ihtiyacı olan alanların hepsi zaten
-     * faturada.
-     */
-    void notifyInvoice(req.user.email, invoice, {
-      paid: invoice.paid,
-      lang: req.body.lang,
-      theme: req.body.theme,
-    });
-
-    // Ödendiyse hizmet etkinleşti; güncel hâlini döndürüyoruz.
-    const current = (await findService(resourceUserId(req), service.id)) ?? service;
-
-    res.status(201).json({
-      status: "Service created",
-      service: current,
-      invoice: { id: invoice.id, number: invoice.number, total: invoice.total, paid: invoice.paid },
-      complimentary,
-    });
   } catch (error) {
     if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({
-        status: error.message,
-        code: error.code,
-        missingFields: error.missingFields,
-      });
     }
-    if (error instanceof OrderError) {
       return res.status(400).json({ status: error.message, code: error.code });
     }
     console.error("[order] sipariş oluşturulamadı:", error);
@@ -2529,7 +2498,16 @@ router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUn
   }
 });
 
+/** Seçili dalda yapılan push'ların otomatik olarak yayınlanmasını aç/kapat. */
+router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["enabled"]), async (req, res) => {
+  if (typeof req.body.enabled !== "boolean") {
+    return res.status(400).json({ status: "enabled must be boolean", code: "AUTO_DEPLOY_INVALID" });
+  }
   try {
+    res.json({ status: "Auto-deploy updated", deployment: await setAutoDeploy(resourceUserId(req), req.params.id, req.body.enabled) });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
 });
 
 router.get("/deployments/:id/build-settings", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
@@ -2702,10 +2680,16 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
   }
 });
 
+  try {res.json({deployment:await applyRuntimeEnvironment(resourceUserId(req),req.params.id)});}
+  catch(error){deployErrorResponse(res,error);}
+});
+
   try {
+    const result = await setEnvVar(resourceUserId(req), req.params.id, req.body.key, req.body.value, req.body.buildTime);
     // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
     res.status(201).json({
       status: "Environment variable saved",
+      ...result,
       key: req.body.key,
     });
   } catch (error) {

@@ -724,6 +724,7 @@ const installationId = (value) => {
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
     if (phpVersion) await coolify.setEnv(appUuid, "DEPLOYVERA_PHP_VERSION", phpVersion);
     for (const entry of initialEnv) {
+      try { await coolify.setEnv(appUuid, entry.key, entry.value, { ...environmentScope(entry.key, entry.buildTime).options, is_multiline: entry.value.includes("\n") }); }
       catch { throw new DeployError("ENV_WRITE_FAILED", "Başlangıç ortam değişkenleri kaydedilemedi"); }
     }
     if (installCommand || buildCommand || startCommand) {
@@ -1050,6 +1051,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
       if (typeof env?.key !== "string" || typeof env?.value !== "string") {
         throw new DeployError("SOURCE_MIGRATION_ENV_COPY_FAILED", "Mevcut ortam değişkenleri güvenle kopyalanamadı");
       }
+      await coolify.setEnv(candidateUuid, env.key, env.value, {is_buildtime:env.is_buildtime===true,is_runtime:env.is_runtime!==false,is_literal:env.is_literal??true,is_multiline:env.is_multiline??env.value.includes("\n")});
     }
     const candidateApplication = await coolify.getApplication(candidateUuid);
     const candidateDomains = migrationDomains(candidateApplication, { domain: null, custom_domain: null });
@@ -1476,6 +1478,24 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   return setStatus(userId, deploymentId, "QUEUED");
 }
 
+/** Apply runtime-only environment changes without restarting linked databases. */
+export async function applyRuntimeEnvironment(userId, deploymentId) {
+  const deployment=await findDeployment(userId,deploymentId);
+  if(!deployment)throw new DeployError("DEPLOYMENT_NOT_FOUND","Dağıtım bulunamadı");
+  assertServiceOperable(deployment);
+  if(deployment.coolify_resource_kind==="SERVICE")throw new DeployError("ENV_RUNTIME_UNSUPPORTED","Bu kaynak için yeniden dağıtımı kullanın");
+  const lock=await acquireServiceMutationLocks([deployment.service_id]);
+  try {
+    const jobs=Array.isArray(history)?history:history?.deployments??[];
+    if(jobs.some(j=>["queued","in_progress","running"].includes(j.status)))throw new DeployError("BUILD_IN_PROGRESS","Bu uygulamada işlem sürüyor");
+    const {admitManualBuild}=await import("./manual-build-admission.js");
+    await admitManualBuild(userId,async()=>{
+    });
+    await recordEvent(userId,deploymentId,"RESTART").catch(()=>{});
+    return await setStatus(userId,deploymentId,"QUEUED");
+  } finally {await releaseServiceMutationLocks(lock.serviceIds,lock.token);}
+}
+
 /**
  * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
  * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
@@ -1876,8 +1896,11 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
     if (builds.some(build => ["queued", "in_progress"].includes(String(build.status).toLowerCase()))) throw new DeployError("BUILD_IN_PROGRESS", "Derleme bitince ayarları değiştirin");
     changed = true;
     await coolify.setApplicationBuildSettings(deployment.coolify_app_uuid, settings, deployment.exposure === "PRIVATE" ? "" : application.fqdn);
+      }
+    }
+    const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
+    const confirmed = settingsFromProvider(confirmedApplication, confirmedEnvs);
         ["installCommand", "buildCommand", "startCommand"].some(key => confirmed[key].trim() !== settings[key]) ||
-      throw new DeployError("BUILD_SETTINGS_NOT_APPLIED", "Sağlayıcı ayarları doğrulanamadı; ayarları yenileyip kontrol edin");
     }
     await withUser(userId, tx => tx`UPDATE deployments SET port = ${settings.port}, updated_at = NOW() WHERE id = ${deploymentId}`);
     return confirmed;
@@ -2938,14 +2961,17 @@ export async function listEnv(userId, deploymentId) {
   // (pull request) ortamı için. Panelde önizleme kavramı yok, tekrar
   // göstermek kafa karıştırır.
   return all
+    .map(({ uuid, key, value, is_literal, is_multiline, is_buildtime }) => ({
       uuid,
       key,
       value,
       is_literal,
       is_multiline,
+      is_buildtime: is_buildtime === true,
     }));
 }
 
+export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
   if (!ENV_KEY.test(String(key || ""))) {
     throw new DeployError(
       "ENV_KEY_INVALID",
@@ -2956,6 +2982,12 @@ export async function listEnv(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+    .find(env => env.key === key && !env.is_preview);
+  let scope;
+  catch { throw new DeployError("ENV_SCOPE_INVALID", "Değişkenin derleme seçimini kontrol edin"); }
+  const literalValue=String(value??"");
+  await coolify.setResourceEnv(deployment.coolify_resource_kind, deployment.coolify_app_uuid, key, literalValue,
+    {...scope.options, is_multiline:literalValue.includes("\n")});
 }
 
 export async function removeEnvVar(userId, deploymentId, envUuid) {
@@ -3004,6 +3036,7 @@ export async function setEnvBulk(userId, deploymentId, vars) {
 
   const saved = [];
   const skipped = [];
+  let applyMode = "RESTART";
 
   for (const entry of vars) {
     const key = String(entry?.key ?? "").trim();
@@ -3013,12 +3046,15 @@ export async function setEnvBulk(userId, deploymentId, vars) {
     }
 
     try {
+      const previous=previousEnvs.find(env=>env.key===key&&!env.is_preview);
+      if(scope.applyMode==="REBUILD")applyMode="REBUILD";
       // Değer sır olabilir; hata mesajına bile konmuyor.
       await coolify.setResourceEnv(
         deployment.coolify_resource_kind,
         deployment.coolify_app_uuid,
         key,
         String(entry.value ?? ""),
+        {...scope.options,is_multiline:String(entry.value??"").includes("\n")},
       );
       saved.push(key);
     } catch (error) {

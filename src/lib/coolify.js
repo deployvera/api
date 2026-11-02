@@ -657,6 +657,7 @@ export const deleteApplication = (uuid) =>
 export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });
 export async function restartApplication(uuid) {
   const application = await getApplication(uuid);
+  if(application?.settings?.disable_build_cache===true) await request(`/applications/${uuid}`,{method:"PATCH",body:{disable_build_cache:false}});
   // Coolify's restart-only job generates a single-app Compose file. A Compose
   // application must regenerate all of its services, including its database.
   if (application?.build_pack === "dockercompose") {

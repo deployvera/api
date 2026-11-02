@@ -7,6 +7,7 @@
     "test:iyzico": "node src/lib/iyzico.smoke.mjs",
     "test:payments": "node src/lib/payment-lifecycle.integration.mjs",
     "test:founder": "node src/lib/founder-offer.smoke.mjs",
+    "test:runtime-env": "node src/lib/environment-scope.smoke.mjs && node src/lib/environment-mutation.smoke.mjs",
     "test:preview-auth": "node src/lib/preview-auth.smoke.mjs && node src/lib/webhook-branch.smoke.mjs && node src/lib/manual-build-policy.smoke.mjs",
     "test:currencies": "node src/lib/pricing.smoke.mjs && node src/lib/billing-currency.integration.mjs",
     "test:legal": "node src/lib/legal-acceptance.smoke.mjs && node src/lib/legal-billing.integration.mjs",
