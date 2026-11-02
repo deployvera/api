@@ -33,6 +33,13 @@ try{await sql.begin(async tx=>{
  await as(manager,()=>tx`UPDATE deployments SET service_id=${shared.id} WHERE id=${ownDeployment.id}`);
  assert.equal((await as(owner,()=>tx`SELECT id FROM deployments WHERE id=${ownDeployment.id}`)).length,1,'company service owner sees transferred project without changing source owner');
  await as(owner,()=>tx`UPDATE deployments SET assigned_memory_mb=256 WHERE id=${ownDeployment.id}`);
+ await tx`UPDATE deployments SET coolify_app_uuid='fixture-shared-network-project' WHERE id=${ownDeployment.id}`;
+ const networkSql=readFileSync(new URL('../../scripts/ops/service-private-network-reconciler.sh',import.meta.url),'utf8').match(/<<'SQL'\n([\s\S]*?)\nSQL/)[1];
+ const networkRows=await tx.unsafe(networkSql);
+ const networkRow=networkRows.find(r=>r.coolify_app_uuid==='fixture-shared-network-project');
+ assert.equal(networkRow.user_id,owner,'shared network label uses canonical service owner, not source owner');
+ assert.equal(networkRow.service_id,shared.id,'service isolation remains canonical');
+
  assert.equal((await tx`SELECT user_id FROM deployments WHERE id=${ownDeployment.id}`)[0].user_id,manager,'source/project identity preserved');
 
  await assert.rejects(tx.savepoint(async sp=>{await sp`SET LOCAL ROLE hosting_app`;await sp`SELECT set_config('app.user_id',${manager},true)`;await sp`UPDATE deployments SET user_id=${owner} WHERE id=${ownDeployment.id}`}),/DEPLOYMENT_OWNER_CHANGE_UNSUPPORTED|TARGET_SERVICE_SHARING_REQUIRED/);
