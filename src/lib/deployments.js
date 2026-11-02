@@ -1474,6 +1474,12 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
+  if(deployment.coolify_resource_kind === "SERVICE") {
+    // Native Compose services have no application settings/cache endpoint.
+    await coolify.startResource("SERVICE",deployment.coolify_app_uuid);
+  } else {
+    await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
+  }
   await recordEvent(userId, deploymentId, "DEPLOY");
   return setStatus(userId, deploymentId, "QUEUED");
 }
@@ -1901,6 +1907,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
     const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
     const confirmed = settingsFromProvider(confirmedApplication, confirmedEnvs);
         ["installCommand", "buildCommand", "startCommand"].some(key => confirmed[key].trim() !== settings[key]) ||
+      throw new DeployError("BUILD_SETTINGS_NOT_APPLIED", "Sağlayıcı ayarları doğrulanamadı; ayarları yenileyip kontrol edin");
     }
     await withUser(userId, tx => tx`UPDATE deployments SET port = ${settings.port}, updated_at = NOW() WHERE id = ${deploymentId}`);
     return confirmed;
@@ -2489,6 +2496,7 @@ async function syncRows(userId, rows) {
 }
 
 /** Derlemeleri ve çalışan/başlangıçta hata veren uygulamaları yoklar. */
+  const rows = await listDeployments(userId);
 }
 
 /** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */
@@ -2988,6 +2996,7 @@ export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
   const literalValue=String(value??"");
   await coolify.setResourceEnv(deployment.coolify_resource_kind, deployment.coolify_app_uuid, key, literalValue,
     {...scope.options, is_multiline:literalValue.includes("\n")});
+  return {applyMode:deployment.coolify_resource_kind==="SERVICE"?"REBUILD":scope.applyMode};
 }
 
 export async function removeEnvVar(userId, deploymentId, envUuid) {
@@ -3063,4 +3072,5 @@ export async function setEnvBulk(userId, deploymentId, vars) {
     }
   }
 
+  return { saved: saved.length, skipped, applyMode:deployment.coolify_resource_kind==="SERVICE"?"REBUILD":applyMode };
 }

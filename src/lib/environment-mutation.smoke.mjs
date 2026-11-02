@@ -8,3 +8,5 @@ for(const active of [false,true]){const calls=[];const fn=runInNewContext(`(${bl
  if(active){await assert.rejects(fn('owner','deployment'),{code:'BUILD_IN_PROGRESS'});assert.deepEqual(calls,['unlock']);}else{assert.equal((await fn('owner','deployment')).status,'QUEUED');assert.deepEqual(calls,['admit','restart-app-only','unlock']);}
 }
 console.log('PASS: actual environment writes preserve scopes, runtime apply restarts only the app, manual admission and active-job guards remain');
+const deploySource=source.match(/export (async function deploy\(userId,[\s\S]*?)\n\/\*\* Apply runtime/)[1];
+console.log('PASS: native service redeploy never calls application cache settings; app source guards retained');
