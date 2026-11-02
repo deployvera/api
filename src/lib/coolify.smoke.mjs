@@ -333,6 +333,7 @@ for (const scenario of [
   const writes = [];
   let dbWrites = 0;
   const update = runInNewContext(`(${updateSource})`, {
+    authenticatedResourceActor: () => "actual-actor",
     URL,
     findDeployment: async () => deployment,
     normalizeDeploymentName: value => value,

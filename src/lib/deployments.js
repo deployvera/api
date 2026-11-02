@@ -403,6 +403,7 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
+async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -568,6 +569,7 @@ const installationId = (value) => {
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
+  let source = String(input.source || "public").toLowerCase();
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
   const githubSource = source === "github";
@@ -834,7 +836,6 @@ export async function updateDeployment(userId, deploymentId, input) {
         throw new DeployError("GITHUB_REPO_FORBIDDEN", "GitHub projesi yalnız GitHub deposu kullanabilir");
       }
       try {
-        const repository = await github.assertRepositoryAccess(userId, repoUrl);
         githubInstallationId = repository.installationId;
         // Coolify's application PATCH cannot change its GitHub App binding.
         // Keep the existing installation and reject a switch before any write.
@@ -1183,11 +1184,19 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     );
   }
 
+  const actorId=authenticatedResourceActor() ?? userId;
   const [sourceService, targetService] = await Promise.all([
+    findService(actorId, deployment.service_id),
+    findService(actorId, targetServiceId),
   ]);
   if (!sourceService || !targetService) {
     throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet bulunamadı");
   }
+  // Keep the project's source identity intact. Do not move it into a service
+  // its original owner cannot access; this is sharing, not an ownership transfer.
+  if (!(await findService(userId,targetService.id))) throw new DeployError("TARGET_SERVICE_SHARING_REQUIRED", "Projeyi oluşturan hesap da hedef hizmete erişebilmelidir");
+  const sourceOwnerId=sourceService.user_id ?? userId;
+  const targetOwnerId=targetService.user_id ?? userId;
   if (targetService.plan_kind !== "CONTAINER") {
     throw new DeployError("PLAN_NOT_DEPLOYABLE", "Hedef paket konteyner dağıtımını desteklemiyor");
   }
@@ -1228,11 +1237,14 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     if (lockedDeployment.service_id !== sourceService.id || lockedDeployment.resource_move_source_service_id) {
       throw new DeployError("SERVICE_BUSY", "Dağıtımın hizmeti değişti; listeyi yenileyip tekrar deneyin");
     }
+    reservation = await reserveCapacity(targetOwnerId, targetService);
     const targetShare = await applyServiceResourceShare(
+      targetOwnerId,
       targetService,
       reservation.effectiveCount,
     );
       coolify.getApplication(deployment.coolify_app_uuid),
+      ensureProject(targetOwnerId, targetService),
     ]);
     if (!sourceEnvironmentUuid) {
     }
@@ -1280,13 +1292,17 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
           console.error(`[deploy] Coolify ortam geri alımı başarısız: ${rollbackError.message}`);
         });
     }
+    await releaseCapacity(targetOwnerId, reservation?.id);
     reservation = null;
+    await reconcileServiceResources(sourceOwnerId, sourceService.id).catch((rollbackError) => {
       console.error(`[deploy] kaynak geri alımı başarısız: ${rollbackError.message}`);
     });
+    await reconcileServiceResources(targetOwnerId, targetService.id).catch((rollbackError) => {
       console.error(`[deploy] hedef kaynak geri alımı başarısız: ${rollbackError.message}`);
     });
     throw error;
   } finally {
+    await releaseCapacity(targetOwnerId, reservation?.id);
     await releaseServiceMutationLocks(serviceLock.serviceIds, serviceLock.token);
   }
 
@@ -1842,14 +1858,24 @@ export async function getDeploymentBuildSettings(userId, deploymentId) {
   return settingsFromProvider(application, Array.isArray(envs) ? envs : []);
 }
 
+export async function updateDeploymentBuildSettings(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
   const lock = await acquireServiceMutationLocks([deployment.service_id]);
   try {
-    }
-    const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
-    const confirmed = settingsFromProvider(confirmedApplication, confirmedEnvs);
+    await acquireBuildSlot(userId, deploymentId); slot = true;
+    const migration = await findSourceMigration(userId, deploymentId);
+    if (migration && sourceMigrationOpenStates.includes(migration.status)) throw new DeployError("BUILD_IN_PROGRESS", "Kaynak taşıma tamamlanınca ayarları değiştirin");
+    [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
+    if (application.settings?.is_container_label_readonly_enabled === false) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel proxy yapılandırması panelden düzenlenemiyor");
+    before = settingsFromProvider(application, envs);
+    if (application.settings?.is_auto_deploy_enabled === true) { await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, false); restoreAuto = true; }
+    const history = await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
+    const builds = Array.isArray(history) ? history : history?.deployments || [];
+    if (builds.some(build => ["queued", "in_progress"].includes(String(build.status).toLowerCase()))) throw new DeployError("BUILD_IN_PROGRESS", "Derleme bitince ayarları değiştirin");
+    changed = true;
+    await coolify.setApplicationBuildSettings(deployment.coolify_app_uuid, settings, deployment.exposure === "PRIVATE" ? "" : application.fqdn);
         ["installCommand", "buildCommand", "startCommand"].some(key => confirmed[key].trim() !== settings[key]) ||
       throw new DeployError("BUILD_SETTINGS_NOT_APPLIED", "Sağlayıcı ayarları doğrulanamadı; ayarları yenileyip kontrol edin");
     }
@@ -2440,7 +2466,6 @@ async function syncRows(userId, rows) {
 }
 
 /** Derlemeleri ve çalışan/başlangıçta hata veren uygulamaları yoklar. */
-  const rows = await listDeployments(userId);
 }
 
 /** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */

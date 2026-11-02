@@ -8,6 +8,7 @@ ownerSql(`CREATE ROLE ${fixtureRole} LOGIN SUPERUSER PASSWORD '${fixturePassword
 const sql=postgres({host:'127.0.0.1',port:Number(binding.HostPort),database:'deployvera_freemium_release',username:fixtureRole,password:fixturePassword});
 try{await sql.begin(async tx=>{
  await tx.unsafe(readFileSync(new URL('../../db/116_shared_service_management.sql',import.meta.url),'utf8'));
+ await tx.unsafe(readFileSync(new URL('../../db/117_shared_service_resource_moves.sql',import.meta.url),'utf8'));
  const ids=[randomUUID(),randomUUID(),randomUUID()];
  for(const id of ids)await tx`INSERT INTO users(id,email,password,status,email_verified) VALUES(${id},${id+'@example.invalid'},'not-a-real-login','ACTIVE',true)`;
  const[owner,manager,outsider]=ids;const[shared]=await tx`INSERT INTO services(user_id,plan_id,label,status,billing_cycle,unit_price,currency,cpu_limit,memory_mb,disk_gb,app_quota) VALUES(${owner},'container-pro','INTERNAL','ACTIVE','MONTHLY',0,'TRY',1,512,10,3) RETURNING id`;
@@ -24,6 +25,20 @@ try{await sql.begin(async tx=>{
  assert.equal((await as(manager,()=>tx`UPDATE services SET label='not permitted without authorized context' WHERE id=${shared.id} RETURNING id`)).length,0);
  await as(delegated,()=>tx`UPDATE services SET label='INTERNAL managed' WHERE id=${shared.id}`);
  const[audit]=await tx`SELECT actor_user_id,owner_user_id FROM service_collaboration_audit`;assert.equal(audit.actor_user_id,manager);assert.equal(audit.owner_user_id,owner);
+ const[ownService]=await tx`INSERT INTO services(user_id,plan_id,label,status,billing_cycle,unit_price,currency,cpu_limit,memory_mb,disk_gb,app_quota) VALUES(${manager},'container-pro','Manager personal','ACTIVE','MONTHLY',0,'TRY',1,512,10,3) RETURNING id`;
+ const[ownDeployment]=await tx`INSERT INTO deployments(user_id,service_id,name,repo_url,branch,port,status) VALUES(${manager},${ownService.id},'to move','https://github.com/example/own','main',80,'LIVE') RETURNING id`;
+ assert.equal((await as(manager,()=>tx`SELECT id FROM services WHERE id=${shared.id} FOR UPDATE`)).length,0,'shared SELECT must not impersonate a service-owner quota lock');
+ const[reservation]=await as(owner,()=>tx`INSERT INTO deployment_capacity_reservations(service_id,user_id) VALUES(${shared.id},${owner}) RETURNING id`);
+ assert.equal((await as(manager,()=>tx`DELETE FROM deployment_capacity_reservations WHERE id=${reservation.id} RETURNING id`)).length,1,'authorized shared manager consumes owner-created capacity');
+ await as(manager,()=>tx`UPDATE deployments SET service_id=${shared.id} WHERE id=${ownDeployment.id}`);
+ assert.equal((await as(owner,()=>tx`SELECT id FROM deployments WHERE id=${ownDeployment.id}`)).length,1,'company service owner sees transferred project without changing source owner');
+ await as(owner,()=>tx`UPDATE deployments SET assigned_memory_mb=256 WHERE id=${ownDeployment.id}`);
+ assert.equal((await tx`SELECT user_id FROM deployments WHERE id=${ownDeployment.id}`)[0].user_id,manager,'source/project identity preserved');
+
+ await assert.rejects(tx.savepoint(async sp=>{await sp`SET LOCAL ROLE hosting_app`;await sp`SELECT set_config('app.user_id',${manager},true)`;await sp`UPDATE deployments SET user_id=${owner} WHERE id=${ownDeployment.id}`}),/DEPLOYMENT_OWNER_CHANGE_UNSUPPORTED|TARGET_SERVICE_SHARING_REQUIRED/);
+ await assert.rejects(tx.savepoint(async sp=>{await sp`DELETE FROM service_collaborators WHERE service_id=${shared.id} AND user_id=${manager}`}),/SERVICE_MEMBER_OWNS_PROJECTS/);
+ await assert.rejects(tx.savepoint(async sp=>{await sp`SET LOCAL ROLE hosting_app`;await sp`SELECT set_config('app.user_id',${manager},true)`;await sp`UPDATE deployments SET service_id=${personal.id} WHERE id=${ownDeployment.id}`}),/TARGET_SERVICE_SHARING_REQUIRED|SERVICE_NOT_FOUND|row-level security/);
+ await as(manager,()=>tx`UPDATE deployments SET service_id=${ownService.id} WHERE id=${ownDeployment.id}`);
  await tx`DELETE FROM service_collaborators WHERE service_id=${shared.id}`;
  assert.equal((await as(manager,()=>tx`SELECT shared_resource_owner('services',${shared.id},'GET') owner`))[0].owner,null);
  assert.equal((await as(manager,()=>tx`SELECT id FROM services WHERE id=${shared.id}`)).length,0);

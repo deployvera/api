@@ -77,3 +77,16 @@ for (const buildPack of ['nixpacks', 'dockercompose']) {
   assert.equal(result.deployment_uuid, buildPack === 'dockercompose' ? 'compose-job' : 'restart-job');
 }
 console.log('✓ Compose restarts regenerate all services through the Compose buildpack');
+
+// Different project/service owners: execute the real orchestrator, no provider calls on denial.
+const moveSource=source.match(/export (async function moveDeployment[\s\S]*?)\nasync function setStatus/)[1];
+ const target='11111111-1111-4111-8111-111111111111',calls=[];let moved=false;
+ class E extends Error{constructor(code){super(code);this.code=code}}
+ authenticatedResourceActor:()=> 'actor',findDeployment:async()=>({...dep,service_id:moved?target:'source'}),
+ findService:async(user,id)=>user==='owner'&&id===target&&!allowed?null:service(id),serviceResourcePoolMutationsBlocked:()=>false,
+ acquireServiceMutationLocks:async()=>({serviceIds:[],token:'lock'}),releaseServiceMutationLocks:async()=>calls.push('unlock'),acquireBuildSlot:async()=>{},releaseBuildSlot:async()=>{},
+ reserveCapacity:async(user)=>{assert.equal(user,'company');calls.push('reserve');return{id:'reservation',effectiveCount:2}},
+ applyServiceResourceShare:async(user)=>{assert.equal(user,'company');return{cpus:1,memoryMb:1024,diskGb:10,resourcePool:true}},
+ releaseCapacity:async(user)=>assert.equal(user,'company'),reconcileServiceResources:async()=>{},setStatus:async()=>{},
+ else{await assert.rejects(move('owner','project',target),{code:'TARGET_SERVICE_SHARING_REQUIRED'});assert.deepEqual(calls,[])}
+}
