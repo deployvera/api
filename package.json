@@ -3,6 +3,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:shared": "node src/lib/shared-service-context.smoke.mjs && node src/lib/shared-service.integration.mjs",
     "test:iyzico": "node src/lib/iyzico.smoke.mjs",
     "test:payments": "node src/lib/payment-lifecycle.integration.mjs",
     "test:founder": "node src/lib/founder-offer.smoke.mjs",

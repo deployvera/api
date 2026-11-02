@@ -1,3 +1,5 @@
+import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
+import {withUser} from "./lib/db-context.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
@@ -1617,10 +1619,916 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
     if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
     }
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[order] sipariş oluşturulamadı:", error);
+    res.status(500).json({ status: "Error creating service", error: error.message });
+  }
+});
+
+// ------------------------------------------------------------- faturalar ---
+
+
+
+/**
+ * Ödemeyi BAŞLATIR — artık doğrudan ONAYLAMIYOR.
+ *
+ * ₺0 fatura hâlâ anında kapanır (tahsil edilecek tutar yok). Diğerlerinde
+ * Iyzico Checkout Form oturumu açılır ve müşterinin yönlendirileceği
+ * `paymentPageUrl` dönülür; fatura yalnızca sağlayıcının sonucu callback/
+ * webhook'ta doğrulandıktan sonra PAID olur (bkz. lib/invoices.js).
+ */
+const paymentStartLimiter = rateLimit({
+  name: "payment-start", max: 6, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
+});
+const paymentCallbackLimiter = rateLimit({
+  name: "payment-callback", max: 60, windowSeconds: 3600,
+  keyFrom: clientIp,
+});
+const paymentWebhookLimiter = rateLimit({
+  name: "payment-webhook", max: 120, windowSeconds: 60,
+  keyFrom: clientIp,
+});
+
+  let idempotencyClaim = null;
+  try {
+    idempotencyClaim = await claimIdempotencyRequest(
+      req.user.id,
+      `invoice-payment:${req.params.id}`,
+      req.get("Idempotency-Key"),
+      { invoiceId: req.params.id, agreementsAccepted: req.body.agreementsAccepted === true },
+    );
+    if (idempotencyClaim?.replay) {
+      return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
+    }
+    recordServerJourney(req.user.id, "payment", "attempted");
+    const result = await startIyzicoPayment(resourceUserId(req), req.params.id, {
+      ip: clientIp(req),
+      agreementsAccepted: req.body.agreementsAccepted === true,
+    });
+
+    if (result.free) {
+      recordServerJourney(req.user.id, "payment");
+      void notifyInvoice(req.user.email, result.invoice, {
+        paid: true,
+        lang: req.body?.lang,
+        theme: req.body?.theme,
+      });
+      const body = { status: "Payment received", invoice: result.invoice };
+      await completeIdempotencyRequest(req.user.id, idempotencyClaim, 200, body);
+      return res.json(body);
+    }
+
+    const body = { status: "Payment initialized", paymentPageUrl: result.paymentPageUrl };
+    await completeIdempotencyRequest(req.user.id, idempotencyClaim, 200, body);
+    res.json(body);
+  } catch (error) {
+    if (error instanceof IdempotencyError) {
+      const status = error.code === "IDEMPOTENCY_KEY_INVALID" ? 400 : 409;
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    let status = 500;
+    let body;
+    if (error instanceof InvoiceError) {
+      status = ["PAYMENT_NOT_CONFIGURED", "PAYMENTS_DISABLED"].includes(error.code)
+        ? 503
+        : 400;
+      body = { status: error.message, code: error.code };
+    } else if (error instanceof IyzicoError) {
+      console.error("[iyzico] ödeme başlatılamadı:", error.message);
+      status = 502;
+      body = { status: "Ödeme sağlayıcısına ulaşılamadı", code: "PAYMENT_PROVIDER_ERROR" };
+    } else {
+      console.error("[invoice] ödeme başlatılamadı:", error);
+      body = { status: "Error", error: error.message };
+    }
+    await completeIdempotencyRequest(req.user.id, idempotencyClaim, status, body, true)
+      .catch((saveError) => console.error("[idempotency] ödeme yanıtı saklanamadı:", saveError.message));
+    return res.status(status).json(body);
+  }
+});
+
+/**
+ * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
+ *
+ * Form-urlencoded `token` gönderiyor — bu tek route için dar limitli ayrı
+ * bir gövde ayrıştırıcı ekliyoruz, genel `express.json()` diğer uçları
+ * etkilemez (Content-Type application/json olmayan isteklerde zaten
+ * devreye girmiyor). Sonuç ne olursa olsun tarayıcı panele geri
+ * yönlendiriliyor; asıl doğrulama/tamamlama sunucu tarafında (aşağıda).
+ */
+router.post(
+  "/payments/iyzico/callback",
+  paymentCallbackLimiter,
+  express.urlencoded({ extended: false, limit: "4kb" }),
+  async (req, res) => {
+    const panelUrl = (process.env.PANEL_URL || CORS_ORIGINS[0] || "").replace(/\/+$/, "");
+    const token = req.body?.token;
+
+    if (!token) {
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
+    }
+
+    try {
+      const { succeeded, review, invoice } = await completeIyzicoCheckout(token, { ip: clientIp(req) });
+      if (succeeded && invoice?.user_id) recordServerJourney(invoice.user_id, "payment");
+      const outcome = succeeded ? "success" : review ? "review" : "failed";
+      // /pay sayfasına dönüyoruz (fatura detayına değil): sonuç ekranı —
+      // başarı ya da "tekrar dene" formu — orada (bkz. invoice-pay.tsx).
+      const target = invoice
+        ? `${panelUrl}/clientarea/invoices/${invoice.id}/pay?payment=${outcome}`
+        : `${panelUrl}/clientarea/invoices?payment=${outcome}`;
+      return res.redirect(302, target);
+    } catch (error) {
+      console.error("[iyzico] callback işlenemedi:", error.message);
+      return res.redirect(302, `${panelUrl}/clientarea/invoices?payment=error`);
+    }
+  },
+);
+
+/**
+ * Iyzico'nun SUNUCUDAN sunucuya gönderdiği kimlik doğrulamasız bildirim.
+ *
+ * Callback'le AYNI tamamlama fonksiyonunu çağırıyor — ikisi de aynı ödemeyi
+ * bildirebilir, payment_attempt_complete idempotent olduğu için sorun
+ * değil (bkz. db/021_payment_attempts.sql). Webhook gövdesi tutar
+ * taşımıyor; tutar/para birimi doğrulaması completeIyzicoCheckout içinde
+ * Iyzico'dan yeniden sorgulanarak yapılıyor.
+ *
+ * İmza geçersizse ya da bilmediğimiz bir olay tipiyse 200 dönüp yok
+ * sayıyoruz — Iyzico 2xx alana kadar 15 dakikada bir 3 kez tekrar dener,
+ * gerçek bir hata olmayan durumda o döngüye sokmanın anlamı yok.
+ */
+router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) => {
+  const body = req.body || {};
+  const signatureOk = verifyWebhookSignature({
+    iyziEventType: body.iyziEventType,
+    iyziPaymentId: body.iyziPaymentId,
+    token: body.token,
+    paymentConversationId: body.paymentConversationId,
+    status: body.status,
+    signature: req.headers["x-iyz-signature-v3"],
+  });
+
+  if (!signatureOk) {
+    console.warn("[iyzico] webhook imzası doğrulanamadı");
+    return res.sendStatus(200);
+  }
+
+  if (body.iyziEventType !== "CHECKOUT_FORM_AUTH" || !body.token) {
+    return res.sendStatus(200);
+  }
+
+  try {
+    await completeIyzicoCheckout(body.token, {});
+  } catch (error) {
+    console.error("[iyzico] webhook işlenemedi:", error.message);
+    // Geçici sağlayıcı/veritabanı arızasında 5xx dönmeliyiz ki iyzico
+    // bildirimi tekrar denesin. İmzasız/bilinmeyen olaylar yukarıda 200'dür.
+    return res.status(503).json({ status: "Webhook processing deferred", code: "WEBHOOK_RETRY" });
+  }
+  return res.sendStatus(200);
+});
+
+/** Ayrı Veritabanları ekranındaki bütün harici bağlantılar. */
+router.get("/database-connections", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", connections: await listConnectionsForUser(req.user.id) });
+  } catch (error) {
+    console.error("[db-admin] genel liste yüklenemedi:", error);
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+/** Kullanıcının bir hizmete bağlı "veritabanlarım" listesi. */
+router.get("/services/:id/database-connections", requireAuth, async (req, res) => {
+  try {
+    res.json({
+      status: "ok",
+      connections: await listConnectionsForUser(req.user.id, req.params.id),
+    });
+  } catch (error) {
+    console.error("[db-admin] liste yüklenemedi:", error);
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+/**
+ * Adminer'a otomatik giriş bileti üretir.
+ *
+ * Sunucu adresi/kullanıcı adı/şifre yanıtta ASLA dönmez — yalnızca bir
+ * `ticket` ve panelin açacağı `url`. Gerçek bağlantı bilgisi Redis'te çok
+ * kısa ömürlü durur, Adminer tarafı onu çözüp otomatik giriş yapar (bkz.
+ * adminer/README.md).
+ */
+router.post("/database-connections/:id/session", requireAuth, requireAccountReauth, async (req, res) => {
+  try {
+    const { ticket, expiresInSeconds } = await issueDatabaseSession(resourceUserId(req), req.params.id);
+    if (!base) {
+      return res.status(503).json({
+        status: "Database admin panel not configured",
+        code: "ADMINER_NOT_CONFIGURED",
+      });
+    }
+    res.json({
+      status: "ok",
+      url: `${base}/launch.php?ticket=${encodeURIComponent(ticket)}`,
+      expiresInSeconds,
+    });
+  } catch (error) {
+    if (error instanceof DatabaseConnectionError) {
+      const status = ["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code) ? 402 : 400;
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    console.error("[db-admin] oturum bileti üretilemedi:", error);
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+const managedDatabaseCreateLimiter = rateLimit({
+  name: "managed-database-create", max: 4, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+const managedDatabaseMutationLimiter = rateLimit({
+  name: "managed-database-mutation", max: 20, windowSeconds: 600,
+  keyFrom: (req) => req.user.id,
+});
+
+/** Ayrı Veritabanları ekranındaki bütün yönetilen kaynaklar. */
+router.get("/managed-databases", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", ...(await listAllManagedDatabases(req.user.id)) });
+  } catch (error) {
+    console.error("[database] genel liste yüklenemedi:", error);
+    res.status(500).json({ status: "Error", code: "DATABASE_LIST_FAILED" });
+  }
+});
+
+router.get("/services/:id/managed-databases", requireAuth, async (req, res) => {
+  try {
+    const result = await listManagedDatabases(resourceUserId(req), req.params.id);
+  } catch (error) {
+    managedDatabaseErrorResponse(res, error);
+  }
+});
+
+router.post(
+  "/services/:id/managed-databases",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  managedDatabaseCreateLimiter,
+  reqBody(["name", "engine"]),
+  async (req, res) => {
+    try {
+      const database = await createManagedDatabase(resourceUserId(req), req.params.id, req.body);
+      res.status(201).json({ status: "Database provisioning started", database });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+router.get("/managed-databases/:id/logs", requireAuth, requirePrivilegedAccountUnlock,
+  requireAccountReauth, rateLimit({ name: "database-log-read", max: 60, windowSeconds: 600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try { res.json({ status: "ok", ...(await managedDatabaseLogs(resourceUserId(req), req.params.id, req.query.lines)) }); }
+    catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+
+router.get(
+  "/managed-databases/:id/connection",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  requireAccountReauth,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+      res.json({ status: "ok", ...(await managedDatabaseConnection(resourceUserId(req), req.params.id)) });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+router.get(
+  "/managed-databases/:id/explorer",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  requireAccountReauth,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+      const collection = typeof req.query.collection === "string" ? req.query.collection : null;
+      res.json({ status: "ok", ...(await browseManagedMongoDatabase(resourceUserId(req), req.params.id, collection)) });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+for (const [method, action] of [["post", "open"], ["delete", "close"], ["get", "status"]]) {
+  router[method]("/managed-databases/:id/compass", requireAuth, requirePrivilegedAccountUnlock,
+    ...(method === "post" ? [requireAccountReauth] : []), managedDatabaseMutationLimiter,
+    async (req, res) => {
+      res.set("Cache-Control", "no-store");
+      try { res.json(await compassSession(resourceUserId(req), req.params.id, action, clientIp(req))); }
+      catch (error) {
+        if (error.message === "COMPASS_UNAVAILABLE") return res.status(503).json({ code: "COMPASS_UNAVAILABLE", status: "Temporary connection unavailable. Please try again." });
+        managedDatabaseErrorResponse(res, error);
+      }
+    });
+}
+
+router.post(
+  "/managed-databases/:id/mongo-session",
+  requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+      const { ticket, expiresInSeconds } = await issueManagedMongoSession(resourceUserId(req), req.params.id);
+      if (!base) return res.status(503).json({ status: "Mongo admin panel not configured", code: "ADMINER_NOT_CONFIGURED" });
+      res.json({ status: "ok", url: `${base}/mongo/?ticket=${encodeURIComponent(ticket)}`, expiresInSeconds });
+    } catch (error) { managedDatabaseErrorResponse(res, error); }
+  },
+);
+
+router.post(
+  "/managed-databases/:id/session",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  requireAccountReauth,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+      if (!base) {
+        return res.status(503).json({
+          status: "Database admin panel not configured",
+          code: "ADMINER_NOT_CONFIGURED",
+        });
+      }
+      res.json({
+        status: "ok",
+        expiresInSeconds,
+      });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+for (const action of ["start", "stop", "restart"]) {
+  router.post(
+    `/managed-databases/:id/${action}`,
+    requireAuth,
+    requirePrivilegedAccountUnlock,
+    managedDatabaseMutationLimiter,
+    async (req, res) => {
+      try {
+        const database = await controlManagedDatabase(resourceUserId(req), req.params.id, action);
+        res.json({ status: "Database operation queued", database });
+      } catch (error) {
+        managedDatabaseErrorResponse(res, error);
+      }
+    },
+  );
+}
+
+router.delete(
+  "/managed-databases/:id",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  managedDatabaseMutationLimiter,
+  async (req, res) => {
+    if (req.body?.confirmation !== "DELETE") {
+      return res.status(400).json({
+        status: "Deletion confirmation required",
+        code: "DELETE_CONFIRMATION_REQUIRED",
+      });
+    }
+    try {
+      await removeManagedDatabase(resourceUserId(req), req.params.id);
+      res.json({ status: "Database deleted" });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+/** Dönem sonunda kapanmak üzere iptal. */
+const serviceMutationLimiter = rateLimit({
+  name: "service-mutation", max: 6, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
+  try {
+    const service = await cancelService(resourceUserId(req), req.params.id);
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
+    res.json({ status: "Service cancelled", service });
+  } catch (error) {
+    res.status(500).json({ status: "Error cancelling service", error: error.message });
+  }
+});
+
+/**
+ * İptal edilmiş hizmetin Coolify kaynaklarını kalıcı siler. Fatura ve
+ * hizmet satırı yasal/ticari kayıt için korunur; yalnız kaynaklar kaldırılır.
+ * Her kaynak silinmeden hizmet TERMINATED'a geçirilmez; kullanıcı işlemi
+ * tekrar deneyebilir ve kayıt yönetim panelinde saklanır.
+ */
+router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
+  if (req.body?.confirmation !== "DELETE") {
+    return res.status(400).json({ status: "Deletion confirmation required", code: "DELETE_CONFIRMATION_REQUIRED" });
+  }
+  try {
+    let service = await findService(resourceUserId(req), req.params.id);
+    if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    if(service.status === "SUSPENDED"){
+      service=await cancelService(resourceUserId(req),req.params.id,"SUSPENDED");
+      if(!service)return res.status(409).json({code:"SERVICE_STATE_CHANGED",status:"Service changed; reload before deleting"});
+    }
+    if (service.status !== "CANCELLED") {
+      return res.status(409).json({ status: "Cancel service before deleting resources", code: "SERVICE_NOT_CANCELLED" });
+    }
+    await removeAllManagedDatabasesForService(resourceUserId(req), req.params.id);
+    const deployments = await listDeployments(resourceUserId(req), req.params.id);
+    // Dağıtımlar silinince Coolify yalnız boş bir üst proje bırakır. Hizmet
+    // kalıcı kapatılmadan önce o projeyi de temizle; başarısız olursa hizmeti
+    // TERMINATED yapmayarak güvenli biçimde yeniden denemeye izin ver.
+    await removeServiceProject(service.coolify_project_uuid, deleteCoolifyProject);
+    const terminated = await terminateService(resourceUserId(req), req.params.id);
+    if (!terminated) {
+      throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
+    }
+    res.json({ status: "Service resources deleted", service: terminated });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/**
+ * Dağıtım hatalarını tek yerde yanıta çeviriyoruz. Coolify'dan gelen ham
+ * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
+ */
+function deployErrorResponse(res, error) {
+  if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
+  if (error instanceof giteaOAuth.GiteaOAuthError) return giteaOAuthErrorResponse(res, error);
+  if (error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS") {
+    return res.status(409).json({ status: "Deployment already in progress", code: "BUILD_IN_PROGRESS" });
+  }
+    // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
+    // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
+    // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
+    let status = 400;
+    if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
+    else if (["DEPLOYMENT_NOT_FOUND", "BUILD_NOT_FOUND", "COMMIT_NOT_FOUND"].includes(error.code)) status = 404;
+    else if (["GITLAB_NOT_CONFIGURED", "GITHUB_NOT_CONFIGURED", "GITEA_NOT_CONFIGURED"].includes(error.code)) status = 503;
+  }
+  if (error.name === "CoolifyError") {
+    console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
+  }
+  console.error("[deploy]", error);
+  return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
+}
+
+function captureDeployError(error) {
+  const result = { status: 500, body: null };
+  const response = {
+    status(status) { result.status = status; return this; },
+    json(body) { result.body = body; return this; },
+  };
+  deployErrorResponse(response, error);
+  return result;
+}
+
+function managedDatabaseErrorResponse(res, error) {
+  if (error instanceof ManagedDatabaseError) {
+      ? 404
+        ? 409
+        : error.code === "SERVICE_INACTIVE"
+          ? 402
+    return res.status(status).json({ status: error.message, code: error.code });
+  }
+  if (error.name === "CoolifyError") {
+    // Sağlayıcı bazı doğrulama hatalarında gönderilen alanları geri
+    // yansıtabiliyor; veritabanı parolasını günlük gövdesine yazma.
+    console.error(`[coolify-database] ${error.status} ${error.message}`);
+  }
+  console.error("[managed-database]", error);
+  return res.status(500).json({ status: "Database operation failed", code: "DATABASE_OPERATION_FAILED" });
+}
+
+function notifyAdminApiErrorCode(req, error, fallbackCode) {
+  if (!req?.user?.id) return Promise.resolve();
+  const code = String(error?.code || fallbackCode).slice(0, 80);
+  const route = `${String(req.method || "").slice(0, 12)} ${String(req.path || "").slice(0, 180)}`;
+  return (async () => {
+    const [account] = await sql`SELECT email FROM users WHERE id=${req.user.id}`;
+    await sendAdminOperationalErrorMail({
+      code,
+      customerEmail: account?.email || req.user.email || "bilinmiyor",
+      serviceId,
+      poolState: error?.poolState || "API_ERROR",
+      action: route,
+    });
+  })().catch((mailError) => {
+    console.error(`[mail] yönetici hata bildirimi gönderilemedi (${code}): ${mailError.message}`);
+  });
+}
+
+function githubErrorResponse(res, error) {
+  if (error instanceof github.GitHubError) {
+    const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
+  }
+  console.error("[github]", error);
+  return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
+}
+
+function gitlabErrorResponse(res, error) {
+  if (error instanceof gitlab.GitLabError) {
+    const status = error.code === "GITLAB_NOT_CONFIGURED" ? 503
+      : error.code === "GITLAB_UNAVAILABLE" ? 502
+          : 400;
+    return res.status(status).json({ status: "GitLab operation failed", code: error.code });
+  }
+  console.error("[gitlab]", error);
+  return res.status(500).json({ status: "GitLab operation failed", code: "GITLAB_FAILED" });
+}
+
+function giteaOAuthErrorResponse(res, error) {
+  if (error instanceof giteaOAuth.GiteaOAuthError) {
+    const status = ["GITEA_NOT_CONFIGURED", "GITEA_SCOPES_UNSUPPORTED", "GITEA_AUTODEPLOY_UNAVAILABLE"].includes(error.code) ? 503
+      : error.code === "GITEA_UNAVAILABLE" ? 502
+        : ["GITEA_REPO_FORBIDDEN", "GITEA_WEBHOOK_FORBIDDEN", "GITEA_NOT_CONNECTED", "GITEA_RECONNECT_REQUIRED"].includes(error.code) ? 403
+          : 400;
+    return res.status(status).json({ status: "Gitea operation failed", code: error.code });
+  }
+  console.error("[gitea-oauth]", error);
+  return res.status(500).json({ status: "Gitea operation failed", code: "GITEA_OAUTH_FAILED" });
+}
+
+const githubConnectLimiter = rateLimit({
+  name: "github-connect",
+  max: 10,
+  windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+const githubCallbackLimiter = rateLimit({
+  name: "github-callback",
+  max: 30,
+  windowSeconds: 3600,
+  keyFrom: clientIp,
+});
+const gitlabConnectLimiter = rateLimit({
+  name: "gitlab-connect", max: 10, windowSeconds: 3600, keyFrom: (req) => req.user.id,
+});
+const gitlabCallbackLimiter = rateLimit({
+  name: "gitlab-callback", max: 30, windowSeconds: 3600, keyFrom: clientIp,
+});
+const giteaConnectLimiter = rateLimit({
+  name: "gitea-connect", max: 10, windowSeconds: 3600, keyFrom: (req) => req.user.id,
+});
+const giteaCallbackLimiter = rateLimit({
+  name: "gitea-callback", max: 30, windowSeconds: 3600, keyFrom: clientIp,
+});
+
+const githubPanelRedirect = (result, code) => {
+  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
+  const url = new URL("/clientarea/deployments/new", base);
+  url.searchParams.set("github", result);
+  if (code) url.searchParams.set("code", code);
+  return url.toString();
+};
+
+const gitlabPanelRedirect = (result, code) => {
+  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
+  const url = new URL("/clientarea/deployments/new", base);
+  url.searchParams.set("gitlab", result);
+  if (code) url.searchParams.set("code", code);
+  return url.toString();
+};
+
+const giteaPanelRedirect = (result, code) => {
+  const base = (process.env.PANEL_URL || CORS_ORIGINS[0] || "http://localhost:5173").replace(/\/+$/, "");
+  const url = new URL("/clientarea/deployments/new", base);
+  url.searchParams.set("gitea", result);
+  if (code) url.searchParams.set("code", code);
+  return url.toString();
+};
+
+router.get("/github/status", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", github: await github.status(req.user.id) });
+  } catch (error) {
+    githubErrorResponse(res, error);
+  }
+});
+
+router.post("/github/connect", requireAuth, requirePrivilegedAccountUnlock, githubConnectLimiter, async (req, res) => {
+  try {
+    res.json({ status: "ok", url: await github.startOAuth(req.user.id) });
+  } catch (error) {
+    githubErrorResponse(res, error);
+  }
+});
+
+router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
+  try {
+    const userId = await github.completeOAuth(req.query.code, req.query.state, sessionUserId);
+    void recordMarketingEvent(userId, "github_connected");
+    recordServerJourney(userId, "source_connection");
+    res.redirect(303, githubPanelRedirect("connected"));
+  } catch (error) {
+    const code = error instanceof github.GitHubError ? error.code : "GITHUB_FAILED";
+    console.error(`[github] callback başarısız: ${code}`);
+    res.redirect(303, githubPanelRedirect("error", code));
   }
 });
 
   try {
+  } catch (error) {
+    githubErrorResponse(res, error);
+  }
+});
+
+router.delete("/github", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, async (req, res) => {
+  try {
+    await github.disconnect(req.user.id);
+    res.json({ status: "GitHub disconnected" });
+  } catch (error) {
+    githubErrorResponse(res, error);
+  }
+});
+
+router.get("/gitlab/status", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", gitlab: await gitlab.status(req.user.id) });
+  } catch (error) {
+    gitlabErrorResponse(res, error);
+  }
+});
+
+router.post("/gitlab/connect", requireAuth, requirePrivilegedAccountUnlock, gitlabConnectLimiter, async (req, res) => {
+  try {
+    res.json({ status: "ok", url: await gitlab.startOAuth(req.user.id) });
+  } catch (error) {
+    gitlabErrorResponse(res, error);
+  }
+});
+
+router.get("/gitlab/callback", gitlabCallbackLimiter, async (req, res) => {
+  try {
+    const userId = await gitlab.completeOAuth(req.query.code, req.query.state, sessionUserId);
+    recordServerJourney(userId, "source_connection");
+    res.redirect(303, gitlabPanelRedirect("connected"));
+  } catch (error) {
+    const code = error instanceof gitlab.GitLabError ? error.code : "GITLAB_FAILED";
+    console.error(`[gitlab] callback başarısız: ${code}`);
+    res.redirect(303, gitlabPanelRedirect("error", code));
+  }
+});
+
+  try {
+  } catch (error) {
+    gitlabErrorResponse(res, error);
+  }
+});
+
+router.delete("/gitlab", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, async (req, res) => {
+  try {
+    await gitlab.disconnect(req.user.id);
+    res.json({ status: "GitLab disconnected" });
+  } catch (error) {
+    gitlabErrorResponse(res, error);
+  }
+});
+
+router.get("/gitea/status", requireAuth, async (req, res) => {
+  try {
+    const connectorAllowed = giteaOAuth.isConfigured() && await internalGiteaConnectorAllowed(req.user.id);
+    if (!connectorAllowed) return res.json({status:"ok",gitea:{configured:false,connected:false,connectorAllowed:false,autoDeployAvailable:false}});
+    res.json({ status: "ok", gitea: {
+      ...await giteaOAuth.status(req.user.id), connectorAllowed,
+      autoDeployAvailable: connectorAllowed && giteaOAuth.autoDeployConfigured(),
+    } });
+  }
+  catch (error) { giteaOAuthErrorResponse(res, error); }
+});
+
+async function requireGiteaConnector(req, res, next) {
+  try {
+    if (!(await internalGiteaConnectorAllowed(req.user.id))) {
+      return res.status(403).json({status:"Gitea access is not enabled for this account",code:"INTERNAL_GIT_ACCESS_FORBIDDEN"});
+    }
+    if (!giteaOAuth.isConfigured()) {
+      return res.status(503).json({ status: "Gitea is not configured", code: "GITEA_NOT_CONFIGURED" });
+    }
+    next();
+  } catch (error) {
+    console.error(`[gitea] yetki kontrolü başarısız: ${error.message}`);
+    res.status(503).json({ status: "Gitea authorization unavailable", code: "GITEA_UNAVAILABLE" });
+  }
+}
+
+// A Gitea connection belongs to the signed-in user, not to the unlocked admin
+// workspace. Each user authorizes their own Gitea account and repository access.
+  try { res.json({ status: "ok", url: await giteaOAuth.startOAuth(req.user.id, req.body?.allowLegacyAccess === true) }); }
+  catch (error) { giteaOAuthErrorResponse(res, error); }
+});
+
+router.post("/gitea/token", requireAuth, requireGiteaConnector, giteaConnectLimiter, reqBody(["token"]), async (req, res) => {
+  try {
+    const connection = await giteaOAuth.connectWithPersonalToken(req.user.id, req.body.token);
+    recordServerJourney(req.user.id, "source_connection");
+    res.json({ status: "ok", gitea: connection });
+  } catch (error) {
+    giteaOAuthErrorResponse(res, error);
+  }
+});
+
+router.get("/gitea/callback", giteaCallbackLimiter, async (req, res) => {
+  try {
+    if (!sessionUserId || !giteaOAuth.isConfigured()) throw new giteaOAuth.GiteaOAuthError("GITEA_NOT_CONFIGURED");
+    const userId = await giteaOAuth.completeOAuth(req.query.code, req.query.state, sessionUserId);
+    void recordMarketingEvent(userId, "gitea_connected");
+    recordServerJourney(userId, "source_connection");
+    res.redirect(303, giteaPanelRedirect("connected"));
+  } catch (error) {
+    const code = error instanceof giteaOAuth.GiteaOAuthError ? error.code : "GITEA_OAUTH_FAILED";
+    console.error(`[gitea-oauth] callback başarısız: ${code}`);
+    res.redirect(303, giteaPanelRedirect("error", code));
+  }
+});
+
+    category: req.query.category === "public" ? "public" : "account",
+    search: typeof req.query.q === "string" ? req.query.q.slice(0, 100) : "",
+  catch (error) { giteaOAuthErrorResponse(res, error); }
+});
+
+  try { await giteaOAuth.disconnect(req.user.id); res.json({ status: "Gitea disconnected" }); }
+  catch (error) { giteaOAuthErrorResponse(res, error); }
+});
+
+/** Dağıtım motoru bağlı mı — panel "yakında" yerine gerçek durumu göstersin. */
+router.get("/deployments/status", requireAuth, (req, res) => {
+  res.json({
+    status: "ok",
+    available: coolifyConfigured(),
+    githubAvailable: github.isConfigured() && coolifyGitHubConfigured(),
+    gitlabAvailable: gitlab.isConfigured(),
+  });
+});
+
+/**
+ * Yeni dağıtım: müşterinin git deposundan konteyner.
+ *
+ * Kaynak limitleri hizmetin planından geliyor; istemci bunları belirleyemez.
+ */
+const deploymentCreateLimiter = rateLimit({
+  name: "deployment-create", max: (req) => req.user?.role === "admin" ? 30 : 6, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+const deploymentMutationLimiter = rateLimit({
+  name: "deployment-mutation", max: (req) => req.user?.role === "admin" ? 60 : 12, windowSeconds: 600,
+  keyFrom: (req) => req.user.id,
+});
+const environmentMutationLimiter = rateLimit({
+  name: "environment-mutation", max: (req) => req.user?.role === "admin" ? 600 : 120, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+const deploymentProviderReadLimiter = rateLimit({
+  name: "deployment-provider-read", max: 120, windowSeconds: 60,
+  keyFrom: (req) => req.user.id,
+});
+
+// New-deployment helper: only reads a bounded package.json from a repository
+// the user is already authorized to deploy. It never clones or executes code.
+router.post("/deployments/inspect-repository", requireAuth, deploymentProviderReadLimiter, reqBody(["repoUrl"]), async (req, res) => {
+  try {
+    const result = await inspectRepository(req.user.id, {
+      repoUrl: req.body.repoUrl,
+      source: req.body.source,
+      branch: req.body.branch,
+    });
+    res.json({ status: "ok", inspection: result });
+  } catch (error) {
+    const code = typeof error?.code === "string" ? error.code : "REPOSITORY_INSPECTION_UNAVAILABLE";
+  }
+});
+
+router.post("/deployments/repository-branches", requireAuth, deploymentProviderReadLimiter, reqBody(["repoUrl"]), async (req, res) => {
+  try {
+    const branches = await repositoryBranches(req.user.id, { repoUrl: req.body.repoUrl, source: req.body.source });
+    res.json({ branches: [...new Set(branches)] });
+  } catch (error) { deployErrorResponse(res, error); }
+});
+
+  let idempotencyClaim = null;
+  try {
+    idempotencyClaim = await claimIdempotencyRequest(
+      req.user.id,
+      `deployment-create:${req.params.id}`,
+      req.get("Idempotency-Key"),
+      { serviceId: req.params.id, body: req.body },
+    );
+    if (idempotencyClaim?.replay) {
+      return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
+    }
+    await completeIdempotencyRequest(req.user.id, idempotencyClaim, 201, body);
+    void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
+    recordServerJourney(req.user.id, "deployment_creation");
+    res.status(201).json(body);
+  } catch (error) {
+    if (error instanceof IdempotencyError) {
+      const status = error.code === "IDEMPOTENCY_KEY_INVALID" ? 400 : 409;
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    const failure = captureDeployError(error);
+    await completeIdempotencyRequest(req.user.id, idempotencyClaim, failure.status, failure.body, true)
+      .catch((saveError) => console.error("[idempotency] dağıtım yanıtı saklanamadı:", saveError.message));
+    return res.status(failure.status).json(failure.body);
+  }
+});
+
+router.get("/deployments/:id/builds/:buildId/resource-usage",requireAuth,requirePrivilegedAccountUnlock,deploymentProviderReadLimiter,async(req,res)=>{
+ try{res.json({buildUsage:await customerBuildUsage(resourceUserId(req),req.params.id,req.params.buildId)})}
+});
+
+router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
+  try {
+    if (!deployment) {
+      return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
+    }
+    res.json({ status: "ok", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Görünen proje adı ile git deposu/dalını güvenli biçimde günceller. */
+router.patch("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["name", "repoUrl"]), async (req, res) => {
+  try {
+    const deployment = await updateDeployment(resourceUserId(req), req.params.id, req.body);
+    res.json({ status: "Deployment updated", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır. */
+router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["serviceId"]), async (req, res) => {
+  try {
+    const deployment = await moveDeployment(resourceUserId(req), req.params.id, req.body.serviceId);
+    res.json({ status: "Deployment moved", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+/** Derlemeyi tetikler (yeniden dağıt). */
+  try {
+    const deployment = await runDeploy(resourceUserId(req), req.params.id, {
+      force: req.body?.force === true,
+    });
+    res.json({ status: "Deployment triggered", deployment });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+});
+
+router.get("/deployments/:id/build-settings", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
+  try { res.json({ status: "ok", settings: await getDeploymentBuildSettings(resourceUserId(req), req.params.id) }); }
+  catch (error) { deployErrorResponse(res, error); }
+});
+router.patch("/deployments/:id/build-settings", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
+  try { res.json({ status: "Build settings saved", settings: await updateDeploymentBuildSettings(resourceUserId(req), req.params.id, req.body) }); }
+  catch (error) { deployErrorResponse(res, error); }
+});
+
+const previewAuthFailure=(res,error)=>res.status(error instanceof PreviewAuthError?error.status:503).json({code:error instanceof PreviewAuthError?error.code:"PREVIEW_AUTH_UNAVAILABLE"});
+router.get("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccountUnlock,deploymentProviderReadLimiter,async(req,res)=>{
+ try{res.json({previewAuth:await previewAuth.get(resourceUserId(req),req.params.id)})}catch(error){previewAuthFailure(res,error)}
+});
+router.patch("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccountUnlock,requireAccountReauth,deploymentMutationLimiter,async(req,res)=>{
+});
+
+  try {
+    res.json({ status: "Access updated", deployment: await setDeploymentExposure(resourceUserId(req), req.params.id, req.body.exposure) });
+  } catch (error) { deployErrorResponse(res, error); }
+});
+
+/** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
+  try {
+    const verification = await prepareCustomDomainVerification(
+      resourceUserId(req),
+      req.params.id,
+      req.body.domain,
+    );
+    res.json({ status: "Domain verification prepared", verification });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1633,30 +2541,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-  } catch (error) {
-    deployErrorResponse(res, error);
-  }
-});
-
-
-  }
-  try {
-});
-
-});
-
-});
-
-  try {
-});
-
-  try {
-});
-
-  }
-});
-
-  try {
+    const deployment = await removeCustomDomain(resourceUserId(req), req.params.id);
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1700,6 +2585,7 @@ router.get("/deployments/:id/logs", requireAuth, requirePrivilegedAccountUnlock,
  */
 router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
+    res.json({ status: "ok", builds: await listBuilds(resourceUserId(req), req.params.id, req.query) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1707,6 +2593,7 @@ router.get("/deployments/:id/builds", requireAuth, requirePrivilegedAccountUnloc
 
 router.post("/deployments/:id/builds/:buildId/cancel", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try {
+    res.json({ status: "ok", deployment: await cancelBuild(resourceUserId(req), req.params.id, req.params.buildId) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1727,6 +2614,7 @@ router.get("/deployments/:id/commit-status", requireAuth, requirePrivilegedAccou
 /** Bağlı kaynak sağlayıcısındaki dalın son commit'leri. */
 router.get("/deployments/:id/repository-commits", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
+    res.json({ status: "ok", commits: await listRepositoryCommits(resourceUserId(req), req.params.id) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1735,6 +2623,7 @@ router.get("/deployments/:id/repository-commits", requireAuth, requirePrivileged
 /** Bağlı kaynak sağlayıcısındaki dallar. */
 router.get("/deployments/:id/repository-branches", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
+    res.json({ status: "ok", branches: await listRepositoryBranches(resourceUserId(req), req.params.id) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -1742,6 +2631,7 @@ router.get("/deployments/:id/repository-branches", requireAuth, requirePrivilege
 
 /** Hazır imaj olmasa da seçilen commit'i kaynaktan yeniden derleyip yayınlar. */
   try {
+    const deployment = await deployRepositoryCommit(resourceUserId(req), req.params.id, req.params.sha);
     res.json({ status: "Commit deployment triggered", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1750,6 +2640,7 @@ router.get("/deployments/:id/repository-branches", requireAuth, requirePrivilege
 
 /** Seçilen geçmiş build'in elde tutulan imajını yeniden yayına alır. */
   try {
+    const deployment = await rollbackBuild(resourceUserId(req), req.params.id, req.params.buildId);
     res.json({ status: "Rollback triggered", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1761,6 +2652,7 @@ router.get("/deployments/:id/builds/:buildId", requireAuth, requirePrivilegedAcc
   try {
     res.json({
       status: "ok",
+      build: await getBuild(resourceUserId(req), req.params.id, req.params.buildId),
     });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1796,6 +2688,7 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
  * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
  */
   try {
+    const result = await setEnvBulk(resourceUserId(req), req.params.id, req.body.vars);
     res.status(201).json({
       status: "Environment variables saved",
       ...result,
@@ -1806,6 +2699,7 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
 });
 
   try {
+    await removeEnvVar(resourceUserId(req), req.params.id, req.params.envUuid);
     res.json({
       status: "Environment variable removed",
     });
@@ -1816,6 +2710,7 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
 
 router.delete("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentMutationLimiter, async (req, res) => {
   try {
+    await removeDeployment(resourceUserId(req), req.params.id);
     res.json({ status: "Deployment removed" });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -1904,6 +2799,7 @@ router.get("/deployments", requireAuth, async (req, res) => {
   try {
     const deployments =
       req.query.sync === "1"
+        : await listDeployments(resourceUserId(req));
 
   } catch (error) {
     console.error("[deployments] liste yüklenemedi:", error);

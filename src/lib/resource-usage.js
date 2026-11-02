@@ -48,15 +48,26 @@ export async function resourceUsageReport(adminId,range='24h') {
 }
 
 // Customer reports are built from their own RLS inventory and never expose host/other-tenant data.
+export function buildCustomerResourceReport(data, inventory, services, userId, sharedServiceIds=[]) {
+  const shared=new Set(sharedServiceIds);
+  const owned=inventory.filter(row=>row.user_id===userId||shared.has(row.service_id));
   const report=buildResourceUsageReport(data,owned);
   return {
     range:report.range,intervalMinutes:report.intervalMinutes,latestAt:report.latestAt,stale:report.stale,cpuCount:report.cpuCount,
+    services:services.filter(s=>s.user_id===userId||shared.has(s.id)).map(s=>({id:s.id,label:s.label,cpuLimit:numeric(s.cpu_limit),memoryLimitMb:numeric(s.memory_mb),status:s.status})),
     resources:report.resources.map(r=>({id:r.resource_id,serviceId:r.service_id,name:r.name,kind:r.resource_kind,status:r.status,current:r.current,timeline:r.timeline,averageCpuPercent:r.averageCpuPercent,averageMemoryMb:r.averageMemoryMb,peakCpuPercent:r.peakCpuPercent,peakMemoryMb:r.peakMemoryMb})),
   };
 }
 export async function customerResourceUsage(userId,range='24h') {
+    const services=await tx`SELECT s.id,s.user_id,s.label,s.cpu_limit,s.memory_mb,s.status FROM services s JOIN plans p ON p.id=s.plan_id WHERE p.kind='CONTAINER' AND s.status<>'TERMINATED'`;
     const inventory=await tx`
       SELECT d.id AS resource_id,d.service_id,d.user_id,d.name,d.status,coalesce(d.coolify_resource_kind,'APPLICATION')::text AS resource_kind,
+      FROM deployments d JOIN services s ON s.id=d.service_id
+      WHERE d.coolify_app_uuid IS NOT NULL
       UNION ALL
       SELECT md.id,md.service_id,md.user_id,md.name,md.status,md.engine::text,md.coolify_uuid::text,ARRAY[md.coolify_uuid]
+      FROM managed_databases md JOIN services s ON s.id=md.service_id
+      WHERE md.coolify_uuid IS NOT NULL`;
+    const sharedIds=(await tx`SELECT service_id FROM service_collaborators WHERE user_id=${userId}`).map(row=>row.service_id);
+    return {inventory,services,sharedIds};
 }
