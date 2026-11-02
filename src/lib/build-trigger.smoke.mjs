@@ -19,6 +19,7 @@ for (const status of ['queued', 'in_progress', 'running']) {
   let requests = 0;
   const trigger = runInNewContext(`(${triggerSource})`, {
     listApplicationDeployments: async () => ({ deployments: [{ status }] }),
+    request: async (path,options) => { if(path === "/deploy"){requests++;assert.equal(options.query.force,false);}else assert.equal(options.body.disable_build_cache,false); },
   });
   await trigger('app', { force: true });
   assert.equal(requests, 1, 'active provider build must be forwarded to Coolify for queueing');
@@ -28,6 +29,7 @@ for (const source of ['MANUAL', 'PUSH']) {
   const trigger = runInNewContext(`(${triggerSource})`, {
     listApplicationDeployments: async () => [{ status: 'finished' }],
     getApplication: async () => ({git_branch:'main'}),
+    request: async (path,options) => { if(path === '/deploy'){requests++;assert.equal(options.query.force,false);}else assert.equal(options.body.disable_build_cache,false); return { deployments: [{ deployment_uuid: 'phantom', message: 'Deployment already queued for this commit.' }] }; },
   });
   await trigger('app', { source, branch:'main' });
   assert.equal(requests, 1);

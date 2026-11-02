@@ -505,6 +505,7 @@ export function applicationBuildSettings(application) {
       // süreci bütün düğümü düşürür.
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
+      disable_build_cache: false,
       is_auto_deploy_enabled: Boolean(autoDeploy),
     },
 }
@@ -540,6 +541,7 @@ export function applicationBuildSettings(application) {
       name,
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
+      disable_build_cache: false,
       // GitHub push yalnız DeployVera'nın kullanıcı+installation yetkisi
       // doğrulayan webhook katmanından geçer; Coolify doğrudan tetiklemez.
       is_auto_deploy_enabled: false,
@@ -559,6 +561,7 @@ export function applicationBuildSettings(application) {
       name,
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
+      disable_build_cache: false,
       // GitLab webhook'u da güncel müşteri erişimini API'de doğrular.
       is_auto_deploy_enabled: false,
     },
@@ -787,6 +790,7 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
 }
 
 /**
+ * Derlemeyi tetikler. Geçici platform politikası önbelleği zorunlu tutar; force yok sayılır.
  *
  * Coolify bu uç noktada gövde değil sorgu dizesi bekliyor.
  */
@@ -810,6 +814,9 @@ export async function triggerDeploy(uuid, { force = false, source = "MANUAL", br
   }
   // Coolify owns per-application ordering. Forward a second request so a new
   // commit can wait in its queue instead of returning a panel-side conflict.
+  // Temporary platform policy: managed builds always retain reusable layers.
+  // Apply after branch authorization so an unrelated webhook cannot mutate settings.
+  await request(`/applications/${uuid}`, { method: "PATCH", body: { disable_build_cache: false } });
   // Coolify may deduplicate the exact same commit. That is still a successful
   // queued outcome from the user's point of view; no duplicate image is built.
   // A queued deployment must not be reported as failed if metadata storage fails:
