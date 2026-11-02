@@ -606,7 +606,6 @@ export const moveApplication = (uuid, environmentUuid) =>
     body: { environment_uuid: environmentUuid },
   });
 
-/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
   uuid,
     method: "PATCH",
     body: {
@@ -791,7 +790,24 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
  *
  * Coolify bu uç noktada gövde değil sorgu dizesi bekliyor.
  */
+export async function triggerDeploy(uuid, { force = false, source = "MANUAL", branch, actorUserId } = {}) {
   if (!["MANUAL", "PUSH"].includes(source)) throw new TypeError("Invalid build trigger source");
+  if (source === "MANUAL" && actorUserId) {
+    const { admitManualBuild } = await import("./manual-build-admission.js");
+    try { return await admitManualBuild(actorUserId, () => triggerDeploy(uuid, { force, source })); }
+    catch (error) {
+      if (["BUILD_IN_PROGRESS", "BUILD_GUARD_UNAVAILABLE"].includes(error.code)) {
+        const guarded = new CoolifyError(error.code === "BUILD_IN_PROGRESS" ? 409 : 503, error.code); guarded.code = error.code; throw guarded;
+      }
+      throw error;
+    }
+  }
+  // Final fail-closed branch check also covers provider/DB drift and changes
+  // made after webhook target selection. Never fold case or accept tag refs.
+  if (source === "PUSH") {
+      return { deployments: [], ignored: true, reason: "BRANCH_MISMATCH" };
+    }
+  }
   // Coolify owns per-application ordering. Forward a second request so a new
   // commit can wait in its queue instead of returning a panel-side conflict.
   // Coolify may deduplicate the exact same commit. That is still a successful

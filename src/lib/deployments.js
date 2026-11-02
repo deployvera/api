@@ -1,3 +1,4 @@
+import {previewCredentials,PreviewAuthError} from "./preview-auth.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
 import { validateInitialEnv } from "./initial-env.js";
 import { runtimeFailureConfirmed } from "./runtime-failure-confirmation.js";
@@ -402,7 +403,6 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
-async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -543,6 +543,12 @@ const installationId = (value) => {
   let initialEnv;
   try { initialEnv = validateInitialEnv(input.envVars); }
   catch (error) { throw new DeployError(error.message, "Geçersiz başlangıç ortam değişkenleri"); }
+  let initialPreviewAuth = null;
+  if (input.previewAuth !== undefined) {
+    try { initialPreviewAuth = previewCredentials(input.previewAuth); }
+    catch(error) { if (error instanceof PreviewAuthError) throw new DeployError(error.code, "Proje şifresi koşulları karşılanmıyor"); throw error; }
+    if (input.previewAuth.enabled && ((input.exposure ?? "PUBLIC") !== "PUBLIC" || buildPack === "dockercompose")) throw new DeployError("PREVIEW_AUTH_UNAVAILABLE", "Şifre koruması internete açık tek uygulamalarda kullanılabilir");
+  }
   const service = await findService(userId, serviceId);
   if (!service) throw new DeployError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
   if (service.plan_kind !== "CONTAINER") {
@@ -562,7 +568,6 @@ const installationId = (value) => {
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
-  let source = String(input.source || "public").toLowerCase();
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
   const githubSource = source === "github";
@@ -705,6 +710,11 @@ const installationId = (value) => {
     }
 
     appUuid = created?.uuid;
+    // Fail closed: never publish/create a first build if initial protection fails.
+    if (initialPreviewAuth) {
+      try { await coolify.setApplicationPreviewAuth(appUuid, initialPreviewAuth); }
+      catch { throw new DeployError("PREVIEW_AUTH_UNAVAILABLE", "Proje şifre koruması kurulamadı; dağıtım başlatılmadı"); }
+    }
     // Gitea push'ları yalnız imzalı, allowlist denetimli kendi webhook
     // yolumuzdan geçer. Coolify'ın public-repo native tetikleyicisi bu
     // denetimleri atlayabileceği için ilk build'den önce kapatılır.
@@ -1053,6 +1063,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
       RETURNING *
     `);
     migrationId = migration.id;
+    await coolify.triggerDeploy(candidateUuid, { actorUserId:userId });
     return { ...migration, temporary_domain: candidateDomains[0] || null };
   } catch (error) {
     if (migrationId) {
@@ -1836,7 +1847,6 @@ export async function getDeploymentBuildSettings(userId, deploymentId) {
   assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
   const lock = await acquireServiceMutationLocks([deployment.service_id]);
   try {
-      }
     }
     const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
     const confirmed = settingsFromProvider(confirmedApplication, confirmedEnvs);
@@ -2316,6 +2326,7 @@ export async function syncStatus(userId, deploymentId) {
       });
       if (retryAccepted === "OK") {
         try {
+          await coolify.triggerDeploy(deployment.coolify_app_uuid, { source: "MANUAL", actorUserId:userId });
           await recordEvent(userId, deploymentId, "SOURCE_RETRY", "QUEUED", buildId);
           return updateStatus("QUEUED", { lastError: null });
         } catch (error) {
@@ -2736,6 +2747,7 @@ export async function deployRepositoryCommit(userId, deploymentId, ref) {
     previousCommit = String(application?.git_commit_sha || "HEAD");
     await coolify.setApplicationCommit(deployment.coolify_app_uuid, target.sha);
     pinned = true;
+    await coolify.triggerDeploy(deployment.coolify_app_uuid, { force: false, source: "MANUAL", actorUserId:userId });
     queued = true;
     await recordEvent(
       userId,

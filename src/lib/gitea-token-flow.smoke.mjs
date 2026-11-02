@@ -13,6 +13,7 @@ let source = await readFile(new URL("./gitea-oauth.js", import.meta.url), "utf8"
 source = source
   .replace('import dotenv from "dotenv";', 'const dotenv = { config() {} };')
   .replace('import redisClient from "../config/redis.js";', 'const redisClient = {};')
+  .replace('import sql from "../config/db.js";', 'const sql = async () => [{allowed:true}];')
   .replace('import { encrypt, decrypt } from "../config/crypto.js";', 'const encrypt = x => x, decrypt = x => x;')
   .replace('import { withUser } from "./db-context.js";', `const withUser = (id, fn) => fn(async (strings, ...values) => {
     const query = strings.join(" ");

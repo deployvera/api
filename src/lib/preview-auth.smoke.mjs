@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';import{makePreviewAuth,previewCredentials}from './preview-auth.js';
+for(const input of [{},{enabled:'true'},{enabled:true,username:'preview',password:'short'},{enabled:true,username:'bad:header',password:'long-enough-password'},{enabled:true,username:'preview',password:'é'.repeat(37)},{enabled:true,username:'preview',password:'a'.repeat(73)}])assert.throws(()=>previewCredentials(input),{code:'PREVIEW_AUTH_INVALID'});
 assert.deepEqual(previewCredentials({enabled:false,password:'ignored'}),{is_http_basic_auth_enabled:false});
 const actions=[];let app={build_pack:'dockerfile',fqdn:'https://example.apps.test',is_http_basic_auth_enabled:true,http_basic_auth_password:'never expose me',http_basic_auth_username:'client'};
 const deployment={coolify_app_uuid:'owned-app',domain:'https://example.apps.test',status:'LIVE',exposure:'PUBLIC',service_status:'ACTIVE'};
@@ -11,3 +12,5 @@ app={...app,build_pack:'dockerfile',fqdn:'http://unsafe.apps.test'};await assert
 console.log('PASS: owner-scoped preview auth, HTTPS and supported proxy mode, byte-safe credentials, no password disclosure, native provider apply');
 
 assert.equal(previewCredentials({enabled:true,username:"client",password:"a".repeat(32)}).http_basic_auth_password.length,32);
+
+assert.equal(previewCredentials({enabled:true,username:"client",password:"a".repeat(72)}).http_basic_auth_password.length,72);

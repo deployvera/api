@@ -27,7 +27,9 @@ for (const source of ['MANUAL', 'PUSH']) {
   let requests = 0;
   const trigger = runInNewContext(`(${triggerSource})`, {
     listApplicationDeployments: async () => [{ status: 'finished' }],
+    getApplication: async () => ({git_branch:'main'}),
   });
+  await trigger('app', { source, branch:'main' });
   assert.equal(requests, 1);
 }
 assert.match(entry, /error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS"[\s\S]*?res.status\(409\)/);

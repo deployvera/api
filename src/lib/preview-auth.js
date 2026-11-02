@@ -1,7 +1,9 @@
 export class PreviewAuthError extends Error {constructor(code,status=400){super(code);this.code=code;this.status=status}}
+// Provider encrypted storage must be text; bcrypt limits passwords to 72 UTF-8 bytes.
 export function previewCredentials(input){
  if(typeof input?.enabled!=='boolean')throw new PreviewAuthError('PREVIEW_AUTH_INVALID');
  if(!input.enabled)return {is_http_basic_auth_enabled:false};
+ if(!/^[a-zA-Z0-9_.-]{3,40}$/.test(input.username??'')||typeof input.password!=='string'||input.password.length<12||Buffer.byteLength(input.password)>72||/[\x00-\x1f\x7f]/.test(input.password))throw new PreviewAuthError('PREVIEW_AUTH_INVALID');
  return {is_http_basic_auth_enabled:true,http_basic_auth_username:input.username,http_basic_auth_password:input.password};
 }
 export function makePreviewAuth({findDeployment,getApplication,setAuth,restartApplication,baseDomain,probe=async url=>{
