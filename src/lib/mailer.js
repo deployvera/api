@@ -353,6 +353,10 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
   const created = Number.isNaN(parsedDate.getTime())
     ? "Bilinmiyor"
     : parsedDate.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" });
+  const verificationDate = new Date(verifiedAt);
+  const verified = Number.isNaN(verificationDate.getTime()) ? "Bilinmiyor"
+    : verificationDate.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" });
+  const title = "Yeni kullanıcı hesabı doğrulandı";
   const html = layout({
     lang: "tr",
     body: (c) => `
@@ -391,6 +395,11 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
   return { delivered: true, messageId: info.messageId };
 }
 
+export const sendAdminVerifiedUserMail = (options) => {
+  if (options?.user?.status !== "ACTIVE" || options.user.email_verified !== true) {
+    return Promise.resolve({ delivered: false });
+  }
+};
 
 export const sendAdminServiceOrderMail = (options) =>
 
@@ -524,12 +533,6 @@ ${panelUrl}
   });
 
 }
-
-  const tr = lang !== "en";
-    ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
-    : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
-
-  const text = `${title}
 
 ${lead}
 

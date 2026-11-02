@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import crypto from 'node:crypto';
+const register=source.slice(source.indexOf('router.post("/register"'),source.indexOf('const otpVerifyIpLimiter'));
+assert.ok(register.length>0);assert.doesNotMatch(register,/sendAdminVerifiedUserMail/,'unverified signup must not notify');
+const route=source.slice(source.indexOf('router.post("/verify-otp"'),source.indexOf('\n/**\n * Kodu yeniden gönderir.'));
+for(const scenario of ['success','invalid','expired','active','race','mail-failure']){
+ const user={id:'fixture',email:'fixture@example.invalid',name:'Fixture',status:scenario==='active'?'ACTIVE':'PENDING_VERIFICATION',email_verified:false,created_at:'2026-11-02T10:00:00Z'};
+ const sql=async strings=>{
+  const q=strings.join('?');if(q.includes('auth_find_by_email'))return[{...user}];
+  if(q.includes('auth_mark_verified')){const winner=!activated;activated=true;return[{auth_mark_verified:winner}]}
+  throw Error('Unexpected SQL');
+ };
+ runInNewContext(route,{
+  redisClient:{get:async()=>scenario==='expired'?null:'correct',incr:async()=>1,expire:async()=>{},del:async()=>{}},otpKey:()=>'',otpAttemptsKey:()=>'',OTP_TTL_SECONDS:300,OTP_MAX_ATTEMPTS:5,
+  otpDestinationFromRow:()=>({target:user.email}),hashOtp:()=>scenario==='invalid'?'incorrect':'correct',Buffer,crypto,
+  sendAdminVerifiedUserMail:async options=>{assert.equal(activated,true,'notification follows committed activation');mailCount++;mailOptions=options;if(scenario==='mail-failure')throw Error('fixture SMTP failure')},
+  issueToken:()=>({token:'fixture-token',expiresInSeconds:600}),startSession:async()=>({token:'fixture-refresh',ttlSeconds:600}),deviceInfoFrom:()=>({}),setRefreshCookie:()=>{},publicUser:u=>u,
+  console:{warn:()=>{}},Date,
+ });
+ const response=()=>({statusCode:200,status(n){this.statusCode=n;return this},json(body){this.body=body;return this}});
+ const replies=Array.from({length:scenario==='race'?2:1},response);await Promise.all(replies.map(res=>handler({body:{email:user.email,otp:'123456'}},res)));
+ else{assert.equal(mailCount,0);assert.equal(replies[0].statusCode,400)}
+ console.log('✓ verification notification: '+scenario);
+}
+// Guard the actual sender without invoking SMTP or depending on delivery config.
+const mailer=readFileSync(new URL('./mailer.js',import.meta.url),'utf8');
+const sender=mailer.match(/export const sendAdminVerifiedUserMail = ([\s\S]*?\n};)/)[1];
+let deliveries=0;const send=runInNewContext('('+sender.slice(0,-1)+')',{Promise,adminVerifiedUserTemplate:x=>x,sendAdminNotification:async()=>{deliveries++;return{delivered:true}}});
+await send({user:{status:'PENDING_VERIFICATION',email_verified:false}});await send({user:{status:'ACTIVE',email_verified:false}});assert.equal(deliveries,0);await send({user:{status:'ACTIVE',email_verified:true}});assert.equal(deliveries,1);
+console.log('PASS: signup silent, OTP invalid/expired/replay silent, concurrent activation only one notification, SMTP failure does not fail verification, sender rejects unverified accounts');

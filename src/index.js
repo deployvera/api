@@ -907,15 +907,6 @@ router.post(
 
     recordServerJourney(newUser.id, "registration_submit");
 
-    // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
-    // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
-    // yani OTP adımı tamamen atlanabilirdi. Oturum doğrulamadan sonra başlar.
-    res.status(201).json({
-      status: "User registered successfully. OTP sent for verification.",
-      timestamp: new Date().toISOString(),
-      user: publicUser(newUser),
-      ...otpInfo,
-    });
   } catch (error) {
     res.status(500).json({ status: "Error registering user", error: error.message });
   }
@@ -985,6 +976,15 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
         code: "ALREADY_VERIFIED",
       });
     }
+
+    // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
+    // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
+    void sendAdminVerifiedUserMail({
+      registeredAt: user.created_at,
+      verifiedAt: new Date(),
+    }).catch((error) => {
+      console.warn(`[mail] doğrulanan hesap yönetici bildirimi gönderilemedi: ${error.message}`);
+    });
 
     void recordMarketingEvent(user.id, "signup_completed");
     recordServerJourney(user.id, "email_verification");
@@ -1616,9 +1616,41 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
     });
+
+
+    /*
+     * Bildirim gönderimi siparişi bloklamıyor; hata günlüğe düşer.
+     *
+     * Faturayı olduğu gibi geçiyoruz. Bir dönem hizmetle birleştirilip
+     * gönderiliyordu (`{...service, ...invoice}`); iki nesnede de id,
+     * status ve currency olduğu için hangisinin kazandığı yayılma
+     * sırasına bakıyordu — şablonun ihtiyacı olan alanların hepsi zaten
+     * faturada.
+     */
+    void notifyInvoice(req.user.email, invoice, {
+      paid: invoice.paid,
+      lang: req.body.lang,
+      theme: req.body.theme,
+    });
+
+    // Ödendiyse hizmet etkinleşti; güncel hâlini döndürüyoruz.
+    const current = (await findService(resourceUserId(req), service.id)) ?? service;
+
+    res.status(201).json({
+      status: "Service created",
+      service: current,
+      invoice: { id: invoice.id, number: invoice.number, total: invoice.total, paid: invoice.paid },
+      complimentary,
+    });
   } catch (error) {
     if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({
+        status: error.message,
+        code: error.code,
+        missingFields: error.missingFields,
+      });
     }
+    if (error instanceof OrderError) {
       return res.status(400).json({ status: error.message, code: error.code });
     }
     console.error("[order] sipariş oluşturulamadı:", error);
