@@ -66,20 +66,14 @@ export class CoolifyError extends Error {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   }
 
-  try {
-    response = await fetch(url, {
-      method,
-      headers: {
-        Accept: "application/json",
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (error) {
-    throw new CoolifyError(0, `Coolify'a ulaşılamadı: ${error.message}`);
+  // Reads can be repeated safely. Never replay a write after a lost response:
+  // the provider may already have committed it (or queued a build).
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      }
+    } catch (error) {
+    }
   }
-  let payload;
 }
 
 function normalizeInstallationId(value) {
@@ -588,6 +582,31 @@ export const setApplicationCommit = (uuid, commit) =>
     body: { git_commit_sha: commit || "HEAD" },
   });
 /** Git push tetikleyicisini Coolify'da açar/kapatır. */
+export async function setApplicationAutoDeploy(uuid, enabled) {
+  const desired = Boolean(enabled);
+  const matches = application => application?.settings?.is_auto_deploy_enabled === desired;
+  const before = await getApplication(uuid);
+  if (matches(before)) return before;
+  try {
+    return await request(`/applications/${uuid}`, {
+      method: "PATCH",
+      body: { is_auto_deploy_enabled: desired },
+      timeoutMs: 30_000,
+    });
+  } catch (error) {
+    if (![0, 502, 503, 504].includes(error.status)) throw error;
+    // PATCH may have succeeded despite a timeout/gateway failure. Only a fresh
+    // provider read proving the requested state can turn that into success.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const observed = await getApplication(uuid);
+        if (matches(observed)) return observed;
+      } catch { /* Preserve the original write error if verification fails. */ }
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    throw error;
+  }
+}
 /** Depo/dal ayarlarını Coolify'daki uygulamayla tek istekte eşitler. */
 export const setApplicationSource = (uuid, { repoUrl, branch, githubAppUuid }) =>
   request(`/applications/${uuid}`, {

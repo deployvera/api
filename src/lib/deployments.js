@@ -1715,6 +1715,9 @@ async function refreshGiteaPushWebhook(userId, deployment) {
 }
 
 /**
+ * Managed providers use our authorized webhook and keep native triggering off.
+ * Verify provider state (including ambiguous PATCH responses) before persisting
+ * the panel/webhook preference. No build is queued by changing this setting.
  */
 export async function setAutoDeploy(userId, deploymentId, enabled) {
   const deployment = await findDeployment(userId, deploymentId);
@@ -2661,7 +2664,6 @@ export async function listBuilds(userId, deploymentId, page = {}) {
     }));
   }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
-  const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
 }
 
 export async function listRollbackOptions(userId, deploymentId) {
