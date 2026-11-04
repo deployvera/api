@@ -238,6 +238,8 @@ export const listAudit = async (limit = 100) => {
   return rows.map((row) => ({ ...row, detail: normalizeAuditDetail(row.detail) }));
 };
 
+export const listActivity = async (limit = 200, { excludeActor = null, offset = 0, source = null, success = null, search = null } = {}) => {
+  const rows = await sql`SELECT * FROM admin_list_activity_page(${limit}, ${excludeActor}, ${offset}, ${source}, ${success}, ${search})`;
   return rows.map((row) => ({ ...row, detail: normalizeAuditDetail(row.detail) }));
 };
 

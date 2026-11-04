@@ -23,3 +23,6 @@ assert.equal(activityAction("/unknown-write"), "USER_MUTATION");
 assert.equal(requestPath({ originalUrl: "/api/me?password=secret" }), "/me");
 
 console.log("activity smoke: routes are classified without query/body data");
+
+const {readFileSync}=await import('node:fs');const {runInNewContext}=await import('node:vm');
+const source=readFileSync(new URL('./activity.js',import.meta.url),'utf8').match(/export (function userActivityMiddleware[\s\S]*)/)[1];

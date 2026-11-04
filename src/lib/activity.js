@@ -27,6 +27,8 @@ export async function recordUserActivity(req, statusCode) {
 export function userActivityMiddleware(req, res, next) {
   res.once("finish", () => {
     const path = requestPath(req);
+    // The UI polls this POST endpoint; a successful refresh is not a user
+    // mutation. Keep failures and actual deployment/settings actions audited.
     const deniedAdminAccess = path.startsWith("/admin/") && req.user && !req.admin;
     if (!req.user || (!MUTATING_METHODS.has(req.method) && !deniedAdminAccess) || (path.startsWith("/admin/") && req.admin)) return;
     void recordUserActivity(req, res.statusCode).catch((error) => {
