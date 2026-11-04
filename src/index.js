@@ -907,6 +907,7 @@ router.post(
 
     recordServerJourney(newUser.id, "registration_submit");
 
+      ...otpInfo,
     });
   } catch (error) {
     res.status(500).json({ status: "Error registering user", error: error.message });
@@ -2508,6 +2509,11 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
   } catch (error) {
     deployErrorResponse(res, error);
   }
+});
+
+router.get("/deployments/:id/runtime-diagnosis", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try { res.json({ diagnosis: await getRuntimeDiagnosis(resourceUserId(req), req.params.id) }); }
+  catch (error) { deployErrorResponse(res, error); }
 });
 
 router.get("/deployments/:id/build-settings", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {

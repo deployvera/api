@@ -1,3 +1,4 @@
+import { validateDatabaseProtocol } from "./environment-scope.js";
 export function validateInitialEnv(entries) {
   if (entries === undefined) return [];
   if (!Array.isArray(entries) || entries.length > 200) throw new Error("ENV_TOO_MANY");
@@ -13,6 +14,7 @@ export function validateInitialEnv(entries) {
     bytes += Buffer.byteLength(key + value);
     if (bytes > 65536) throw new Error("ENV_TOO_MANY");
     if (entry.buildTime !== undefined && typeof entry.buildTime !== "boolean") throw new Error("ENV_SCOPE_INVALID");
+    validateDatabaseProtocol(key,value);
     seen.add(key);
     return { key, value, ...(entry.buildTime !== undefined ? {buildTime:entry.buildTime} : {}) };
   });

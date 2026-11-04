@@ -1,4 +1,5 @@
 import { snapshotLinkedResourceMoves, moveLinkedResources, linkedResourceMovesVerified } from "./linked-resource-move.js";
+import { environmentScope, validateDatabaseProtocol } from "./environment-scope.js";
 import {previewCredentials,PreviewAuthError} from "./preview-auth.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
 import { validateInitialEnv } from "./initial-env.js";
@@ -2518,7 +2519,6 @@ async function syncRows(userId, rows) {
 }
 
 /** Derlemeleri ve çalışan/başlangıçta hata veren uygulamaları yoklar. */
-  const rows = await listDeployments(userId);
 }
 
 /** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */
@@ -2578,6 +2578,19 @@ export async function syncAllDeployments() {
   } finally {
     await releaseServiceMutationLocks(serviceLock.serviceIds, serviceLock.token);
   }
+}
+
+/** Safe coarse diagnosis only; raw runtime logs remain behind account reauth. */
+export async function getRuntimeDiagnosis(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (!["runtime_crash_loop", "runtime_unhealthy", "runtime_restarting"].includes(deployment.last_error)) return null;
+  const key = `deploy:runtime-diagnosis:${deploymentId}:${deployment.latest_build?.id || "runtime"}`;
+  const cached = await redisClient.get(key).catch(() => null);
+  if (cached) { try { const parsed=JSON.parse(cached); if (typeof parsed.code === "string" && ["detected","possible"].includes(parsed.confidence)) return {code:parsed.code,confidence:parsed.confidence}; } catch {} }
+  const diagnosis = buildFailureDiagnosis(typeof raw === "string" ? raw : raw?.logs);
+  await redisClient.set(key, JSON.stringify(diagnosis), { EX: 45 }).catch(() => {});
+  return diagnosis;
 }
 
 export async function logs(userId, deploymentId, lines = 200) {
@@ -2683,7 +2696,6 @@ export async function listBuilds(userId, deploymentId, page = {}) {
     }));
   }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
-  const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
 }
 
 export async function listRollbackOptions(userId, deploymentId) {
@@ -3015,6 +3027,7 @@ export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
     .find(env => env.key === key && !env.is_preview);
   let scope;
   catch { throw new DeployError("ENV_SCOPE_INVALID", "Değişkenin derleme seçimini kontrol edin"); }
+  try { validateDatabaseProtocol(key,value); } catch { throw new DeployError("ENV_DATABASE_PROTOCOL", "Veritabanı bağlantısı HTTP adresi olamaz"); }
   const literalValue=String(value??"");
   await coolify.setResourceEnv(deployment.coolify_resource_kind, deployment.coolify_app_uuid, key, literalValue,
     {...scope.options, is_multiline:literalValue.includes("\n")});
@@ -3065,6 +3078,10 @@ export async function setEnvBulk(userId, deploymentId, vars) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+  for (const entry of vars) {
+    try { validateDatabaseProtocol(String(entry?.key??"").trim(),entry?.value); }
+    catch { throw new DeployError("ENV_DATABASE_PROTOCOL", "Veritabanı bağlantısı HTTP adresi olamaz"); }
+  }
   const saved = [];
   const skipped = [];
   let applyMode = "RESTART";
