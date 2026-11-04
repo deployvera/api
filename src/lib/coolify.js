@@ -628,6 +628,12 @@ export const moveApplication = (uuid, environmentUuid) =>
     body: { environment_uuid: environmentUuid },
   });
 
+/** Same-server grouping move: volumes and running containers are preserved. */
+export const moveResource = (kind, uuid, environmentUuid) =>
+  request(`${resourcePath(kind, uuid)}/move`, {
+    method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
+  });
+
   uuid,
     method: "PATCH",
     body: {

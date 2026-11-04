@@ -1,3 +1,4 @@
+import { snapshotLinkedResourceMoves, moveLinkedResources, linkedResourceMovesVerified } from "./linked-resource-move.js";
 import {previewCredentials,PreviewAuthError} from "./preview-auth.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
 import { validateInitialEnv } from "./initial-env.js";
@@ -1251,7 +1252,11 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     if (!sourceEnvironmentUuid) {
     }
     const targetEnvironment = await coolify.ensureProjectEnvironment(targetProjectUuid);
+    const dependencies = await managedLifecycleResources(userId, deploymentId);
+    const dependencyMoves = await snapshotLinkedResourceMoves(coolify, dependencies, targetEnvironment.uuid);
     movedInCoolify = sourceEnvironmentUuid !== targetEnvironment.uuid;
+    // Persist source/target identities before provider mutations. A timeout or
+    // process restart must leave enough evidence for coordinated rollback.
     await withUser(userId, async (tx) => {
       await consumeCapacity(tx, reservation.id);
       await tx`
@@ -1270,6 +1275,12 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     });
     movedInDatabase = true;
     reservation = null;
+    if (movedInCoolify) {
+      await coolify.moveApplication(deployment.coolify_app_uuid, targetEnvironment.uuid);
+      didMoveInCoolify = true;
+    }
+    await moveLinkedResources(coolify, dependencyMoves);
+    await coolify.setApplicationResourceLimits(deployment.coolify_app_uuid, targetShare);
     // The host permits the old, still limited source slice until the exact
     // replacement job finishes and every running container has target proof.
     const restart = await coolify.restartApplication(deployment.coolify_app_uuid);
@@ -2269,9 +2280,16 @@ async function syncResourceMove(userId, initial) {
     const app = await coolify.getApplication(current.coolify_app_uuid);
     const terminal = ["finished", "failed", "error", "cancelled", "cancelled-by-user"].includes(job?.status);
     const stopped = current.status === "STOPPED" && /^(exited|stopped)(:|$)/.test(String(app?.status || "")) && terminal;
+    const dependenciesVerified = await linkedResourceMovesVerified(
+      coolify, current.resource_move_dependencies || [], current.resource_move_rolling_back === true,
+    );
+    if (dependenciesVerified && (stopped || (job?.status === "finished" && coolify.applicationIsRunning(app) &&
+        (!current.resource_move_requires_host_proof || current.resource_move_verified_at)))) {
       await withUser(userId, tx => tx`UPDATE deployments SET
         resource_move_source_service_id=NULL, resource_move_source_environment_uuid=NULL,
         resource_move_expires_at=NULL, resource_move_verified_at=NULL,
+        resource_move_job_uuid=NULL, resource_move_rolling_back=FALSE,
+        resource_move_dependencies='[]'::jsonb, updated_at=NOW()
         WHERE id=${current.id}`);
       scheduleServiceResourceReconciliation(userId, current.resource_move_source_service_id);
       scheduleServiceResourceReconciliation(userId, current.service_id);
@@ -2307,6 +2325,7 @@ async function syncResourceMove(userId, initial) {
     if (!source || !current.resource_move_source_environment_uuid) {
       return setStatus(userId, current.id, "FAILED", { lastError: "resource_move_rollback_unavailable" });
     }
+    await moveLinkedResources(coolify, current.resource_move_dependencies || [], true);
     await coolify.moveApplication(current.coolify_app_uuid, current.resource_move_source_environment_uuid);
     const share = deploymentResourceShare(source, count + 1);
     await coolify.setApplicationResourceLimits(current.coolify_app_uuid, share);
@@ -2664,6 +2683,7 @@ export async function listBuilds(userId, deploymentId, page = {}) {
     }));
   }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
+  const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
 }
 
 export async function listRollbackOptions(userId, deploymentId) {

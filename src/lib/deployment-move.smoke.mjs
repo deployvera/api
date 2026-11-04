@@ -11,6 +11,7 @@ for (const [name, overrides, jobStatus, healthy, expected] of [
   ['queued old healthy container', {}, 'queued', true, 'STARTING'],
   ['finished but no host proof', { resource_move_verified_at: null }, 'finished', true, 'STARTING'],
   ['finished but unhealthy', {}, 'finished', false, 'STARTING'],
+  ['finished missing dependency proof', {}, 'finished', true, 'STARTING'],
   ['finished and proven', {}, 'finished', true, null],
   ['nonpool move', { resource_move_verified_at: null, resource_move_requires_host_proof: false }, 'finished', true, null],
   ['failed replacement rolls back', {}, 'failed', false, 'STARTING'],
@@ -21,6 +22,8 @@ for (const [name, overrides, jobStatus, healthy, expected] of [
   const writes = [], calls = [], reconciles = [];
   const sync = runInNewContext(`(${syncSource})`, {
     Date, console,
+    linkedResourceMovesVerified: async () => name !== 'finished missing dependency proof',
+    moveLinkedResources: async () => {},
     acquireServiceMutationLocks: async (ids, exception) => {
       assert.deepEqual([...ids], ['target', 'source']); assert.equal(exception, 'deployment');
       return { serviceIds: ids, token: 'lock' };
@@ -82,6 +85,7 @@ console.log('✓ Compose restarts regenerate all services through the Compose bu
 const moveSource=source.match(/export (async function moveDeployment[\s\S]*?)\nasync function setStatus/)[1];
  const target='11111111-1111-4111-8111-111111111111',calls=[];let moved=false;
  class E extends Error{constructor(code){super(code);this.code=code}}
+ managedLifecycleResources:async()=>[],snapshotLinkedResourceMoves:async()=>[],moveLinkedResources:async()=>{},
  authenticatedResourceActor:()=> 'actor',findDeployment:async()=>({...dep,service_id:moved?target:'source'}),
  findService:async(user,id)=>user==='owner'&&id===target&&!allowed?null:service(id),serviceResourcePoolMutationsBlocked:()=>false,
  acquireServiceMutationLocks:async()=>({serviceIds:[],token:'lock'}),releaseServiceMutationLocks:async()=>calls.push('unlock'),acquireBuildSlot:async()=>{},releaseBuildSlot:async()=>{},
