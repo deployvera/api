@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import {runInNewContext} from 'node:vm';
 import {commitRelation} from './commit-relation.js';
 const text=fs.readFileSync(new URL('./deployments.js',import.meta.url),'utf8');

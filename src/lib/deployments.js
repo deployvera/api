@@ -1,3 +1,4 @@
+import { cachedCommitStatus } from "./commit-status-cache.js";
 import { snapshotLinkedResourceMoves, moveLinkedResources, linkedResourceMovesVerified } from "./linked-resource-move.js";
 import { environmentScope, validateDatabaseProtocol } from "./environment-scope.js";
 import {previewCredentials,PreviewAuthError} from "./preview-auth.js";
@@ -2519,6 +2520,7 @@ async function syncRows(userId, rows) {
 }
 
 /** Derlemeleri ve çalışan/başlangıçta hata veren uygulamaları yoklar. */
+  const rows = await listDeployments(userId);
 }
 
 /** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */
@@ -2696,6 +2698,7 @@ export async function listBuilds(userId, deploymentId, page = {}) {
     }));
   }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
+  const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
 }
 
 export async function listRollbackOptions(userId, deploymentId) {
@@ -2752,8 +2755,38 @@ export async function listRollbackOptions(userId, deploymentId) {
   }
 }
 
+export async function deploymentCommitStatus(userId, deploymentId, { refresh = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  // Changes to the source, branch or latest attempt must never reuse old evidence.
+  const fingerprint = crypto.createHash("sha256").update(JSON.stringify([
+    deployment.last_deployed_at, deployment.branch, deployment.repo_url,
+    deployment.source_provider, deployment.source_project_id, deployment.source_installation_id,
+    deployment.coolify_app_uuid, deployment.latest_build?.id,
+    deployment.latest_build?.status, deployment.latest_build?.commit,
+  ])).digest("hex");
+  const key = `deploy:commit-status:v2:${userId}:${deploymentId}:${fingerprint}`;
+  return cachedCommitStatus(key, async () => {
+    const cached = refresh ? null : await redisClient.get(key).catch(() => null);
+    if (cached) { try { return JSON.parse(cached); } catch { /* Recover a corrupt cache entry. */ } }
+    const attempt = deployment.latest_build;
+    const recorded = attempt?.status === "finished" && /^[a-f\d]{7,40}$/i.test(attempt.commit || "") ? attempt.commit : null;
+    // Runtime sync already persisted this successful publication. A normal dashboard
+    // read needs Git only, not another Coolify history/trigger-store round trip.
+    const [source, history] = await Promise.allSettled([
+      recorded ? Promise.resolve([]) : listBuilds(userId, deploymentId, { take: 100 }),
+    ]);
+    const commits = source.status === "fulfilled" ? source.value : [];
+    const builds = history.status === "fulfilled" ? history.value : [];
+    const latest = commits[0]?.sha ?? null;
+    const deployed = recorded ?? builds.find(build => build.status === "finished" && /^[a-f\d]{7,40}$/i.test(build.commit || ""))?.commit ?? null;
+    let state = commitRelation(latest, deployed, commits);
+    if (state === "different" && deployed) {
+      state = commitRelation(latest, deployed, commits, history);
+    }
+    const result = { state, latest, deployed, branch: deployment.branch, sourceError, checkedAt: new Date().toISOString() };
+    return result;
+  }, 180_000, refresh);
 }
 
 /** Kullanıcının yetkili kaynak sağlayıcısından gerçek dal listesini getirir. */
