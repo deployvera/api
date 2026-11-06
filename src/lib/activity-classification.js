@@ -1,3 +1,4 @@
+  [/^\/deployments\/[^/]+\/workspace$/, "WORKSPACE_ACCESS"],
   [/^\/admin(?:\/|$)/, "ADMIN_ACCESS_DENIED"],
   [/^\/sessions\/[^/]+$/, "SESSION_REVOKE"],
   [/^\/mfa\/setup$/, "MFA_SETUP"],

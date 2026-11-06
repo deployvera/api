@@ -1,3 +1,4 @@
+import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import {withUser} from "./lib/db-context.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
@@ -389,6 +390,7 @@ app.get(/^\/api\/connector\/git\/repo\.git\/(.+)$/, async (req, res) => {
     connectorError(res, error);
   }
 });
+app.use(/^\/api\/deployments\/[^/]+\/workspace$/, requireAuth, express.json({limit:"8mb"}));
 app.use(express.json({ limit: "64kb" }));
 app.use(userActivityMiddleware);
 // aynı isteğin hata yanıtından tetiklenir; tekrar deneme zamanlayıcısına bağlı
@@ -1001,8 +1003,6 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
     // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
-      registeredAt: user.created_at,
-      verifiedAt: new Date(),
     }).catch((error) => {
       console.warn(`[mail] doğrulanan hesap yönetici bildirimi gönderilemedi: ${error.message}`);
     });
@@ -1556,97 +1556,339 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+  try {
     res.json({
     });
+  } catch {
   }
 });
 
+router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
+  res.set("Cache-Control","no-store");
+  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
+});
 
   }
 
 });
+});
 
+/** Public campaign capacity; contains no customer identity. */
+router.get("/design-partner-pilot", async (_req, res) => {
   try {
+    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
   } catch (error) {
+    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
   }
 });
 
-  try {
-    });
-  } catch (error) {
-  }
-});
-
-
-  try {
-});
-
-});
-
-});
-  }
-});
-
-
-
-  try {
-    }
-  }
-});
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-});
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-    }
-  } catch (error) {
-  }
-});
-
-});
-
-  try {
-    }
-    });
-  } catch (error) {
-  }
-
-  try {
-  } catch (error) {
-  }
-});
-
+router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
+    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
+      projectName: String(req.body.projectName || "").trim(),
+      repoUrl: String(req.body.repoUrl || "").trim(),
+      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
+      targetLaunchDate: req.body.targetLaunchDate || null,
+    });
+    res.status(201).json({ status: "Design partner pilot started", ...result });
+  } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
+    }
+    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
+    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
+    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
+  }
+});
+
+
+
+
+
+
+  try {
+});
+
+  try {
+});
+
+  try {
+  }
+});
+
+
+// ------------------------------------------------------ katalog ve hizmetler ---
+
+/**
+ * Ürün kataloğu. Herkese açık — fiyatlar zaten pazarlama sayfasında.
+ * Panelin satın alma ekranı tutarları BURADAN okumalı ki gösterilen fiyatla
+ * kesilen fatura aynı olsun.
+ */
+router.get("/plans", async (req, res) => {
+  try {
+    const publicCategories = new Set(["shared", "container", "vps", "vds", "domain"]);
+    const category = req.query.category ? String(req.query.category).toLowerCase() : null;
+    if (category && !publicCategories.has(category)) {
+      return res.status(400).json({ status: "Invalid plan category", code: "INVALID_CATEGORY" });
+    }
+    // Pasif paketler yalnızca belirli bir kategori vitrini istendiğinde
+    // gösterilebilir. Sipariş ucu yine `active=true` şartıyla plan bulur;
+    // yani vitrindeki “Yakında” kartı API çağrısı değiştirilerek satın alınamaz.
+    const includeUnavailable = Boolean(category && req.query.includeUnavailable === "true");
+      listPlans({
+        category,
+        includeUnavailable,
+        currency: String(req.query.currency || "TRY").toUpperCase(),
+      }),
+      founderOfferStatus(),
+    ]);
+    res.json({ status: "ok", plans, founderOffer });
+  } catch (error) {
+    if(error instanceof OrderError) return res.status(400).json({code:error.code});
+    res.status(500).json({ status: "Error listing plans", error: error.message });
+  }
+});
+
+/** Kullanıcının hizmetleri. Satırları RLS sınırlıyor. */
+// Resolve only an authorized resource owner; authentication/MFA/audit keep the real actor.
+router.use(makeSharedServiceMiddleware({authenticate:requireAuth,resolve:async(actor,kind,id,method)=>{
+ const [row]=await withUser(actor,tx=>tx`SELECT shared_resource_owner(${kind},${id}::uuid,${method}) AS owner`);
+}}));
+
+router.get("/services", requireAuth, async (req, res) => {
+  try {
+  } catch (error) {
+    console.error("[services] liste yüklenemedi:", error);
+    res.status(500).json({ status: "Error listing services", code: "SERVICES_LIST_FAILED" });
+  }
+});
+
+const trialUserLimiter = rateLimit({
+  name: "trial-user",
+  max: 5,
+  windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+const trialIpLimiter = rateLimit({
+  name: "trial-ip",
+  max: 10,
+  windowSeconds: 24 * 3600,
+  keyFrom: clientIp,
+});
+
+/**
+ * Panelde "ücretsiz deneme başlat" düğmesini göstermeden önceki kontrol.
+ *
+ * BİLİNÇLİ OLARAK `/services/:id`'DEN ÖNCE TANIMLI: Express ilk eşleşen
+ * rotayı kullanır; bu satır aşağıdaki `/services/:id`'den sonra gelseydi
+ * "trial" bir UUID olmadığı için `:id` parametresine düşer ve veritabanı
+ * "invalid input syntax for type uuid" hatası verirdi.
+ */
+router.get("/services/trial", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", claimed: await hasClaimedTrial(req.user.id) });
+  } catch (error) {
+    console.error("[trial] durum okunamadı:", error);
+    res.status(500).json({ status: "Error loading trial status", code: "TRIAL_STATUS_FAILED" });
+  }
+});
+
+/**
+ * 14 günlük ücretsiz deneme açar.
+ *
+ * Deneme gerçek bir hizmet açtığından ücretli siparişle aynı kimlik ve
+ * iletişim profili denetimine tabidir. Bunun yanında oturum, hız sınırı,
+ * geçici e-posta engeli, e-posta kanonikleştirme ve kalıcı tek-hak kaydı
+ * kötüye kullanımı sınırlar.
+ */
+router.post("/services/trial", requireAuth, trialIpLimiter, trialUserLimiter, reqBody(["planId"]), async (req, res) => {
+  try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
+    const service = await createTrialService(req.user.id, req.user.email, {
+      planId: req.body.planId,
+      label: req.body.label ?? null,
+      risk: trialRiskContext({ ip: clientIp(req), userAgent: req.get("user-agent") }),
+    });
+    void recordMarketingEvent(req.user.id, "trial_started", service.id);
+    recordServerJourney(req.user.id, "service_creation");
+    const plan = await findPlan(service.plan_id);
+    void sendAdminTrialStartedMail({
+      user: req.user,
+      service,
+      planName: plan?.name?.tr ?? service.plan_id,
+      trialEndsAt: service.period_ends_at,
+    }).catch((error) => {
+      console.warn(`[mail] deneme başlangıcı yönetici bildirimi gönderilemedi: ${error.message}`);
+    });
+    res.status(201).json({ status: "Trial started", service });
+  } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({
+        status: error.message,
+        code: error.code,
+        missingFields: error.missingFields,
+      });
+    }
+    if (error instanceof TrialError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[trial] başlatılamadı:", error);
+    res.status(500).json({ status: "Error starting trial", error: error.message });
+  }
+});
+
+  try {
+    const acceptance = readLegalAcceptance(req,res,"SERVICE_FREE");
+    if (!acceptance) return;
+    if (req.body?.label != null && typeof req.body.label !== "string") return res.status(400).json({code:"INVALID_LABEL"});
+    const label = req.body?.label?.trim() ?? null;
+    const service = await createFreeService(req.user.id, label, acceptance);
+    res.status(201).json({ status: "Free plan ready", service });
+  } catch (error) {
+    const code = String(error.message || "FREE_PLAN_FAILED").split("\n", 1)[0];
+    if (["FREE_EMAIL_REQUIRED", "FREE_PLAN_UNAVAILABLE", "INVALID_LABEL"].includes(code)) return res.status(code === "FREE_EMAIL_REQUIRED" ? 403 : 400).json({status:code,code});
+    console.error("[free-plan] activation failed:", error.message);
+    res.status(500).json({ status: "Free plan unavailable", code: "FREE_PLAN_UNAVAILABLE" });
+  }
+});
+
+router.get("/services/:id", requireAuth, async (req, res) => {
+  try {
+    const service = await findService(resourceUserId(req), req.params.id);
+    if (!service) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
+    const deployments = await listDeployments(resourceUserId(req), service.id);
+  } catch (error) {
+    res.status(500).json({ status: "Error loading service", error: error.message });
+  }
+});
+
+/**
+ * Sipariş. Gövdede fiyat KABUL EDİLMEZ; yalnızca hangi paketin istendiği
+ * gelir, tutar plandan okunur.
+ */
+const serviceOrderLimiter = rateLimit({
+  name: "service-order", max: 6, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+
+/**
+ * Normal müşterinin kendi kaynak akışını değiştirmez. Ancak aynı uçları
+ * kullanan admin hesabında ücretsiz/sınırsız hizmet bulunduğu için yalnız
+ * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
+ */
+async function requirePrivilegedAccountUnlock(req, res, next) {
+  try {
+    if (role !== "admin") return next();
+    if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
+    return res.status(403).json({
+      status: "Admin account must unlock the management area first",
+      code: "ADMIN_UNLOCK_REQUIRED",
+    });
+  } catch (error) {
+    console.error("[security] ayrıcalıklı hesap kilidi doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
+  }
+}
+
+router.post("/services/internal-project", requireAuth, serviceOrderLimiter, reqBody(["planId", "label"]), async (req, res) => {
+  if (!internalMode()) return res.sendStatus(404);
+  try {
+    const service = await createInternalProject(req.user.id, req.body);
+    recordServerJourney(req.user.id, "service_creation");
+    const current = (await findService(resourceUserId(req), service.id)) ?? service;
+    return res.status(201).json({ status: "Project created", service: current });
+  } catch (error) {
+    if (error instanceof OrderError) return res.status(400).json({ status: error.message, code: error.code });
+    console.error("[internal] proje oluşturulamadı:", error.message);
+    return res.status(500).json({ status: "Project creation failed", code: "PROJECT_CREATE_FAILED" });
+  }
+});
+
+router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrderLimiter, reqBody(["planId"]), async (req, res) => {
+  const { planId, billingCycle, label } = req.body;
+
+  try {
+    const acceptance = internalMode() ? null : readLegalAcceptance(req,res,"SERVICE_PAID");
+    if (!internalMode() && !acceptance) return;
+    // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
+    // sağlayıcı kimliği doğurduğu için bu sınırda profil eksiksiz olmalı.
+    const purchaseProfile = await getBillingProfile(req.user.id);
+
+    /*
+     * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura
+     * kesilmiyor, hizmet doğrudan açılıyor. Rol JETONDAN değil
+     * veritabanından okunuyor — yetkisi alınmış bir hesap ücretsiz hizmet
+     * almaya devam etmesin.
+     */
+    const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${req.user.id})`;
+    const complimentary = role === "admin";
+
+    const service = await createService(req.user.id, {
+      planId,
+      billingCycle,
+      label,
+      complimentary,
+      legalAcceptance: acceptance,
+      currency: req.body.currency,
+    });
+    recordServerJourney(req.user.id, "service_creation");
+
+    // Ücretsiz olsa bile fatura kesiliyor: her hizmetin bir kaydı olmalı ve
+    // hizmeti açan tek şey ödenmiş fatura olmalı.
+    const plan = await findPlan(service.plan_id);
+    const planName = plan?.name?.tr ?? service.plan_id;
+    const invoice = await invoiceForService(service, {
+      planName: complimentary ? `${planName} — yönetici hesabı (ücretsiz)` : planName,
+      // Ücretsiz hizmet beklemesin; ödeme sağlayıcısına da gitmiyor.
+      autoPay: complimentary ? true : undefined,
+    });
+
+    /*
+     * Bildirim gönderimi siparişi bloklamıyor; hata günlüğe düşer.
+     *
+     * Faturayı olduğu gibi geçiyoruz. Bir dönem hizmetle birleştirilip
+     * gönderiliyordu (`{...service, ...invoice}`); iki nesnede de id,
+     * status ve currency olduğu için hangisinin kazandığı yayılma
+     * sırasına bakıyordu — şablonun ihtiyacı olan alanların hepsi zaten
+     * faturada.
+     */
+    void notifyInvoice(req.user.email, invoice, {
+      paid: invoice.paid,
+      lang: req.body.lang,
+      theme: req.body.theme,
+    });
+
+    // Ödendiyse hizmet etkinleşti; güncel hâlini döndürüyoruz.
+    const current = (await findService(resourceUserId(req), service.id)) ?? service;
+
+    res.status(201).json({
+      status: "Service created",
+      service: current,
+      invoice: { id: invoice.id, number: invoice.number, total: invoice.total, paid: invoice.paid },
+      complimentary,
     });
   } catch (error) {
     if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({
+        status: error.message,
+        code: error.code,
+        missingFields: error.missingFields,
+      });
     }
+    if (error instanceof OrderError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[order] sipariş oluşturulamadı:", error);
+    res.status(500).json({ status: "Error creating service", error: error.message });
   }
 });
 
+// ------------------------------------------------------------- faturalar ---
 
 
 
@@ -2603,6 +2845,22 @@ router.post("/deployments/:id/sync", requireAuth, requirePrivilegedAccountUnlock
   } catch (error) {
     deployErrorResponse(res, error);
   }
+});
+
+const workspaceLimiter=rateLimit({name:"container-workspace",max:600,windowSeconds:60,keyFrom:req=>req.user.id});
+const workspaceWriteLimiter=rateLimit({name:"container-workspace-files",max:30,windowSeconds:60,keyFrom:req=>req.user.id});
+router.post("/deployments/:id/workspace",requireAuth,requirePrivilegedAccountUnlock,workspaceLimiter,async(req,res)=>{
+  try {
+    const input=workspaceBody(req.body?.action,req.body);
+    const item=await workspaceTarget(resourceUserId(req),req.params.id);
+    if(input.action==="authorize")return requireAccountReauth(req,res,async()=>{
+      try{res.json(await authorizeWorkspace(req.user.id,item));}catch{res.status(503).json({code:"WORKSPACE_UNAVAILABLE"});}
+    });
+    await checkWorkspaceTicket(req.user.id,item,req.body?.workspaceToken);
+    const execute=async()=>{try{res.json(await workspaceAction(req.user.id,item,input));}catch(error){res.status(error instanceof WorkspaceError?error.status:503).json({code:error instanceof WorkspaceError?error.code:"WORKSPACE_UNAVAILABLE"});}};
+    if(["upload","mkdir","delete"].includes(input.action))return workspaceWriteLimiter(req,res,execute);
+    return execute();
+  }catch(error){res.status(error instanceof WorkspaceError?error.status:503).json({code:error instanceof WorkspaceError?error.code:"WORKSPACE_UNAVAILABLE"});}
 });
 
 router.get("/deployments/:id/logs", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentProviderReadLimiter, async (req, res) => {
