@@ -483,7 +483,13 @@ const maskTarget = (target, channel) => {
  * Kod üretir, hash'ini Redis'e yazar ve deneme sayacını sıfırlar.
  * Kayıt ve yeniden gönderim aynı yoldan geçsin diye tek yerde.
  */
+const issueOtp = async (user, purpose = "REGISTER", { ip } = {}) => {
   const { channel, target } = otpDestination(user);
+  const gate = await reserveAuthMail(user.email, ip);
+  if (!gate.allowed) return {
+    otpSentTo: maskTarget(target, channel), otpChannel: channel,
+    otpExpiresInSeconds: OTP_TTL_SECONDS, otpDelivered: false,
+  };
   const otp = generateOtp();
 
   await redisClient.set(otpKey(user.id, purpose), hashOtp({ otp, userId: user.id, purpose, target }), {
@@ -500,6 +506,7 @@ const maskTarget = (target, channel) => {
     // Kod Redis'te duruyor; kullanıcı yeniden gönderim isteyebilir. Ama
     // sessizce geçemeyiz: kullanıcı gelmeyecek bir kodu beklerdi.
     deliveryError = error;
+    await recordAuthMailFailure(user.email, error);
     console.error(`[mail] kod gönderilemedi (${maskTarget(user.email, "EMAIL")}): ${error.message}`);
   }
 
@@ -756,6 +763,11 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
   }
 });
 
+// Shared across all public auth-email endpoints, including unknown recipients.
+const authMailIpLimiter = rateLimit({ name: "auth-mail-request-ip", max: 6, windowSeconds: 3600, keyFrom: clientIp });
+const authMailDailyIpLimiter = rateLimit({ name: "auth-mail-request-ip-day", max: 15, windowSeconds: 86400, keyFrom: clientIp });
+const registerIpLimiter = rateLimit({ name: "register-ip", max: 3, windowSeconds: 3600, keyFrom: clientIp });
+const registerAccountLimiter = rateLimit({ name: "register-account", max: 2, windowSeconds: 3600, keyFrom: normalizedEmail });
 const publicContactLimiter = rateLimit({
   name: "public-contact", max: 5, windowSeconds: 3600, keyFrom: clientIp,
 });
@@ -905,8 +917,16 @@ router.post(
       return createdUser;
     });
 
+    const { deliveryError, ...otpInfo } = await issueOtp({ ...newUser, phone, lang: req.body.lang, theme: req.body.theme }, "REGISTER", { ip: clientIp(req) });
     recordServerJourney(newUser.id, "registration_submit");
 
+    // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
+    // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
+    // yani OTP adımı tamamen atlanabilirdi. Oturum doğrulamadan sonra başlar.
+    res.status(201).json({
+      status: "User registered successfully. OTP sent for verification.",
+      timestamp: new Date().toISOString(),
+      user: publicUser(newUser),
       ...otpInfo,
     });
   } catch (error) {
@@ -981,7 +1001,6 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
     // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
-    void sendAdminVerifiedUserMail({
       registeredAt: user.created_at,
       verifiedAt: new Date(),
     }).catch((error) => {
@@ -1022,6 +1041,7 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
  * Kodu yeniden gönderir. Doğrulama ekranındaki "kod gelmedi" durumu için
  * gerekli — bu olmadan kullanıcının kodu kaybetmesi çıkmaz sokak oluyor.
  */
+const resendIpLimiter = rateLimit({ name: "resend-ip", max: 5, windowSeconds: 3600, keyFrom: clientIp });
 
   const { email } = req.body;
   const purpose = "REGISTER";
@@ -1047,6 +1067,7 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     await issueOtp(
       { ...user, phone: decrypt(user.phone, "users.phone"), lang: req.body.lang, theme: req.body.theme },
+      purpose, { ip: clientIp(req) },
     );
 
     // Teslimat hatası da hesap durumunu ele vermesin. Ayrıntı sunucu logunda;
@@ -1344,6 +1365,7 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
 
 // ------------------------------------------------------- şifre sıfırlama ---
 
+const resetRequestIpLimiter = rateLimit({ name: "reset-request-ip", max: 5, windowSeconds: 3600, keyFrom: clientIp });
 const resetCompleteIpLimiter = rateLimit({ name: "reset-complete-ip", max: 20, windowSeconds: 3600, keyFrom: clientIp });
 const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("token") });
 
@@ -1598,6 +1620,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    }
   } catch (error) {
   }
 });
@@ -1621,14 +1644,9 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
     if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
     }
-      return res.status(400).json({ status: error.message, code: error.code });
-    }
-    console.error("[order] sipariş oluşturulamadı:", error);
-    res.status(500).json({ status: "Error creating service", error: error.message });
   }
 });
 
-// ------------------------------------------------------------- faturalar ---
 
 
 

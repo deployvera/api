@@ -1,3 +1,4 @@
+import { reserveAuthMail, recordAuthMailFailure } from "./auth-mail-guard.js";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import sql from "../config/db.js";
@@ -52,6 +53,9 @@ export async function requestReset(email, { ip, lang, theme } = {}) {
     return { sent: false, reason: "INACTIVE" };
   }
 
+  const gate = await reserveAuthMail(user.email, ip);
+  if (!gate.allowed) return { sent: false, reason: gate.reason };
+
   // Yeni istek eskileri geçersiz kılar: postasına erişen biri eski
   // bağlantıyı saklayıp sonra kullanamasın.
   await sql`SELECT auth_reset_invalidate(${user.id})`;
@@ -64,6 +68,8 @@ export async function requestReset(email, { ip, lang, theme } = {}) {
   `;
 
   const link = `${PANEL_URL}/reset-password?token=${encodeURIComponent(token)}`;
+  try { await sendResetMail({ to: user.email, link, expiresInSeconds: TTL_SECONDS, lang, theme }); }
+  catch (error) { await recordAuthMailFailure(user.email,error); throw error; }
 
   return { sent: true };
 }
