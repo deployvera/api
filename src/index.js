@@ -1556,10 +1556,21 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+router.get("/security-notices", requireAuth, rateLimit({
+  name: "customer-security-notices", max: 30, windowSeconds: 60, keyFrom: req => req.user.id,
+}), async (req, res) => {
+  res.set("Cache-Control", "no-store");
   try {
-    res.json({
-    });
+    const notices = await withUser(req.user.id, tx => tx`
+      SELECT d.id AS "deploymentId", d.name AS "deploymentName", n.state,
+      FROM deployment_security_notices n
+      JOIN deployments d ON d.id = n.deployment_id
+      WHERE d.user_id = ${req.user.id}
+        AND (n.state <> 'RESOLVED' OR n.updated_at > now() - interval '7 days')
+      ORDER BY (n.state = 'RESOLVED'), n.updated_at DESC, d.id
+      LIMIT 20`);
   } catch {
+    res.status(503).json({ code: "SECURITY_NOTICES_UNAVAILABLE" });
   }
 });
 
