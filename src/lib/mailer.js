@@ -613,6 +613,15 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   return { subject, text, html };
 }
 
+  const panelUrl = `${PANEL}/clientarea`;
+  const html = layout({
+    serviceOnly: true,
+    body: (c) => `
+  });
+}
+
+}
+
   const panelUrl = `${PANEL}/clientarea/deployments/${deployment.id}`;
     return { delivered: false };
   }

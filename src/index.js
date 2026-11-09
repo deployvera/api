@@ -1003,6 +1003,7 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
     // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
+      verifiedAt: new Date(),
     }).catch((error) => {
       console.warn(`[mail] doğrulanan hesap yönetici bildirimi gönderilemedi: ${error.message}`);
     });
@@ -1563,6 +1564,11 @@ router.get("/security-notices", requireAuth, rateLimit({
   try {
     const notices = await withUser(req.user.id, tx => tx`
       SELECT d.id AS "deploymentId", d.name AS "deploymentName", n.state,
+             n.detected_at AS "detectedAt", n.updated_at AS "updatedAt",
+             CASE WHEN n.advisory_reviewed_at >= n.detected_at THEN
+               jsonb_build_object('cve', n.advisory_cve, 'component', n.advisory_component,
+                                  'fixedVersion', n.advisory_fixed_version)
+             END AS advisory
       FROM deployment_security_notices n
       JOIN deployments d ON d.id = n.deployment_id
       WHERE d.user_id = ${req.user.id}
@@ -3354,6 +3360,7 @@ function scheduleAutoDeployRecovery() {
   void verifyConnection();
   scheduleBillingCron();
   scheduleJourneyPruning();
+  scheduleCriticalSecurityMail();
   adminPush.scheduleAdminPush();
   scheduleDeploymentMonitor();
   scheduleDeploymentResourceReconciler();
