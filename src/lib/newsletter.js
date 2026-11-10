@@ -56,6 +56,19 @@ async function run(id) {
   const campaign = await getCampaign(id);
   const audience = await sql`SELECT email, language, source FROM admin_newsletter_audience(${campaign.kind})`;
   for (const person of audience) {
+    // Re-read the state before every mail: a cancel stops the loop at once and
+    // an address that any identical campaign already reached is never mailed again.
+    const [state] = await sql`
+      SELECT c0.status,
+        EXISTS (
+          SELECT 1 FROM newsletter_deliveries d
+          JOIN newsletter_campaigns c ON c.id = d.campaign_id
+          WHERE d.email = ${person.email} AND d.status = 'SENT'
+            AND c.kind = c0.kind AND c.subjects = c0.subjects AND c.bodies = c0.bodies
+        ) AS duplicate
+      FROM newsletter_campaigns c0 WHERE c0.id = ${id}`;
+    if (!state || state.status !== "SENDING") return;
+    if (state.duplicate) continue;
     const copy = copyFor(person.language, campaign.subjects, campaign.bodies);
     try {
       await sql`
@@ -70,19 +83,39 @@ async function run(id) {
     }
     await new Promise((resolve) => setTimeout(resolve, THROTTLE_MS));
   }
+  await sql`UPDATE newsletter_campaigns SET status = 'SENT', finished_at = now() WHERE id = ${id} AND status = 'SENDING'`;
 }
 
+export const isRunning = (id) => running.has(id);
+
 /**
+ * Claims a DRAFT, an interrupted SENDING or a CANCELLED campaign and sends in
+ * the background. Never starts while another campaign with identical content
+ * is sending, and each address receives identical content at most once.
  */
 export async function startCampaign(id) {
   if (!isConfigured()) throw new NewsletterError("MAIL_NOT_CONFIGURED", 503);
   links("check@example.com"); // fails early when the signing secret is missing
   if (running.has(id)) throw new NewsletterError("ALREADY_SENDING", 409);
+  const [twin] = await sql`
+    SELECT o.id FROM newsletter_campaigns c
+    JOIN newsletter_campaigns o ON o.id <> c.id AND o.kind = c.kind AND o.subjects = c.subjects AND o.bodies = c.bodies AND o.status = 'SENDING'
+    WHERE c.id = ${id} LIMIT 1`;
+  if (twin) throw new NewsletterError("DUPLICATE_CAMPAIGN_SENDING", 409);
   const [claimed] = await sql`
+    UPDATE newsletter_campaigns SET status = 'SENDING', started_at = COALESCE(started_at, now()), finished_at = NULL
+    WHERE id = ${id} AND status IN ('DRAFT', 'SENDING', 'CANCELLED') RETURNING id`;
   if (!claimed) throw new NewsletterError("CAMPAIGN_NOT_SENDABLE", 409);
   running.add(id);
   run(id)
     .catch((error) => console.error(`[newsletter] ${id} gönderimi kesildi: ${error.message}`))
+}
+
+export async function cancelCampaign(id) {
+  const [row] = await sql`
+    UPDATE newsletter_campaigns SET status = 'CANCELLED', finished_at = now()
+    WHERE id = ${id} AND status IN ('DRAFT', 'SENDING') RETURNING id`;
+  if (!row) throw new NewsletterError("CAMPAIGN_NOT_CANCELLABLE", 409);
 }
 
 export async function unsubscribe(email) {
