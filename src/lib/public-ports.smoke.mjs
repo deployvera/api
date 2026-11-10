@@ -31,8 +31,10 @@ const deployments = {
 let sqlResult = [row];
 let sqlError = null;
 const tx = (strings, ...values) => { calls.push({ sql: strings.join("?"), values }); if (sqlError) throw sqlError; return sqlResult; };
+let portsEnabled = true;
 const service = makePublicPorts({
   DeployError,
+  enabled: () => portsEnabled,
   findDeployment: async (user, id) => (user === "owner" ? deployments[id] : null),
   assertOperable: deployment => { if (deployment.service_status !== "ACTIVE") throw new DeployError("SERVICE_SUSPENDED", "askıda"); },
   withUser: async (user, fn) => { assert.equal(user, "owner"); return fn(tx); },
@@ -60,8 +62,16 @@ sqlError = new Error("connection reset");
 await assert.rejects(service.assign("owner", "own", { targetPort: 25565 }), { message: "connection reset" });
 sqlError = null;
 
+// Bayrak kapalıyken yeni yuva alınamaz; bırakma yine serbest.
+portsEnabled = false;
+const callsBeforeFlag = calls.length;
+await assert.rejects(service.assign("owner", "own", { targetPort: 25565 }), { code: "PUBLIC_PORT_UNAVAILABLE" });
+assert.equal(calls.length, callsBeforeFlag, "disabled flag must not reach the database");
+assert.equal(service.available(), false);
+
 // Askıdaki hizmet yuvasını bırakabilir (yalnız sahiplik denetlenir).
 sqlResult = [{ released: true }];
 assert.equal(await service.release("owner", "suspended"), true);
 assert.match(calls.at(-1).sql, /public_port_release/);
 
+console.log("PASS: public port feature flag (off blocks assign, release allowed), input validation, owner/kind/operability guards, SQL error mapping, release while suspended");

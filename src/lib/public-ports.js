@@ -6,6 +6,15 @@
 
 export const PUBLIC_PORT_PROTOCOLS = Object.freeze(["TCP", "UDP", "TCP_UDP"]);
 
+/**
+ * Özellik bayrağı (varsayılan kapalı). Müşteri trafiği HTTPS üzerinden gelir;
+ * doğrudan port erişimi yalnız açıkça etkinleştirilirse verilir. Kapalıyken
+ * yeni yuva alınamaz; mevcut yuva görüntülenir ve bırakılabilir.
+ */
+export function publicPortsEnabled(env = process.env) {
+  return String(env.PUBLIC_PORTS_ENABLED || "").toLowerCase() === "true";
+}
+
 const SQL_ERRORS = Object.freeze({
   PUBLIC_PORT_TARGET_INVALID: ["PUBLIC_PORT_TARGET_INVALID", "Hedef port 1-65535 arasında olmalı"],
   PUBLIC_PORT_PROTOCOL_INVALID: ["PUBLIC_PORT_PROTOCOL_INVALID", "Protokol TCP, UDP veya TCP_UDP olmalı"],
@@ -15,6 +24,7 @@ const SQL_ERRORS = Object.freeze({
   PUBLIC_PORT_PRIVATE: ["PUBLIC_PORT_PRIVATE", "Özel erişimli uygulamaya port yuvası verilemez; önce internete açın"],
   PUBLIC_PORT_SERVICE_INACTIVE: ["SERVICE_SUSPENDED", "Hizmet etkin değil"],
   PUBLIC_PORT_QUOTA: ["PUBLIC_PORT_QUOTA", "Hesap başına en fazla 10 port yuvası alınabilir"],
+  PUBLIC_PORT_UNAVAILABLE: ["PUBLIC_PORT_UNAVAILABLE", "Doğrudan port erişimi kullanıma açık değil"],
   PUBLIC_PORT_POOL_EXHAUSTED: ["PUBLIC_PORT_POOL_EXHAUSTED", "Şu anda boş port yuvası yok; lütfen destek ile görüşün"],
 });
 
@@ -44,6 +54,7 @@ export function publicPortView(row, host = process.env.PUBLIC_PORT_HOST) {
   };
 }
 
+export function makePublicPorts({ findDeployment, assertOperable, withUser, DeployError, enabled = publicPortsEnabled }) {
   const fail = code => {
     const [mapped, message] = SQL_ERRORS[code] || [code, "Port yuvası isteği geçersiz"];
     return new DeployError(mapped, message);
@@ -71,7 +82,9 @@ export function publicPortView(row, host = process.env.PUBLIC_PORT_HOST) {
         SELECT public_port, target_port, protocol FROM public_port_allocations WHERE deployment_id = ${deploymentId}`);
       return publicPortView(rows[0]);
     },
+    available() { return enabled(); },
     async assign(userId, deploymentId, body) {
+      if (!enabled()) throw fail("PUBLIC_PORT_UNAVAILABLE");
       const input = parsePublicPortInput(body);
       if (input.error) throw fail(input.error);
       const deployment = await requireDeployment(userId, deploymentId);

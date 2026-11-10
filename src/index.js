@@ -1614,6 +1614,7 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
     res.status(201).json({ status: "Design partner pilot started", ...result });
   } catch (error) {
     if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
     }
   }
 });
@@ -2692,7 +2693,6 @@ router.post("/deployments/inspect-repository", requireAuth, deploymentProviderRe
   } catch (error) {
     const code = typeof error?.code === "string" ? error.code : "REPOSITORY_INSPECTION_UNAVAILABLE";
   }
-});
 
 });
 
@@ -2810,6 +2810,7 @@ router.patch("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccoun
 // Genel IP'de ayrılmış TCP/UDP port yuvası: konteyner gerçek istemci IP'sini header'sız görür.
 const publicPorts = makePublicPorts({ findDeployment, assertOperable: assertServiceOperable, withUser, DeployError });
 router.get("/deployments/:id/public-port", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try { res.json({ publicPort: await publicPorts.get(resourceUserId(req), req.params.id), available: publicPorts.available() }); }
   catch (error) { deployErrorResponse(res, error); }
 });
   catch (error) { deployErrorResponse(res, error); }
