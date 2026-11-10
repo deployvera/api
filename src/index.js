@@ -4,6 +4,7 @@ import {withUser} from "./lib/db-context.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
 import {makePublicPorts} from "./lib/public-ports.js";
+import {makeClientIpMode} from "./lib/client-ip-mode.js";
 import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
 import { compassSession } from './lib/compass-session.js';
@@ -1007,7 +1008,6 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
     // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
-      console.warn(`[mail] doğrulanan hesap yönetici bildirimi gönderilemedi: ${error.message}`);
     });
 
     void recordMarketingEvent(user.id, "signup_completed");
@@ -1614,18 +1614,14 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
     res.status(201).json({ status: "Design partner pilot started", ...result });
   } catch (error) {
     if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
     }
-    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
-    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
-    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
 
 
 
 
-});
+
 
   try {
 });
@@ -1634,8 +1630,6 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
 });
 
   try {
-});
-
   }
 });
 
@@ -2821,6 +2815,16 @@ router.get("/deployments/:id/public-port", requireAuth, requirePrivilegedAccount
   catch (error) { deployErrorResponse(res, error); }
 });
   try { res.json({ status: "Public port released", released: await publicPorts.release(resourceUserId(req), req.params.id) }); }
+  catch (error) { deployErrorResponse(res, error); }
+});
+
+// Şeffaf web istemci IP'si: TRANSPARENT'ta konteyner istemci IP'sini kaynak adreste görür (migration 128).
+router.get("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try { res.json({ clientIpMode: await clientIpMode.get(resourceUserId(req), req.params.id) }); }
+  catch (error) { deployErrorResponse(res, error); }
+});
+router.put("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["mode"]), async (req, res) => {
+  try { res.json({ status: "Client IP mode updated", clientIpMode: await clientIpMode.set(resourceUserId(req), req.params.id, req.body) }); }
   catch (error) { deployErrorResponse(res, error); }
 });
 

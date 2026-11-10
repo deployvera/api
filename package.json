@@ -23,6 +23,7 @@
     "db:migrate": "sh scripts/migrate.sh",
     "db:migrate:remote": "node scripts/migrate-remote.mjs",
     "test:measurement": "node src/lib/product-journey.smoke.mjs && node src/lib/measurement-consent.integration.mjs",
+    "test:public-ports": "node src/lib/public-ports.smoke.mjs && node src/lib/public-ports.integration.mjs",
   },
   "keywords": [],
   "author": "",
