@@ -700,3 +700,36 @@ export const sendAdminOperationalErrorMail = (options) =>
   });
   return { delivered: true };
 }
+
+const NEWSLETTER_FOOTER = {
+  tr: { why: "Bu mesajı DeployVera’dan e-posta almayı kabul ettiğiniz ya da hesabınız bulunduğu için aldınız.", unsubscribe: "Bu tür e-postaları almak istemiyorum" },
+  en: { why: "You are receiving this message because you subscribed to DeployVera e-mails or have a DeployVera account.", unsubscribe: "Unsubscribe from these e-mails" },
+  de: { why: "Sie erhalten diese Nachricht, weil Sie DeployVera-E-Mails abonniert haben oder ein DeployVera-Konto besitzen.", unsubscribe: "Diese E-Mails abbestellen" },
+  fr: { why: "Vous recevez ce message car vous êtes abonné aux e-mails DeployVera ou titulaire d’un compte DeployVera.", unsubscribe: "Se désabonner de ces e-mails" },
+};
+
+/** Newsletter / announcement. Plain-text paragraphs; HTML is always escaped. */
+export function newsletterTemplate({ lang, subject, body, unsubscribeUrl, theme }) {
+  const footer = NEWSLETTER_FOOTER[lang] || NEWSLETTER_FOOTER.en;
+  const paragraphs = String(body).split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
+  const html = layout({
+    theme,
+    lang,
+    body: (palette) => `
+  });
+  return { subject, text, html };
+}
+
+  const mail = newsletterTemplate({ lang, subject, body, unsubscribeUrl: link });
+    ...senderHeaders(),
+    to,
+    subject: mail.subject,
+    text: mail.text,
+    html: mail.html,
+    // RFC 8058 one-click needs a POST-capable HTTPS endpoint (the API); without
+    // one configured the header carries the confirmation page only.
+    headers: oneClickUrl
+      ? { "List-Unsubscribe": `<${oneClickUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }
+      : { "List-Unsubscribe": `<${link}>` },
+  }).then((info) => ({ delivered: true, messageId: info.messageId }));
+}

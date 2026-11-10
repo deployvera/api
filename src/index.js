@@ -3,6 +3,7 @@ import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import {withUser} from "./lib/db-context.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
+import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
 import { compassSession } from './lib/compass-session.js';
 import express from "express";
@@ -908,6 +909,8 @@ router.post(
         )
       `;
 
+      await tx`SELECT set_user_preferred_language(${createdUser.id}, ${lang})`;
+
       if (legalAcceptance) {
         await tx`SELECT set_config('app.user_id',${createdUser.id},true)`;
         await recordLegalAcceptance(tx,createdUser.id,"REGISTER",legalAcceptance);
@@ -1003,8 +1006,6 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
     // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
-      verifiedAt: new Date(),
-    }).catch((error) => {
       console.warn(`[mail] doğrulanan hesap yönetici bildirimi gönderilemedi: ${error.message}`);
     });
 
