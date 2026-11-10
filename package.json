@@ -22,6 +22,7 @@
     "test:security": "node src/lib/activity.smoke.mjs && node src/lib/tenant-isolation.smoke.mjs",
     "db:migrate": "sh scripts/migrate.sh",
     "db:migrate:remote": "node scripts/migrate-remote.mjs",
+    "test:measurement": "node src/lib/product-journey.smoke.mjs && node src/lib/measurement-consent.integration.mjs",
   },
   "keywords": [],
   "author": "",

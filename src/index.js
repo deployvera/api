@@ -3,6 +3,7 @@ import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import {withUser} from "./lib/db-context.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
+import {makePublicPorts} from "./lib/public-ports.js";
 import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
 import { compassSession } from './lib/compass-session.js';
@@ -1624,7 +1625,10 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
 
 
 
+});
 
+  try {
+});
 
   try {
 });
@@ -1632,7 +1636,6 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   try {
 });
 
-  try {
   }
 });
 
@@ -2697,11 +2700,6 @@ router.post("/deployments/inspect-repository", requireAuth, deploymentProviderRe
   }
 });
 
-router.post("/deployments/repository-branches", requireAuth, deploymentProviderReadLimiter, reqBody(["repoUrl"]), async (req, res) => {
-  try {
-    const branches = await repositoryBranches(req.user.id, { repoUrl: req.body.repoUrl, source: req.body.source });
-    res.json({ branches: [...new Set(branches)] });
-  } catch (error) { deployErrorResponse(res, error); }
 });
 
   let idempotencyClaim = null;
@@ -2813,6 +2811,17 @@ router.patch("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccoun
   try {
     res.json({ status: "Access updated", deployment: await setDeploymentExposure(resourceUserId(req), req.params.id, req.body.exposure) });
   } catch (error) { deployErrorResponse(res, error); }
+});
+
+// Genel IP'de ayrılmış TCP/UDP port yuvası: konteyner gerçek istemci IP'sini header'sız görür.
+const publicPorts = makePublicPorts({ findDeployment, assertOperable: assertServiceOperable, withUser, DeployError });
+router.get("/deployments/:id/public-port", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  catch (error) { deployErrorResponse(res, error); }
+});
+  catch (error) { deployErrorResponse(res, error); }
+});
+  try { res.json({ status: "Public port released", released: await publicPorts.release(resourceUserId(req), req.params.id) }); }
+  catch (error) { deployErrorResponse(res, error); }
 });
 
 /** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */

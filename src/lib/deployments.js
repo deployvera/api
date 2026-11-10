@@ -1442,6 +1442,7 @@ async function syncApplicationMetadata(userId, deployment, application) {
  * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
  * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
+export function assertServiceOperable(deployment) {
   if (deployment.resource_move_source_service_id) {
     throw new DeployError("SERVICE_BUSY", "Hizmet taşıması doğrulanıyor; lütfen tamamlanmasını bekleyin");
   }
