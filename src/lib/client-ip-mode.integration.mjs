@@ -36,8 +36,11 @@ try {
     const shared = await service(owner);
     await tx`INSERT INTO service_collaborators(service_id,user_id,granted_by) VALUES(${shared},${manager},${owner})`;
     const depA = await deployment(owner, shared, "fixture-clientip-a");
+    // Migration 129: yeni dağıtımlar varsayılan olarak şeffaf yolda.
+    assert.equal(await mode(depA), "TRANSPARENT", "default is TRANSPARENT (migration 129)");
 
     // Sahip ve ortak yönetici açıp kapatabilir; yabancı göremez/yazamaz.
+    assert.equal(await setMode(owner, depA, "HEADER"), "HEADER");
     assert.equal(await setMode(owner, depA, "TRANSPARENT"), "TRANSPARENT");
     assert.equal(await mode(depA), "TRANSPARENT");
     assert.equal(await setMode(manager, depA, "HEADER"), "HEADER");
@@ -45,7 +48,11 @@ try {
     await rejects(() => setMode(outsider, depA, "HEADER"), "CLIENT_IP_MODE_NOT_FOUND");
     await rejects(() => setMode(owner, depA, "PROXY"), "CLIENT_IP_MODE_INVALID");
 
+    // hosting_app'in genel UPDATE yetkisi sütunu sonradan değiştiremez; ekleme
+    // platform varsayılanıyla (uygulamanın normal dağıtım oluşturma yolu) çalışır.
     await rejects(() => as(owner, () => tx`UPDATE deployments SET client_ip_mode='HEADER' WHERE id=${depA}`), "CLIENT_IP_MODE_DIRECT_WRITE");
+    const [appInserted] = await as(owner, () => tx`INSERT INTO deployments(user_id,service_id,name,repo_url,branch,port,status) VALUES(${owner},${shared},'x','https://github.com/example/repo','main',3000,'LIVE') RETURNING client_ip_mode`);
+    assert.equal(appInserted.client_ip_mode, "TRANSPARENT", "app-role insert gets the platform default");
     // Diğer sütunların güncellenmesi etkilenmez.
     await as(owner, () => tx`UPDATE deployments SET name='renamed' WHERE id=${depA}`);
 
@@ -63,6 +70,7 @@ try {
     const reconcilerSql = readFileSync(new URL("../../scripts/ops/service-web-client-ip-reconciler.sh", import.meta.url), "utf8").match(/<<'SQL'\n([\s\S]*?)\nSQL/)[1].replace(/\n\s*SELECT '__end__';\s*$/, "");
     const uuids = async () => (await tx.unsafe(reconcilerSql)).map(r => r.coolify_app_uuid);
     const depB = await deployment(owner, shared, "fixture-clientip-b");
+    await tx`UPDATE deployments SET client_ip_mode='HEADER' WHERE id=${depB}`;
     assert.ok((await uuids()).includes("fixture-clientip-a"));
     assert.ok(!(await uuids()).includes("fixture-clientip-b"), "HEADER apps are not routed");
     // Compose uygulaması (ör. eski kayıt) owner ile TRANSPARENT yapılsa bile okunmaz.
@@ -92,3 +100,4 @@ try {
   await sql.end();
   ownerSql(`DROP ROLE IF EXISTS ${fixtureRole};`);
 }
+console.log("PASS: client IP mode TRANSPARENT default + app-role insert, ownership/collaborator access, direct-write guard, eligibility, HEADER rollback, reconciler query");
