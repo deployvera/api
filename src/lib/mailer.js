@@ -116,20 +116,58 @@ const escapeHtml = (value) =>
   );
 
 /**
+ * E-posta renkleri — "Nova" markası.
  *
+ * E-postalar HER ZAMAN koyu Nova temasıyla gider; panel temasına (light/dark/
+ * auto) bağlı değildir. `theme` parametresi geriye dönük uyumluluk için kabul
+ * edilir ama görünümü değiştirmez. `color-scheme: dark` meta etiketleri
+ * istemcilerin renkleri tersine çevirmesini engeller.
  *
+ * Tüm stiller SATIR İÇİ yazılır: birçok istemci <style> bloğunu atar. <style>
+ * yalnızca küçük ekranlarda iç boşluğu daraltmak için vardır.
  */
+const NOVA = {
+  page: "#06080b",
+  card: "#0e1217",
+  border: "#1b2028",
+  borderStrong: "#2e3541",
+  text: "#f2f5f7",
+  muted: "#aab3bd", // gövde metni (posta istemcilerinde okunur kalsın diye #8d98a5'ten açık)
+  label: "#8d98a5",
+  subtle: "#7b8693",
+  codeBg: "#06080b",
+  lime: "#c6f35c",
+  limeText: "#0c1305",
 };
+const PALETTES = { light: NOVA, dark: NOVA };
 
+const SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 
+// Logo: PNG (2x, 88x88 piksel; 44x44 gösterilir). Dosya ön yüzün
+// public/brand/misc/ klasöründe de yayımlanmalıdır; kaynak kopyası bu depoda
+// assets/brand/ altında durur. Kendi sunucusunda çalışan kurulum MAIL_LOGO_URL
+// ile kendi adresini verebilir.
 
+/** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
+      </table>`;
+}
 
+/**
+ */
+  void theme;
 
   return `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="supported-color-schemes" content="dark">
 </head>
+<body class="nb-page" bgcolor="${base.page}" style="margin:0;padding:0;background:${base.page};font-family:${SANS};color:${base.muted};">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="${base.page}" style="border-collapse:collapse;background:${base.page};">
+    <tr><td align="center" class="nb-outer" style="padding:32px 16px;">
           </table>
         </td></tr>
       </table>
@@ -154,6 +192,8 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+        <span class="nb-text" style="font-family:${MONO};font-size:28px;font-weight:600;letter-spacing:0.2em;color:${c.text};" x-apple-data-detectors="false">${escapeHtml(otp)}</span>
       </div>
       <p class="nb-muted" style="margin:0 0 8px;font-size:13px;color:${c.muted};">${escapeHtml(expiry)}</p>
       <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(ignore)}</p>`,
@@ -202,6 +242,8 @@ export function resetTemplate({ link, minutes, lang, theme }) {
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      ${cta(link, `${escapeHtml(button)}`)}
       <p class="nb-subtle" style="margin:0 0 8px;font-size:12px;color:${c.subtle};word-break:break-all;">${escapeHtml(link)}</p>
       <p class="nb-muted" style="margin:16px 0 8px;font-size:13px;color:${c.muted};">${escapeHtml(expiry)}</p>
       <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(ignore)}</p>`,
@@ -253,6 +295,7 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
   });
 
   return { subject: title, text, html };
@@ -326,9 +369,11 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
     lang,
     body: (c) => `
       <p class="nb-text" style="margin:0 0 8px;font-size:14px;color:${c.text};">${escapeHtml(copy.hello)}</p>
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       </table>
       <p class="nb-muted" style="margin:0 0 8px;font-size:13px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.safe)}</p>
       <p class="nb-text" style="margin:0 0 20px;font-size:13px;font-weight:600;line-height:1.6;color:${c.text};">${escapeHtml(copy.warn)}</p>
+      ${cta(securityUrl, `${escapeHtml(copy.button)}`)}`,
   });
   return { subject: copy.title, text, html };
 }
@@ -356,7 +401,6 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
   const verificationDate = new Date(verifiedAt);
   const verified = Number.isNaN(verificationDate.getTime()) ? "Bilinmiyor"
     : verificationDate.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" });
-  const title = "Yeni kullanıcı hesabı doğrulandı";
   const html = layout({
     lang: "tr",
     body: (c) => `
@@ -374,6 +418,7 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
   const html = layout({
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">Yeni bir hizmet ve buna bağlı fatura oluşturuldu.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>`,
   });
@@ -417,8 +462,10 @@ export function adminMobilePairingTemplate({ adminEmail, expiresAt, replacedPend
   const html = layout({
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(adminEmail)} hesabı için yeni bir telefon eşleştirme QR kodu oluşturuldu.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>
+      <p class="nb-muted" style="margin:16px 0 0;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(replacement)} Kod bu e-postada yer almaz.</p>`,
   });
   return { subject: title, text, html };
 }
@@ -437,6 +484,7 @@ export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt
   const html = layout({
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">Bir kullanıcı ödeme bilgisi vermeden 14 günlük denemeyi başlattı.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>`,
   });
@@ -467,8 +515,10 @@ export function adminTicketActivityTemplate({ ticket, customerEmail, activity, m
   const html = layout({
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(created ? "Bir müşteri yeni destek talebi oluşturdu." : "Müşteri mevcut destek talebine yeni bir yanıt gönderdi.")}</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 20px;border-collapse:collapse;">
       </table>
+      ${cta(adminUrl, `Talebi yönetim panelinde aç`)}`,
   });
 }
 
@@ -494,7 +544,9 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
+      ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 
 }
@@ -506,10 +558,13 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
 
 
   const html = layout({
+    severity: "success",
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
+      ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 
 }
@@ -526,13 +581,22 @@ ${panelUrl}
 `;
 
   const html = layout({
+    severity: "warning",
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
   });
 
 }
+
+/** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
+  const tr = lang !== "en";
+    ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
+    : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
+
+  const text = `${title}
 
 ${lead}
 
@@ -540,9 +604,11 @@ ${panelUrl}
 `;
 
   const html = layout({
+    severity: "danger",
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
   });
 
@@ -569,17 +635,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 }
 
 
-  const html = layout({
-    body: (c) => `
-  });
-}
 
-  const panelUrl = `${PANEL}/clientarea/services/${service.id}`;
-  const { subject, text, html } = complimentaryExpiryTemplate({
-  });
-    return { delivered: false };
-  }
-    ...senderHeaders(), to, subject, text, html,
   });
   return { delivered: true, messageId: info.messageId };
 }
@@ -593,6 +649,8 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 }
 
@@ -604,17 +662,21 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   return { delivered: true };
 }
 
+/** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({
+    severity: "danger",
     theme,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
   });
   return { subject, text, html };
 }
 
   const panelUrl = `${PANEL}/clientarea`;
   const html = layout({
+    severity: "warning",
     serviceOnly: true,
     body: (c) => `
   });
@@ -637,10 +699,13 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
   const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const html = layout({
+    severity: "danger",
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(name)} uygulaması ${runtime ? (deployment.failureKind === "health" ? "sağlık kontrolünü geçemedi" : "başlarken kapanıyor ve tekrar tekrar yeniden başlatılıyor") : "derlenemedi"}. Hata günlüğü e-postaya eklenmemiştir.</p>
       <table role="presentation" style="width:100%;margin:0 0 20px;border-collapse:collapse;">
       </table>
+      ${cta(adminUrl, `Yönetim panelinde incele`)}`,
   });
   return { subject, text, html };
 }
@@ -659,6 +724,7 @@ export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, 
     <table role="presentation" style="width:100%;border-collapse:collapse;">
     </table>
     ${safeError ? `<p class="nb-muted" style="margin:14px 0;color:${c.muted};font-size:13px;">${escapeHtml(safeError)}</p>` : ""}
+    ${cta(adminUrl, `Hizmetleri yönet`)}`,
   });
   return { subject, text, html };
 }
@@ -673,6 +739,9 @@ export const sendAdminOperationalErrorMail = (options) =>
     theme,
     body: (c) => `
   });
+
+  return { subject: safeSubject, text, html };
+}
 
     return { delivered: false };
   }
@@ -691,7 +760,14 @@ export const sendAdminOperationalErrorMail = (options) =>
     theme: "auto",
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 6px;font-size:15px;color:${c.muted};"><strong>Gönderen:</strong> ${escapeHtml(name)} &lt;${escapeHtml(email)}&gt;</p>
+      <p class="nb-muted" style="margin:0 0 20px;font-size:15px;color:${c.muted};"><strong>Dil:</strong> ${escapeHtml(lang)}</p>
   });
+  return { subject: safeSubject, text, html };
+}
+
+  if (!isConfigured()) throw new Error("SMTP_NOT_CONFIGURED");
+  const { subject: safeSubject, text, html } = publicContactTemplate({ name, email, subject, message, lang });
     from: { name: FROM_NAME, address: FROM },
     replyTo: { name: String(name).slice(0, 100), address: email },
     subject: `[İletişim] ${safeSubject}`,
@@ -716,6 +792,8 @@ export function newsletterTemplate({ lang, subject, body, unsubscribeUrl, theme 
     theme,
     lang,
     body: (palette) => `
+      ${paragraphs.map((part) => `<p class="nb-muted" style="margin:0 0 14px;font-size:16px;line-height:1.6;color:${palette.muted};white-space:pre-line;">${escapeHtml(part)}</p>`).join("")}
+      <p class="nb-subtle" style="margin:28px 0 0;font-size:13px;line-height:1.6;color:${palette.subtle};">${escapeHtml(footer.why)}<br><a href="${escapeHtml(unsubscribeUrl)}" class="nb-muted" style="color:${palette.muted};text-decoration:underline;">${escapeHtml(footer.unsubscribe)}</a></p>`,
   });
   return { subject, text, html };
 }

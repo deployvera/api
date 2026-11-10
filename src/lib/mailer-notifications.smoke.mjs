@@ -93,7 +93,11 @@ const login = loginAlertTemplate({
 assert.equal(login.subject, "New sign-in to your account");
 assert.match(login.text, /203\.0\.113\.4/);
 assert.match(login.html, /Ada &lt;script&gt;/);
+assert.match(login.html, /https:\/\/deployvera\.com\/brand\/misc\/deployvera-email-icon-nova-88\.png/);
 assert.match(login.html, /alt="DeployVera"/);
+assert.match(login.html, /#c6f35c/);
+assert.match(login.html, /color:#0c1305/);
+assert.doesNotMatch(login.html, /#155b57|#db926a|#b17b58|#2875cc|deployvera-app-icon|var\(--/i);
 assert.match(login.html, /Example Browser &lt;unsafe&gt;/);
 assert.doesNotMatch(login.html, /Example Browser <unsafe>/);
 

@@ -39,6 +39,7 @@ if (!is_array($target) || time() > (int) $expiresAt) {
     http_response_code(403);
     header('Content-Type: text/html; charset=utf-8');
     echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<h1 style="font-size:20px;font-weight:600;letter-spacing:-0.02em;color:#f2f5f7">Oturum bulunamadı ya da süresi doldu</h1>'
         . '<p>Bu sayfaya doğrudan erişilemez. Panelden “Veritabanını yönet” düğmesine tekrar tıklayın.</p>'
         . '</body>';
     exit;
