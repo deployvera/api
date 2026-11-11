@@ -240,6 +240,37 @@ if (
   console.error("✗ MongoDB oluşturma yükü güvenli biçimde üretilemedi");
   process.exit(1);
 }
+const redis = client.buildManagedDatabasePayload({
+  projectUuid: "project", name: "cache-app", databaseName: "cache",
+  username: "default", password: "secret", engine: "REDIS",
+});
+if (
+  redis.project_uuid !== "project" || redis.is_public !== false || redis.instant_deploy !== false ||
+  redis.redis_password !== "secret" || redis.limits_memory === undefined ||
+  redis.postgres_password !== undefined || redis.mysql_password !== undefined ||
+  redis.mongo_initdb_root_username !== undefined
+) {
+  console.error("✗ Redis oluşturma yükü güvenli biçimde üretilemedi");
+  process.exit(1);
+}
+const databasePaths = { POSTGRESQL: "postgresql", MONGODB: "mongodb", MYSQL: "mysql", REDIS: "redis" };
+for (const [engine, path] of Object.entries(databasePaths)) {
+  if (client.managedDatabaseApiPath(engine) !== path) {
+    console.error(`✗ ${engine} için Coolify veritabanı yolu yanlış`);
+    process.exit(1);
+  }
+}
+let unknownEnginePath = false;
+try { client.managedDatabaseApiPath("MARIADB"); } catch { unknownEnginePath = true; }
+if (!unknownEnginePath) {
+  console.error("✗ desteklenmeyen veritabanı motoru için yol üretildi");
+  process.exit(1);
+}
+const redisPatch = client.managedDatabaseCredentialsPatch({ engine: "REDIS", databaseName: "cache", username: "default", password: "secret" });
+if (JSON.stringify(redisPatch) !== JSON.stringify({ redis_password: "secret" })) {
+  console.error("✗ Redis parola güncellemesi yalnız redis_password göndermeli");
+  process.exit(1);
+}
 const pooledPostgres = client.buildManagedDatabasePayload({
   projectUuid: "project", name: "db-pooled", databaseName: "app",
   username: "deployvera", password: "secret", engine: "POSTGRESQL",

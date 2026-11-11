@@ -13,6 +13,9 @@ import {
   serviceResourcePoolMutationsBlocked,
 } from "./deployment-resources.js";
 
+// Redis'i canlıda sorun çıkarsa yeniden dağıtım yapmadan kapatmak için tek anahtar.
+const enabledEngines = () => new Set(Object.keys(MANAGED_ENGINES).filter(
+));
 const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
 const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
 const ACTIONS = {
@@ -228,12 +231,16 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
     }
 
     const engine = String(input.engine || "").toUpperCase();
+    if (!enabledEngines().has(engine)) {
       throw new ManagedDatabaseError(
         "DATABASE_ENGINE_INVALID",
+        "Yalnız PostgreSQL, MySQL, MongoDB ve Redis destekleniyor",
       );
     }
     const name = normalizeName(input.name);
     const databaseName = databaseNameFor(name);
+    // Redis'te kullanıcı adı yoktur: ACL'in varsayılan kullanıcısı kullanılır.
+    const username = engine === "REDIS" ? "default" : "deployvera";
     const password = crypto.randomBytes(30).toString("base64url");
     const rootPassword = engine === "MYSQL" ? crypto.randomBytes(48).toString("base64url") : undefined;
     const encryptedPassword = encrypt(password, "managed_databases.password");
@@ -342,6 +349,14 @@ export async function managedDatabaseConnection(userId, id) {
   }
 
   const providedUri = provider?.internal_db_url || provider?.internalDbUrl || provider?.internal_url;
+  try {
+    return managedDatabaseUri({
+      row,
+      providedUri,
+      password: () => decrypt(row.password_encrypted, "managed_databases.password"),
+    });
+  } catch (error) {
+    console.warn(`[managed-database] bağlantı adresi hazırlanamadı (${row.id}): ${error.message}`);
     throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Bağlantı bilgisi hazırlanamadı");
   }
 }

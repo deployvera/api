@@ -303,11 +303,25 @@ export function buildManagedDatabasePayload({
       mysql_database: databaseName,
     };
   }
+  if (engine === "REDIS") {
+    return {
+      ...common,
+      redis_password: password,
+    };
+  }
   throw new TypeError("Unsupported managed database engine");
+}
+
+/** Coolify'ın motor başına oluşturma uç noktası: POST /databases/<yol>. */
+export function managedDatabaseApiPath(engine) {
+  const path = { POSTGRESQL: "postgresql", MONGODB: "mongodb", MYSQL: "mysql", REDIS: "redis" }[String(engine || "").toUpperCase()];
+  if (!path) throw new TypeError("Unsupported managed database engine");
+  return path;
 }
 
 export function createManagedDatabase(input) {
   const engine = String(input.engine || "").toUpperCase();
+  const path = managedDatabaseApiPath(engine);
   return request(`/databases/${path}`, {
     method: "POST",
     body: buildManagedDatabasePayload({ ...input, engine }),
@@ -325,6 +339,26 @@ export const setManagedDatabaseResourceLimits = (
   body: databaseLimits({ cpus, memoryMb, resourcePool, cgroupParent }),
   timeoutMs: 30_000,
 });
+/** Oluşturma sonrası PATCH gövdesi: kimlik bilgileri bizim ürettiğimiz değerlere sabitlenir. */
+export function managedDatabaseCredentialsPatch({ engine, databaseName, username, password, rootPassword }) {
+  if (engine === "POSTGRESQL") {
+    return { postgres_user: username, postgres_password: password, postgres_db: databaseName };
+  }
+  if (engine === "MONGODB") {
+    return {
+      mongo_initdb_root_username: username,
+      mongo_initdb_root_password: password,
+      mongo_initdb_database: databaseName,
+    };
+  }
+  if (engine === "MYSQL") {
+    return { mysql_root_password: rootPassword || password, mysql_user: username, mysql_password: password, mysql_database: databaseName };
+  }
+  if (engine === "REDIS") return { redis_password: password };
+  throw new TypeError("Unsupported managed database engine");
+}
+export function updateManagedDatabaseCredentials(uuid, input) {
+  return request(`/databases/${uuid}`, { method: "PATCH", body: managedDatabaseCredentialsPatch(input), timeoutMs: 30_000 });
 }
 export const startManagedDatabase = (uuid) =>
   request(`/databases/${uuid}/start`, { method: "POST", timeoutMs: 30_000 });
