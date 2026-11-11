@@ -210,6 +210,22 @@ export async function cancelService(userId, serviceId, expectedStatus = null) {
   return rows[0];
 }
 
+/** Müşterinin hizmete verdiği ad. Boş değer adı kaldırır (null). */
+export async function renameService(userId, serviceId, label) {
+  const normalized = label == null ? "" : String(label).trim();
+  if (normalized.length > 60) {
+    throw new OrderError("INVALID_SERVICE_LABEL", "Hizmet adı en fazla 60 karakter olabilir");
+  }
+  const rows = await withUser(userId, (tx) => tx`
+    UPDATE services
+    SET label = ${normalized || null}, updated_at = NOW()
+    WHERE id = ${serviceId} AND status <> 'TERMINATED'
+    RETURNING id
+  `);
+  if (!rows[0]) return null;
+  return findService(userId, serviceId);
+}
+
 /** Kaynaklar silindikten sonra ticari kaydı koruyarak hizmeti kapatır. */
 export async function terminateService(userId, serviceId) {
   const rows = await withUser(userId, (tx) => tx`

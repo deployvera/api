@@ -74,6 +74,7 @@ import {
   createInternalProject,
   founderOfferStatus,
   cancelService,
+  renameService,
   terminateService,
   listDeployments,
   OrderError,
@@ -1009,7 +1010,6 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
     // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
-
     void enqueueOnboardingNudge(user.id).catch((error) => {
       console.warn(`[onboarding-nudge] sıraya alınamadı: ${error.message}`);
     });
@@ -1537,106 +1537,27 @@ async function requireAccountReauth(req, res, next) {
   }
 }
 
-/** Şifre politikası durumu ve kullanıcı tercihi. */
-router.get("/password-policy", requireAuth, async (req, res) => {
+
   try {
-    const policy = await passwordPolicy(req.user.id);
-    res.json({
-      status: "ok",
-      ...policy,
-      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
-      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
-      permanent: internalMode(),
-      minLength: await minLengthForUser(req.user.id),
     });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-router.post("/password-policy", requireAuth, async (req, res) => {
   try {
-    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
-    res.json({ status: "ok" });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-router.get("/security-notices", requireAuth, rateLimit({
-  name: "customer-security-notices", max: 30, windowSeconds: 60, keyFrom: req => req.user.id,
-}), async (req, res) => {
-  res.set("Cache-Control", "no-store");
-  try {
-    const notices = await withUser(req.user.id, tx => tx`
-      SELECT d.id AS "deploymentId", d.name AS "deploymentName", n.state,
-             n.detected_at AS "detectedAt", n.updated_at AS "updatedAt",
-             CASE WHEN n.advisory_reviewed_at >= n.detected_at THEN
-               jsonb_build_object('cve', n.advisory_cve, 'component', n.advisory_component,
-                                  'fixedVersion', n.advisory_fixed_version)
-             END AS advisory
-      FROM deployment_security_notices n
-      JOIN deployments d ON d.id = n.deployment_id
-      WHERE d.user_id = ${req.user.id}
-        AND (n.state <> 'RESOLVED' OR n.updated_at > now() - interval '7 days')
-      ORDER BY (n.state = 'RESOLVED'), n.updated_at DESC, d.id
-      LIMIT 20`);
-  } catch {
-    res.status(503).json({ code: "SECURITY_NOTICES_UNAVAILABLE" });
-  }
-});
 
-router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
-  res.set("Cache-Control","no-store");
-  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
-});
 
-  }
 
-});
-});
 
-/** Public campaign capacity; contains no customer identity. */
-router.get("/design-partner-pilot", async (_req, res) => {
-  try {
-    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
-  } catch (error) {
-    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
-  }
-});
 
-router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
-  try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
-    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
-      projectName: String(req.body.projectName || "").trim(),
-      repoUrl: String(req.body.repoUrl || "").trim(),
-      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
-      targetLaunchDate: req.body.targetLaunchDate || null,
-    });
-    res.status(201).json({ status: "Design partner pilot started", ...result });
-  } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
     }
-  }
-});
 
-
-
-
-
-
-  try {
-});
-
-  try {
-});
-
-  try {
-  }
-});
 
 
 // ------------------------------------------------------ katalog ve hizmetler ---
@@ -2295,6 +2216,25 @@ router.delete(
     }
   },
 );
+
+/** Hizmet adı değişikliği; yalnızca ad alanı güncellenir, fiyat/durum değişmez. */
+const serviceRenameLimiter = rateLimit({
+  name: "service-rename", max: 30, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
+router.patch("/services/:id", requireAuth, requirePrivilegedAccountUnlock, serviceRenameLimiter, async (req, res) => {
+  if (typeof req.body?.label !== "string" && req.body?.label !== null) {
+    return res.status(400).json({ status: "Service label must be a string", code: "INVALID_SERVICE_LABEL" });
+  }
+  try {
+    const service = await renameService(req.user.id, req.params.id, req.body.label);
+    if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    res.json({ status: "Service renamed", service });
+  } catch (error) {
+    if (error instanceof OrderError) return res.status(400).json({ status: error.message, code: error.code });
+    res.status(500).json({ status: "Error renaming service", error: error.message });
+  }
+});
 
 /** Dönem sonunda kapanmak üzere iptal. */
 const serviceMutationLimiter = rateLimit({
