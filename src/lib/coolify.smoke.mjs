@@ -217,6 +217,27 @@ if (invalidMetadata.domain !== undefined || invalidMetadata.autoDeploy !== undef
   process.exit(1);
 }
 
+// Source location: sent only when provided, Dockerfile path only for the Dockerfile build method.
+assert.deepEqual(client.buildApplicationMode({ buildPack: "nixpacks", port: 3000 }), { ports_exposes: "3000" });
+assert.deepEqual(
+  client.buildApplicationMode({ buildPack: "nixpacks", port: 3000, baseDirectory: "/apps/api", dockerfileLocation: "/Dockerfile.x" }),
+  { ports_exposes: "3000", base_directory: "/apps/api" },
+  "Dockerfile path is not sent for non-Dockerfile build methods",
+);
+assert.deepEqual(
+  client.buildApplicationMode({ buildPack: "dockerfile", port: 8080, baseDirectory: "/services/web", dockerfileLocation: "/docker/Dockerfile" }),
+  { ports_exposes: "8080", base_directory: "/services/web", dockerfile_location: "/docker/Dockerfile" },
+);
+assert.deepEqual(
+  client.buildApplicationMode({ buildPack: "nixpacks", port: 3000, isStatic: true, publishDirectory: "/dist", baseDirectory: "/site" }).base_directory,
+  "/site", "static sites keep the base directory",
+);
+const readBack = client.applicationBuildSettings({ build_pack: "dockerfile", ports_exposes: "8080", base_directory: "/services/web", dockerfile_location: "/docker/Dockerfile" });
+assert.equal(readBack.baseDirectory, "/services/web");
+assert.equal(readBack.dockerfileLocation, "/docker/Dockerfile");
+const readDefaults = client.applicationBuildSettings({ build_pack: "nixpacks", ports_exposes: "3000" });
+assert.equal(readDefaults.baseDirectory, "/");
+assert.equal(readDefaults.dockerfileLocation, "/Dockerfile");
 const postgres = client.buildManagedDatabasePayload({
   projectUuid: "project", name: "db-app", databaseName: "app",
   username: "deployvera", password: "secret", engine: "POSTGRESQL",

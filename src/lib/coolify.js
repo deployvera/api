@@ -70,7 +70,6 @@ export class CoolifyError extends Error {
   // the provider may already have committed it (or queued a build).
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      }
     } catch (error) {
     }
   }
@@ -434,7 +433,15 @@ export function buildApplicationMode({
   isStatic = false,
   isSpa = false,
   publishDirectory,
+  baseDirectory,
+  dockerfileLocation,
 }) {
+  // Değerler source-location.js'te doğrulanmış olmalı; burada yalnız taşınır.
+  const location = {
+    ...(baseDirectory ? { base_directory: baseDirectory } : {}),
+    ...(dockerfileLocation && buildPack === "dockerfile" ? { dockerfile_location: dockerfileLocation } : {}),
+  };
+  if (!isStatic) return { ports_exposes: String(port), ...location };
 
   return {
     ports_exposes: "80",
@@ -442,6 +449,7 @@ export function buildApplicationMode({
     is_spa: Boolean(isSpa),
     publish_directory: publishDirectory,
     static_image: "nginx:alpine",
+    ...location,
   };
 }
 
@@ -493,6 +501,8 @@ export function applicationBuildSettings(application) {
     isStatic,
     isSpa: (application?.is_spa ?? application?.settings?.is_spa) === true,
     publishDirectory: application?.publish_directory || undefined,
+    baseDirectory: application?.base_directory || "/",
+    dockerfileLocation: application?.dockerfile_location || "/Dockerfile",
     port: isStatic ? 80 : (Number.isInteger(exposedPort) && exposedPort > 0 ? exposedPort : 3000),
   };
 }
@@ -512,6 +522,8 @@ export function applicationBuildSettings(application) {
   isStatic = false,
   isSpa = false,
   publishDirectory,
+  baseDirectory,
+  dockerfileLocation,
   domain,
   exposure = "PUBLIC",
   cpus,
@@ -548,6 +560,8 @@ export function applicationBuildSettings(application) {
   isStatic = false,
   isSpa = false,
   publishDirectory,
+  baseDirectory,
+  dockerfileLocation,
   domain,
   exposure = "PUBLIC",
   cpus,
@@ -577,6 +591,7 @@ export function applicationBuildSettings(application) {
 }
 
 /** Sağlayıcıdan bağımsız, tek repoya özel SSH deploy key ile uygulama. */
+  port = 3000, isStatic = false, isSpa = false, publishDirectory, baseDirectory, dockerfileLocation,
 }) {
     method: "POST",
     body: {

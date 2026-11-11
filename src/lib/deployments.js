@@ -13,6 +13,7 @@ import { findService, listDeployments } from "./services.js";
 import { releaseEvidence } from "./release-evidence.js";
 import { commitRelation } from "./commit-relation.js";
 import * as coolify from "./coolify.js";
+import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from "./source-location.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
 import * as gitea from "./gitea.js";
@@ -191,6 +192,42 @@ export function buildSlug(name) {
     );
   }
   return normalized;
+}
+
+/**
+ * Derleme dizini ve Dockerfile yolu: yalnız verilen alanlar döner (source-location.js).
+ * Varsayılan dışı bir konum, SOURCE_LOCATION_ENABLED=true olmadan kabul edilmez:
+ * deponun içindeki sembolik bağlantılı bir dizinin derleme ana makinesinde nereye
+ * çözüldüğü canlıda doğrulanana kadar özellik kapalı gelir.
+ */
+function sourceLocationFor(input, buildPack) {
+  let location;
+  try {
+    location = normalizeSourceLocation(input, buildPack);
+  } catch (error) {
+    if (error instanceof SourceLocationError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+  const custom = (location.baseDirectory !== undefined && location.baseDirectory !== DEFAULT_BASE_DIRECTORY) ||
+    (location.dockerfileLocation !== undefined && location.dockerfileLocation !== DEFAULT_DOCKERFILE_LOCATION);
+  if (custom && process.env.SOURCE_LOCATION_ENABLED !== "true") {
+    throw new DeployError("SOURCE_LOCATION_DISABLED", "Derleme dizini ve Dockerfile yolu bu sunucuda henüz etkin değil");
+  }
+  return location;
+}
+
+/**
+ * Panel ayar nesnesinin tamamını geri gönderir. Sağlayıcıda zaten kayıtlı olan
+ * konum (örneğin Coolify panelinden girilmiş) değişmediyse doğrulama dışı bırakılır;
+ * böylece ilgisiz bir ayar (port gibi) o yüzden reddedilmez.
+ */
+function withoutUnchangedSourceLocation(input, before) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return input;
+  const next = { ...input };
+  for (const key of ["baseDirectory", "dockerfileLocation"]) {
+    if (next[key] !== undefined && next[key] === before?.[key]) delete next[key];
+  }
+  return next;
 }
 
 function normalizeNodeVersion(input) {
@@ -544,6 +581,7 @@ const installationId = (value) => {
   return null;
 }
 
+  const sourceLocation = sourceLocationFor(input, buildPack);
   let initialEnv;
   try { initialEnv = validateInitialEnv(input.envVars); }
   catch (error) { throw new DeployError(error.message, "Geçersiz başlangıç ortam değişkenleri"); }
@@ -732,6 +770,7 @@ const installationId = (value) => {
     }
     if (installCommand || buildCommand || startCommand) {
       await coolify.setApplicationBuildSettings(appUuid, {
+        buildPack, port, isStatic, isSpa: isStatic, publishDirectory: publishDirectory || "/dist", ...sourceLocation,
         installCommand: installCommand || "", buildCommand: buildCommand || "", startCommand: startCommand || "",
       }, exposure === "PRIVATE" ? "" : domain || "");
     }
@@ -1887,6 +1926,7 @@ function assertBuildSettingsTarget(deployment) {
   const phpVersion = input.phpVersion === "keep" ? "keep" : normalizePhpVersion(input.phpVersion);
   const pythonVersion = input.pythonVersion === "keep" ? "keep" : normalizePythonVersion(input.pythonVersion);
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP uygulaması için statik site modunu kapatın");
+    ...sourceLocationFor(input, buildPack),
     installCommand: normalizeBuildCommand(input.installCommand, "installCommand") || "",
     buildCommand: normalizeBuildCommand(input.buildCommand, "buildCommand") || "",
     startCommand: normalizeBuildCommand(input.startCommand, "startCommand") || "" };
@@ -1924,6 +1964,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
     const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
     const confirmed = settingsFromProvider(confirmedApplication, confirmedEnvs);
         ["installCommand", "buildCommand", "startCommand"].some(key => confirmed[key].trim() !== settings[key]) ||
+        ["baseDirectory", "dockerfileLocation"].some(key => settings[key] !== undefined && confirmed[key] !== settings[key]) ||
       throw new DeployError("BUILD_SETTINGS_NOT_APPLIED", "Sağlayıcı ayarları doğrulanamadı; ayarları yenileyip kontrol edin");
     }
     await withUser(userId, tx => tx`UPDATE deployments SET port = ${settings.port}, updated_at = NOW() WHERE id = ${deploymentId}`);
@@ -2372,7 +2413,6 @@ export async function syncStatus(userId, deploymentId) {
   const latest = list[0];
   const build = String(latest?.status || "").toLowerCase();
   const evidence = releaseEvidence(list);
-  if (!isService && latest) await withUser(userId, tx => tx`
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
   `);
