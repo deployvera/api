@@ -1,5 +1,6 @@
 import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
+import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
 import {withUser} from "./lib/db-context.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
@@ -1008,6 +1009,9 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
     // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
+
+    void enqueueOnboardingNudge(user.id).catch((error) => {
+      console.warn(`[onboarding-nudge] sıraya alınamadı: ${error.message}`);
     });
 
     void recordMarketingEvent(user.id, "signup_completed");
@@ -3376,6 +3380,7 @@ function scheduleAutoDeployRecovery() {
   scheduleBillingCron();
   scheduleJourneyPruning();
   scheduleCriticalSecurityMail();
+  scheduleOnboardingNudges();
   adminPush.scheduleAdminPush();
   scheduleDeploymentMonitor();
   scheduleDeploymentResourceReconciler();

@@ -662,6 +662,15 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   return { delivered: true };
 }
 
+/**
+ */
+}
+
+    return { delivered: false };
+  }
+  return { delivered: true };
+}
+
 /** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;

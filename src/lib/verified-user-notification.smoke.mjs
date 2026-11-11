@@ -6,6 +6,7 @@ const register=source.slice(source.indexOf('router.post("/register"'),source.ind
 assert.ok(register.length>0);assert.doesNotMatch(register,/sendAdminVerifiedUserMail/,'unverified signup must not notify');
 const route=source.slice(source.indexOf('router.post("/verify-otp"'),source.indexOf('\n/**\n * Kodu yeniden gönderir.'));
 for(const scenario of ['success','invalid','expired','active','race','mail-failure']){
+ let handler,activated=false,mailCount=0,nudgeCount=0,mailOptions;
  const user={id:'fixture',email:'fixture@example.invalid',name:'Fixture',status:scenario==='active'?'ACTIVE':'PENDING_VERIFICATION',email_verified:false,created_at:'2026-11-02T10:00:00Z'};
  const sql=async strings=>{
   const q=strings.join('?');if(q.includes('auth_find_by_email'))return[{...user}];
@@ -15,6 +16,7 @@ for(const scenario of ['success','invalid','expired','active','race','mail-failu
  runInNewContext(route,{
   redisClient:{get:async()=>scenario==='expired'?null:'correct',incr:async()=>1,expire:async()=>{},del:async()=>{}},otpKey:()=>'',otpAttemptsKey:()=>'',OTP_TTL_SECONDS:300,OTP_MAX_ATTEMPTS:5,
   otpDestinationFromRow:()=>({target:user.email}),hashOtp:()=>scenario==='invalid'?'incorrect':'correct',Buffer,crypto,
+  enqueueOnboardingNudge:async id=>{assert.equal(activated,true,'onboarding note is queued only after activation');assert.equal(id,user.id);nudgeCount++;if(scenario==='mail-failure')throw Error('fixture queue failure')},
   sendAdminVerifiedUserMail:async options=>{assert.equal(activated,true,'notification follows committed activation');mailCount++;mailOptions=options;if(scenario==='mail-failure')throw Error('fixture SMTP failure')},
   issueToken:()=>({token:'fixture-token',expiresInSeconds:600}),startSession:async()=>({token:'fixture-refresh',ttlSeconds:600}),deviceInfoFrom:()=>({}),setRefreshCookie:()=>{},publicUser:u=>u,
   console:{warn:()=>{}},Date,
@@ -22,6 +24,7 @@ for(const scenario of ['success','invalid','expired','active','race','mail-failu
  const response=()=>({statusCode:200,status(n){this.statusCode=n;return this},json(body){this.body=body;return this}});
  const replies=Array.from({length:scenario==='race'?2:1},response);await Promise.all(replies.map(res=>handler({body:{email:user.email,otp:'123456'}},res)));
  else{assert.equal(mailCount,0);assert.equal(replies[0].statusCode,400)}
+ assert.equal(nudgeCount,['success','race','mail-failure'].includes(scenario)?1:0,'one onboarding note per activated account');
  console.log('✓ verification notification: '+scenario);
 }
 // Guard the actual sender without invoking SMTP or depending on delivery config.
