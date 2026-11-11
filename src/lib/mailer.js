@@ -30,6 +30,7 @@ export function replyToFor(kind, env = process.env) {
   if (env.INTERNAL_MODE === "true") {
   }
   if (kind === "manual") {
+    return env.MANUAL_REPLY_TO_EMAIL || "founder@deployvera.com";
   }
   return env.SUPPORT_EMAIL || "support@deployvera.com";
 }
@@ -636,7 +637,6 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 
 
 
-  });
   return { delivered: true, messageId: info.messageId };
 }
 

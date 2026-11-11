@@ -11,6 +11,7 @@ const {
 } = await import("./mailer.js");
 
 assert.equal(replyToFor("system", {}), "support@deployvera.com");
+assert.equal(replyToFor("manual", {}), "founder@deployvera.com");
 assert.equal(
   replyToFor("system", { SUPPORT_EMAIL: "help@example.com" }),
   "help@example.com",
