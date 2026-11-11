@@ -5,6 +5,10 @@ import {
   onboardingNudgeConfig,
 } from "./onboarding-nudge.js";
 
+// Config: on by default and signed by the founder; one switch turns it off.
+assert.deepEqual(onboardingNudgeConfig({}), { enabled: true, senderName: "Alex Founder", delayMinutes: 15 });
+assert.equal(onboardingNudgeConfig({ ONBOARDING_NUDGE_ENABLED: "false" }).enabled, false, "explicit off switch");
+assert.equal(onboardingNudgeConfig({ ONBOARDING_NUDGE_SENDER_NAME: "A" }).enabled, false, "an unusable sender name never sends");
 assert.equal(onboardingNudgeConfig({ ONBOARDING_NUDGE_ENABLED: "true", ONBOARDING_NUDGE_SENDER_NAME: "Ada\r\nBcc: x@example.test" }).enabled, false, "rejects header injection");
 assert.equal(onboardingNudgeConfig({ ONBOARDING_NUDGE_ENABLED: "true", ONBOARDING_NUDGE_SENDER_NAME: "Ada", INTERNAL_MODE: "true" }).enabled, false, "never in Internal mode");
 const on = onboardingNudgeConfig({ ONBOARDING_NUDGE_ENABLED: "true", ONBOARDING_NUDGE_SENDER_NAME: " Ada " });
@@ -53,6 +57,7 @@ assert.deepEqual(delivered, ["a@example.test", "b@example.test"]);
 
 // Enqueue is a no-op while the feature is off, so no row is stored without a purpose.
 const off = fakeDb([]);
+assert.equal(await enqueueOnboardingNudge("u1", { db: off.db, config: onboardingNudgeConfig({ ONBOARDING_NUDGE_ENABLED: "false" }) }), false);
 assert.equal(off.calls.length, 0);
 const live = fakeDb([]);
 assert.equal(await enqueueOnboardingNudge("u1", { db: live.db, config: on }), true);

@@ -1,19 +1,25 @@
 import sql from "../config/db.js";
 
+const DEFAULT_SENDER_NAME = "Alex Founder";
 const DEFAULT_DELAY_MINUTES = 15;
 const MIN_DELAY_MINUTES = 5;
 const MAX_DELAY_MINUTES = 24 * 60;
 const MAX_SENDER_NAME_LENGTH = 40;
 
 /**
+ * Kişisel karşılama notu kurucunun adıyla gider (sahip onayı: 2026-11-11).
+ * ONBOARDING_NUDGE_ENABLED=false tek başına kapatır; kullanılamaz bir ad
+ * verilirse "ben yazdım" diyen bir e-posta çıkmaz.
  */
 export function onboardingNudgeConfig(env = process.env) {
+  const senderName = String(env.ONBOARDING_NUDGE_SENDER_NAME || DEFAULT_SENDER_NAME).trim();
   const delay = Number(env.ONBOARDING_NUDGE_DELAY_MINUTES);
   const delayMinutes = Number.isInteger(delay) && delay >= MIN_DELAY_MINUTES && delay <= MAX_DELAY_MINUTES
     ? delay
     : DEFAULT_DELAY_MINUTES;
   const senderNameUsable = senderName.length >= 2 && senderName.length <= MAX_SENDER_NAME_LENGTH
     && !/[\r\n<>"]/.test(senderName);
+  const enabled = env.ONBOARDING_NUDGE_ENABLED !== "false" && env.INTERNAL_MODE !== "true" && senderNameUsable;
   return { enabled, senderName: senderNameUsable ? senderName : "", delayMinutes };
 }
 
