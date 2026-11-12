@@ -113,9 +113,18 @@ async function releaseBuildSlot(userId, deploymentId) {
   }).catch((error) => console.warn(`[deploy] build kilidi bırakılamadı: ${error.message}`));
 }
 
+const rateLimitDetails = (error) => error?.code === "GITHUB_RATE_LIMITED" && Number.isFinite(error.retryAfterSeconds)
+  ? { retryAfterSeconds: error.retryAfterSeconds, reason: error.reason ?? "github" } : undefined;
+
 export class DeployError extends Error {
+  /** details: yalnız GITHUB_RATE_LIMITED için { retryAfterSeconds, reason } (panel "X dakika sonra" der). */
+  constructor(code, message, details) {
     super(message);
     this.code = code;
+    if (details?.retryAfterSeconds) {
+      this.retryAfterSeconds = details.retryAfterSeconds;
+      this.reason = details.reason ?? null;
+    }
   }
 }
 
@@ -587,6 +596,7 @@ const installationId = (value) => {
   } catch (error) {
     if (error instanceof DeployError) throw error;
     if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof giteaOAuth.GiteaOAuthError) {
+      throw new DeployError(error.code, error.message, rateLimitDetails(error));
     }
     throw error;
   }
@@ -650,6 +660,7 @@ const installationId = (value) => {
       githubInstallationId = repository.installationId;
     } catch (error) {
       if (error instanceof DeployError) throw error;
+      if (error instanceof github.GitHubError) throw new DeployError(error.code, error.message, rateLimitDetails(error));
       throw error;
     }
   }
@@ -685,6 +696,7 @@ const installationId = (value) => {
       else await gitlab.assertPublicRepository(repoUrl);
     } catch (error) {
       if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError) {
+        throw new DeployError(error.code, error.message, rateLimitDetails(error));
       }
       throw error;
     }
@@ -905,6 +917,7 @@ export async function updateDeployment(userId, deploymentId, input) {
         coolifyRepo = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
       } catch (error) {
         if (error instanceof DeployError) throw error;
+        if (error instanceof github.GitHubError) throw new DeployError(error.code, error.message, rateLimitDetails(error));
         throw error;
       }
     }
@@ -988,6 +1001,7 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
       else await gitlab.assertPublicRepository(repoUrl);
     } catch (error) {
       if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError) {
+        throw new DeployError(error.code, error.message, rateLimitDetails(error));
       }
       throw error;
     }
@@ -2831,6 +2845,7 @@ export async function listRepositoryCommits(userId, deploymentId, commitRef = nu
     return await gitea.listRepositoryCommits(deployment.repo_url, ref, 50);
   } catch (error) {
     if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof gitea.GiteaError || error instanceof giteaOAuth.GiteaOAuthError) {
+      throw new DeployError(error.code, error.message, rateLimitDetails(error));
     }
     throw error;
   }
@@ -2869,6 +2884,10 @@ export async function deploymentCommitStatus(userId, deploymentId, { refresh = f
       state = commitRelation(latest, deployed, commits, history);
     }
     const result = { state, latest, deployed, branch: deployment.branch, sourceError, checkedAt: new Date().toISOString() };
+    // Hız sınırında bekleme süresi kadar (10–180 sn) sakla: sınır bitene dek GitHub'a yeniden sorulmaz.
+    const retryAfter = sourceError === "GIT_RATE_LIMITED" ? Number(source.reason?.retryAfterSeconds) : 0;
+    if (retryAfter > 0) result.retryAfterSeconds = Math.ceil(retryAfter);
+    await redisClient.set(key, JSON.stringify(result), { EX: sourceError ? (retryAfter > 0 ? Math.min(180, Math.max(10, Math.ceil(retryAfter))) : 10) : 180 }).catch(() => {});
     return result;
   }, 180_000, refresh);
 }
@@ -2894,6 +2913,7 @@ export async function listRepositoryBranches(userId, deploymentId) {
     return [...new Set([deployment.branch, ...branches].filter(Boolean))];
   } catch (error) {
     if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof gitea.GiteaError || error instanceof giteaOAuth.GiteaOAuthError) {
+      throw new DeployError(error.code, error.message, rateLimitDetails(error));
     }
     throw error;
   }

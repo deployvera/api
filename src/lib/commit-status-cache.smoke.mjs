@@ -43,3 +43,9 @@ for(const code of ['GIT_RECONNECT_REQUIRED','GIT_ACCESS_FORBIDDEN','GIT_RATE_LIM
 let okCalls=0,okNow=0;const okCache=createCommitStatusCache({now:()=>okNow});const okLoad=async()=>{okCalls++;return {sourceError:null,state:'unknown'};};
 await okCache('unsupported',okLoad);okNow=100_000;await okCache('unsupported',okLoad);assert.equal(okCalls,1,'a null sourceError (comparison unavailable by design) keeps the normal TTL');
 console.log('✓ 20 concurrent status reads share one Git request and zero Coolify history reads; ownership, revision and fallback remain enforced');
+
+// Hız sınırı hatası bekleme süresi kadar (en çok normal TTL) saklanır; sınırsız hatalar 10 sn.
+{let t=0,n=0;const c=createCommitStatusCache({now:()=>t});
+ const limited=async()=>{n++;return {sourceError:'GIT_RATE_LIMITED',retryAfterSeconds:120};};
+ await c('rl',limited);t=119_000;await c('rl',limited);assert.equal(n,1);t=120_001;await c('rl',limited);assert.equal(n,2);}
+console.log('✓ rate-limited status is cached for the retry window');

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   GitHubError, classifyGitHubFailure, githubPathTemplate, createLogLimiter,
+  githubRequest, assertPublicRepository, publicRepositoryCommits, configureGitHubRuntime,
 } from "./github-api.js";
 
 const headers = (map = {}) => new Headers(map);
@@ -70,6 +71,7 @@ assert.equal(error.code, "GITHUB_RATE_LIMITED");
 assert.equal(error.status, 403);
 assert.equal(lines.length, 2);
 assert.ok(!lines[1].includes("987654"));
+configureGitHubRuntime(); // soğuma bu testin sonraki çağrılarını engellemesin
 
 error = await attempt(respond(404, { message: "Not Found" }), "/repos/acme/x", TOKEN, { notFoundCode: "GITHUB_FILE_NOT_FOUND" });
 assert.equal(error.code, "GITHUB_FILE_NOT_FOUND");
@@ -109,12 +111,14 @@ assert.ok(calls.every((call) => call.auth === null), "bağlantı yoksa anonim");
 assert.match(calls[1].url, /\/repos\/acme\/open\/commits\?sha=main&per_page=50$/);
 
 calls.length = 0;
+configureGitHubRuntime(); // herkese açık önbellek bu testte yeniden çağrıyı gizlemesin
 commits = await publicRepositoryCommits("https://github.com/acme/open.git", "", 50, "tok");
 assert.ok(calls.every((call) => call.auth === "Bearer tok"), "bağlantı varsa kullanıcı belirteci kullanılır");
 assert.match(calls[1].url, /sha=trunk/);
 
 // Belirteç iptal edilmişse anonim yola düşer.
 calls.length = 0;
+configureGitHubRuntime();
 globalThis.fetch = async (url, init) => {
   calls.push({ url: String(url), auth: init.headers.Authorization ?? null });
   if (init.headers.Authorization) return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
@@ -131,6 +135,7 @@ await assert.rejects(publicRepositoryCommits("https://github.com/acme/closed", "
 await assert.rejects(assertPublicRepository("https://gitlab.com/acme/open"), { code: "GITHUB_REPO_FORBIDDEN" });
 
 // 429 anonim yolda hız sınırı olarak kalır, gizlenmez.
+configureGitHubRuntime();
 globalThis.fetch = respond(429, { message: "rate limit" });
 await assert.rejects(publicRepositoryCommits("https://github.com/acme/open", "main", 50, null), { code: "GITHUB_RATE_LIMITED" });
 

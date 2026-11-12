@@ -2448,6 +2448,13 @@ function notifyAdminApiErrorCode(req, error, fallbackCode) {
   });
 }
 
+/** GITHUB_RATE_LIMITED için bekleme süresi: gövdeye retryAfterSeconds/reason ve Retry-After başlığı. */
+function rateLimitExtras(res, error) {
+  if (error?.code !== "GITHUB_RATE_LIMITED" || !Number.isFinite(error.retryAfterSeconds)) return {};
+  res.set?.("Retry-After", String(error.retryAfterSeconds));
+  return { retryAfterSeconds: error.retryAfterSeconds, reason: error.reason === "own_budget" ? "own_budget" : "github" };
+}
+
 function githubErrorResponse(res, error) {
   if (error instanceof github.GitHubError) {
     const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
@@ -2455,6 +2462,7 @@ function githubErrorResponse(res, error) {
         : error.code === "GITHUB_UNAVAILABLE" ? 502
           : error.code === "GITHUB_REPO_FORBIDDEN" ? 403
             : 400;
+    return res.status(status).json({ status: "GitHub operation failed", code: error.code, ...rateLimitExtras(res, error) });
   }
   console.error("[github]", error);
   return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });
@@ -2729,6 +2737,7 @@ router.post("/deployments/inspect-repository", requireAuth, deploymentProviderRe
     res.json({ status: "ok", inspection: result });
   } catch (error) {
     const code = typeof error?.code === "string" ? error.code : "REPOSITORY_INSPECTION_UNAVAILABLE";
+    res.status(code.endsWith("FORBIDDEN") ? 403 : 422).json({ status: "Repository inspection failed", code, ...rateLimitExtras(res, error) });
   }
 
 });
@@ -2969,6 +2978,10 @@ router.get("/deployments/:id/rollback-options", requireAuth, requirePrivilegedAc
 });
 
 router.get("/deployments/:id/commit-status", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  const refresh = req.query.refresh === "1";
+  // Panelin 3 dakikalık yoklaması "arka plan" payını kullanır; elle yenileme etkileşimlidir.
+  const read = () => deploymentCommitStatus(resourceUserId(req), req.params.id, { refresh });
+  try { res.json({ status: "ok", ...await (refresh ? read() : github.runInBackground(read)) }); }
   catch (error) { deployErrorResponse(res, error); }
 });
 

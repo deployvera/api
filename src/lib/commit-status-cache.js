@@ -15,6 +15,8 @@ export function createCommitStatusCache({ max = 512, now = Date.now } = {}) {
     entries.set(key, entry);
     entry.pending = Promise.resolve().then(load).then(value => {
       entry.value = value;
+      const errorTtl = value.retryAfterSeconds > 0 ? Math.max(10_000, value.retryAfterSeconds * 1000) : 10_000;
+      entry.expires = now() + (value.sourceError ? Math.min(ttlMs, errorTtl) : ttlMs);
       entry.pending = null;
       return value;
     }, error => {
