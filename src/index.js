@@ -1538,6 +1538,7 @@ async function requireAccountReauth(req, res, next) {
 }
 
 
+
   try {
     });
   } catch (error) {
@@ -2305,6 +2306,7 @@ function deployErrorResponse(res, error) {
     let status = 400;
     if (["SERVICE_SUSPENDED", "TRIAL_PAYMENT_REQUIRED"].includes(error.code)) status = 402;
     else if (["DEPLOYMENT_NOT_FOUND", "BUILD_NOT_FOUND", "COMMIT_NOT_FOUND"].includes(error.code)) status = 404;
+    else if (error.code === "GITHUB_RATE_LIMITED") status = 429;
     else if (["GITLAB_NOT_CONFIGURED", "GITHUB_NOT_CONFIGURED", "GITEA_NOT_CONFIGURED"].includes(error.code)) status = 503;
   }
   if (error.name === "CoolifyError") {
@@ -2362,6 +2364,10 @@ function notifyAdminApiErrorCode(req, error, fallbackCode) {
 function githubErrorResponse(res, error) {
   if (error instanceof github.GitHubError) {
     const status = error.code === "GITHUB_NOT_CONFIGURED" ? 503
+      : error.code === "GITHUB_RATE_LIMITED" ? 429
+        : error.code === "GITHUB_UNAVAILABLE" ? 502
+          : error.code === "GITHUB_REPO_FORBIDDEN" ? 403
+            : 400;
   }
   console.error("[github]", error);
   return res.status(500).json({ status: "GitHub operation failed", code: "GITHUB_FAILED" });

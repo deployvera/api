@@ -5,6 +5,10 @@ import { encrypt, decrypt } from "../config/crypto.js";
 import { withUser } from "./db-context.js";
 import { findAuthorizedRepository, grantRevocationRequest } from "./github-authorization.js";
 import { installationAuthorizationUrl } from "./github-installation.js";
+import {
+  GitHubError, githubRequest, assertPublicRepository, publicRepositoryCommits, toCommit,
+} from "./github-api.js";
+
 
 dotenv.config();
 
@@ -21,17 +25,31 @@ export const isConfigured = () => Boolean(CLIENT_ID && CLIENT_SECRET && CALLBACK
 export const installUrl = () => APP_SLUG ? `https://github.com/apps/${encodeURIComponent(APP_SLUG)}/installations/new` : null;
 
 async function exchange(params) {
+  const path = "/login/oauth/access_token";
   let response;
   try {
+    response = await fetch(`https://github.com${path}`, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, ...params }),
       signal: AbortSignal.timeout(15_000),
     });
   } catch (error) {
+    throw networkFailure(path, error);
   }
   const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const failure = httpFailure({ path, response, payload, authenticated: false });
+    if (failure.code === "GITHUB_RATE_LIMITED" || response.status >= 500) throw failure;
+  }
   if (!response.ok || payload.error || !payload.access_token) {
+    // Yenileme belirteci geçersiz/iptal/süresi dolmuşsa kullanıcı yeniden bağlanmalıdır.
+    const refreshRejected = params.grant_type === "refresh_token" && payload.error === "bad_refresh_token";
+    throw new GitHubError(
+      refreshRejected ? "GITHUB_RECONNECT_REQUIRED" : "GITHUB_OAUTH_FAILED",
+      payload.error_description || payload.error || "OAuth exchange failed",
+      response.status,
+    );
   }
   return payload;
 }
@@ -168,10 +186,6 @@ export async function assertRepositoryAccess(userId, repoUrl) {
   return repo;
 }
 
-  try {
-  }
-}
-
 /** Read only package.json for a repository the caller can deploy. */
 export async function readPackageManifest(userId, repoUrl, branch, publicRepository = false) {
   let repository;
@@ -193,7 +207,6 @@ export async function readPackageManifest(userId, repoUrl, branch, publicReposit
   catch { throw new GitHubError("GITHUB_MANIFEST_INVALID", "package.json geçerli JSON değil"); }
 }
 
-
 /** Bağlı GitHub deposunun dal geçmişindeki son commit'leri döndürür. */
 export async function listRepositoryCommits(userId, repoUrl, branch, limit = 50) {
   const { token } = await validToken(userId);
@@ -207,6 +220,19 @@ export async function listRepositoryCommits(userId, repoUrl, branch, limit = 50)
     token,
   );
   return (Array.isArray(payload) ? payload : []).map(toCommit).filter((entry) => entry.sha);
+}
+
+/**
+ * Herkese açık GitHub deposunun commit'leri. Kullanıcının bağlı GitHub hesabı
+ * varsa yalnız hız sınırı için (5000/saat) kullanılır; yoksa anonim (60/saat).
+ */
+export async function listPublicRepositoryCommits(userId, repoUrl, branch, limit = 50) {
+  let token = null;
+  try {
+    ({ token } = await validToken(userId));
+  } catch (error) {
+    if (!(error instanceof GitHubError)) throw error;
+  }
 }
 
 /** Bağlı GitHub deposundaki dalları native seçim alanı için listeler. */

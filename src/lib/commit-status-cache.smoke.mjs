@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createCommitStatusCache } from './commit-status-cache.js';
 import { commitRelation } from './commit-relation.js';
+import { commitSourceError } from './commit-status-error.js';
 let now = 0, calls = 0;
 const cache = createCommitStatusCache({ now: () => now, max: 2 });
 const load = async () => { calls++; await Promise.resolve(); return { state: 'current' }; };
@@ -19,6 +20,7 @@ const fn = fs.readFileSync(new URL('./deployments.js',import.meta.url),'utf8').m
 let builds = 0, git = 0, owned = true, reads = 0;
 const row = {branch:'main',repo_url:'https://git.test/owner/app',last_deployed_at:'today',latest_build:{id:'build1',status:'finished',commit:'a'.repeat(40)}};
 const status = runInNewContext(`(${fn})`, {
+ crypto, commitRelation, commitSourceError, cachedCommitStatus:createCommitStatusCache(),
  DeployError:class extends Error {constructor(code){super(code);this.code=code;}},
  findDeployment:async()=>{reads++;return owned?row:null;},
  redisClient:{get:async()=>'{corrupt',set:async()=>{}},
@@ -37,4 +39,7 @@ let errorNow=0,errorCalls=0;const errors=createCommitStatusCache({now:()=>errorN
 const partial=async()=>{errorCalls++;return {sourceError:'GIT_CONNECTION_UNAVAILABLE'};};
 await errors('partial',partial);errorNow=9999;await errors('partial',partial);assert.equal(errorCalls,1);
 errorNow=10001;await errors('partial',partial);assert.equal(errorCalls,2);
+for(const code of ['GIT_RECONNECT_REQUIRED','GIT_ACCESS_FORBIDDEN','GIT_RATE_LIMITED','GIT_CONNECTION_UNAVAILABLE']){let n=0,t=0;const c=createCommitStatusCache({now:()=>t});const load=async()=>{n++;return {sourceError:code};};await c(code,load);t=9999;await c(code,load);assert.equal(n,1,code);t=10001;await c(code,load);assert.equal(n,2,code);}
+let okCalls=0,okNow=0;const okCache=createCommitStatusCache({now:()=>okNow});const okLoad=async()=>{okCalls++;return {sourceError:null,state:'unknown'};};
+await okCache('unsupported',okLoad);okNow=100_000;await okCache('unsupported',okLoad);assert.equal(okCalls,1,'a null sourceError (comparison unavailable by design) keeps the normal TTL');
 console.log('✓ 20 concurrent status reads share one Git request and zero Coolify history reads; ownership, revision and fallback remain enforced');

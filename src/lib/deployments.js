@@ -12,6 +12,7 @@ import { withUser } from "./db-context.js";
 import { findService, listDeployments } from "./services.js";
 import { releaseEvidence } from "./release-evidence.js";
 import { commitRelation } from "./commit-relation.js";
+import { commitSourceError } from "./commit-status-error.js";
 import * as coolify from "./coolify.js";
 import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from "./source-location.js";
 import * as github from "./github.js";
@@ -2422,6 +2423,7 @@ export async function syncStatus(userId, deploymentId) {
   const latest = list[0];
   const build = String(latest?.status || "").toLowerCase();
   const evidence = releaseEvidence(list);
+  if (!isService && latest) await withUser(userId, tx => tx`
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
   `);
@@ -2764,9 +2766,18 @@ export async function listRollbackOptions(userId, deploymentId) {
   ]);
 }
 
+const isGitHubUrl = (value) => {
+  try { return new URL(String(value || "")).hostname.toLowerCase() === "github.com"; }
+  catch { return false; }
+};
+
+// allowPublic yalnız salt-okunur commit karşılaştırması içindir: herkese açık
+// GitHub depoları listelenebilir ama commit'ten dağıtım/dal seçimi desteklenmez.
+function commitProvider(deployment, { allowPublic = false } = {}) {
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   if (provider === "GITEA" && deployment.source_project_id) return "GITEA_OAUTH";
   if (internalGiteaCloneUrl(deployment.repo_url)) return "GITEA";
+  if (allowPublic && provider === "PUBLIC" && isGitHubUrl(deployment.repo_url)) return "GITHUB_PUBLIC";
   if (provider === "GITHUB" && deployment.repo_url) return "GITHUB";
   if (provider === "GITLAB" && deployment.source_project_id) return "GITLAB";
   throw new DeployError(
@@ -2776,6 +2787,7 @@ export async function listRollbackOptions(userId, deploymentId) {
 }
 
 /** Kullanıcının bağlı sağlayıcısından dalın son commit'lerini getirir. */
+export async function listRepositoryCommits(userId, deploymentId, commitRef = null, { allowPublic = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
@@ -2786,8 +2798,12 @@ export async function listRollbackOptions(userId, deploymentId) {
   // bağlanma hatası verirken aynı kaydın deploy işlemi çalışıyordu.
   await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
+  const provider = commitProvider(deployment, { allowPublic });
   const ref = commitRef && /^[a-f\d]{7,40}$/i.test(commitRef) ? commitRef : deployment.branch;
   try {
+    if (provider === "GITHUB_PUBLIC") {
+      return await github.listPublicRepositoryCommits(userId, deployment.repo_url, ref, 50);
+    }
     if (provider === "GITHUB") {
       return await github.listRepositoryCommits(userId, deployment.repo_url, ref, 50);
     }
@@ -2824,14 +2840,17 @@ export async function deploymentCommitStatus(userId, deploymentId, { refresh = f
     // Runtime sync already persisted this successful publication. A normal dashboard
     // read needs Git only, not another Coolify history/trigger-store round trip.
     const [source, history] = await Promise.allSettled([
+      listRepositoryCommits(userId, deploymentId, null, { allowPublic: true }),
       recorded ? Promise.resolve([]) : listBuilds(userId, deploymentId, { take: 100 }),
     ]);
     const commits = source.status === "fulfilled" ? source.value : [];
     const builds = history.status === "fulfilled" ? history.value : [];
+    const sourceError = source.status === "rejected" ? commitSourceError(source.reason?.code) : null;
     const latest = commits[0]?.sha ?? null;
     const deployed = recorded ?? builds.find(build => build.status === "finished" && /^[a-f\d]{7,40}$/i.test(build.commit || ""))?.commit ?? null;
     let state = commitRelation(latest, deployed, commits);
     if (state === "different" && deployed) {
+      const history = await listRepositoryCommits(userId, deploymentId, deployed, { allowPublic: true }).catch(() => []);
       state = commitRelation(latest, deployed, commits, history);
     }
     const result = { state, latest, deployed, branch: deployment.branch, sourceError, checkedAt: new Date().toISOString() };
