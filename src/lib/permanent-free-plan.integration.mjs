@@ -30,4 +30,5 @@ try{
  for(let i=0;i<1;i++)await asUser(owner,tx=>tx`INSERT INTO deployments(service_id,user_id,name,repo_url,branch,port,status)VALUES(${service.id},${owner},${'app-'+i},'https://github.com/example/app','main',3000,'QUEUED')`);
  await assert.rejects(reserve(owner,service),{code:'QUOTA_EXCEEDED'});
  assert.equal((await asUser(other,tx=>tx`SELECT * FROM services WHERE id=${service.id}`)).length,0,'tenant isolation');
+ console.log('PASS: permanent single-app free, migration 130/134 catalogue, no invoice/expiry/renewal, atomic activation, single-app quota, tenant isolation');
 }finally{for(const id of ids)await sql`DELETE FROM users WHERE id=${id}`;await sql.end()}
