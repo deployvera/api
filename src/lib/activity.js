@@ -3,6 +3,7 @@ import { clientIp } from "./rate-limit.js";
 import {
   activityAction, activityRoute, activityTarget, requestPath,
 } from "./activity-classification.js";
+import { captureLifecycleFromRequest } from "./log-archive-capture.js";
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
@@ -34,6 +35,8 @@ export function userActivityMiddleware(req, res, next) {
     void recordUserActivity(req, res.statusCode).catch((error) => {
       console.error(`[activity] ${req.method} ${path} kaydedilemedi:`, error.message);
     });
+    // Hukuki arşiv (1 yıl, zincirli): yaşam döngüsü işlemlerinin kopyası. Hata isteği bozmaz.
+    void captureLifecycleFromRequest(req, res.statusCode, path, clientIp(req));
   });
   next();
 }

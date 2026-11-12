@@ -5,6 +5,7 @@ import { clientIp } from "./rate-limit.js";
 import { decrypt } from "../config/crypto.js";
 import { checkUnlock, checkReauth, consumeActionReauth } from "./mfa.js";
 import * as iyzico from "./iyzico.js";
+import { captureAdminLifecycle } from "./log-archive-capture.js";
 
 /**
  * Yönetici yetkisi.
@@ -151,6 +152,8 @@ export function requireAdminActionReauth(req, res, next) {
       ${req.admin.id}, ${action}, ${targetType ?? null}, ${targetId ?? null},
     )
   `;
+  // Hukuki arşiv: dağıtım/hizmet/hesap durumu işlemleri 1 yıllık zincirli kayda da yansır.
+  void captureAdminLifecycle(req, action, { targetType, targetId, detail }, clientIp(req));
 }
 
 export const counts = async () => {

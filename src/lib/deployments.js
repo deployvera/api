@@ -11,6 +11,8 @@ import crypto from "crypto";
 import { withUser } from "./db-context.js";
 import { findService, listDeployments } from "./services.js";
 import { releaseEvidence } from "./release-evidence.js";
+import {
+} from "./log-archive-capture.js";
 import { commitRelation } from "./commit-relation.js";
 import { commitSourceError } from "./commit-status-error.js";
 import * as coolify from "./coolify.js";
@@ -1529,6 +1531,8 @@ async function recordEvent(userId, deploymentId, action, status = "QUEUED", deta
     VALUES (${deploymentId}, ${userId}, ${action}, ${status}, ${detail}, ${status === "FINISHED" ? new Date() : null})
     RETURNING *
   `);
+  // Hukuki arşiv: olay kaydı dağıtımla birlikte silinebilir (CASCADE); kopyası arşivde kalır.
+  void captureDeploymentEvent(userId, deploymentId, event);
   return event;
 }
 
@@ -1542,6 +1546,8 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
     await coolify.startResource("SERVICE",deployment.coolify_app_uuid);
   } else {
     await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
+    // Yeni konteyner eskinin yerine geçmeden önce son çalışma anı logları arşive.
+    void captureRuntimeSnapshot(deployment, "pre-deploy");
   }
   await recordEvent(userId, deploymentId, "DEPLOY");
   return setStatus(userId, deploymentId, "QUEUED");
@@ -2243,6 +2249,10 @@ async function runLifecycleAction(deployment, dependencies, action) {
   if (action !== "stop") await acquireBuildSlot(userId, deploymentId);
   try {
     const dependencies = await managedLifecycleResources(userId, deploymentId);
+    // Durdurma/yeniden başlatma konteyneri hemen yok eder: son satırlar önce arşive (sınırlı bekleme).
+    if (action === "stop" || action === "restart") {
+      await captureRuntimeSnapshot(deployment, `pre-${action}`, { waitMs: STOP_SNAPSHOT_WAIT });
+    }
     await runLifecycleAction(deployment, dependencies, action);
     await recordEvent(
       userId,
@@ -2423,6 +2433,8 @@ export async function syncStatus(userId, deploymentId) {
   const latest = list[0];
   const build = String(latest?.status || "").toLowerCase();
   const evidence = releaseEvidence(list);
+  // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
+  if (!isService) void captureTerminalBuilds(deployment, list);
   if (!isService && latest) await withUser(userId, tx => tx`
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
@@ -2591,6 +2603,9 @@ export async function syncAllDeployments() {
   const serviceLock = await acquireServiceMutationLocks([deployment.service_id]);
 
   try {
+    // Coolify kaynağı silinince derleme geçmişi ve konteyner logu da gider;
+    // hukuki arşiv için önce (sınırlı sürede, hata silmeyi engellemeden) kopyala.
+    await captureBeforeRemoval(deployment);
     // Önce Coolify'dan: bizim satır silinip orada konteyner kalırsa kaynak
     // sızdırırız ve bir daha kimse ona ulaşamaz.
     await coolify.deleteResource(
