@@ -67,6 +67,31 @@ try {
   assert.ok(calls.includes("/repos/acme/site/contents?ref=dev"), "kök listeleme yalnız kök dizini ister");
   assert.deepEqual(calls.filter((c) => c.includes("/contents/")).map((c) => c.split("?")[0].split("/contents/")[1]).sort(), ["Dockerfile", "composer.json"], "package.json ikinci kez okunmaz, symlink/dizin okunmaz");
 
+  // .env.example + .env: en çok iki dosya okunur, değerler sonuçta yok; port env'den gelir (Dockerfile yok)
+  const SECRET = "SENTINEL_PROVIDER_SECRET_77";
+  listing = [
+    { name: ".env", type: "file", size: 60 }, { name: ".env.example", type: "file", size: 30 }, { name: "package.json", type: "file", size: 20 }, { name: "tiny", type: "file", size: 1 },
+  ];
+  files = { ".env": `PORT=4100\nSECRET_TOKEN=${SECRET}`, ".env.example": "PORT=\nDATABASE_URL=\nSECRET_TOKEN=", "package.json": "{}" };
+  calls.length = 0;
+  const envProvider = {
+    readRepositoryRoot: (...args) => github.readRepositoryRoot(...args),
+  };
+  const envResult = await detectRepositoryDeployment(envProvider, "alice", "https://github.com/acme/site", "main", true, { dependencies: { express: "5" } });
+  assert.equal(envResult.portHint, 4100);
+  assert.equal(envResult.portSource, "env");
+  assert.equal(envResult.portFile, ".env");
+  assert.equal(envResult.envFile, ".env.example");
+  assert.deepEqual(envResult.envNames, ["PORT", "DATABASE_URL", "SECRET_TOKEN"]);
+  assert.equal(JSON.stringify(envResult).includes(SECRET), false, ".env değerleri yanıta sızmaz");
+  assert.deepEqual(calls.filter((c) => c.includes("/contents/")).map((c) => c.split("?")[0].split("/contents/")[1]).sort(), [".env", ".env.example"], "yalnız var olan env dosyaları okunur");
+  // aşırı büyük .env listeleme boyutuna göre hiç okunmaz
+  listing = [{ name: ".env", type: "file", size: 40_000 }, { name: "package.json", type: "file", size: 20 }];
+  calls.length = 0;
+  const bigEnv = await detectRepositoryDeployment(envProvider, "alice", "https://github.com/acme/site", "main", true, { dependencies: { next: "15" } });
+  assert.deepEqual([bigEnv.portHint, bigEnv.portSource, bigEnv.envNames], [3000, "framework", []]);
+  assert.ok(!calls.some((c) => c.includes("/contents/.env")));
+
   // dizin olarak dönen "dosya", boş depo (404) ve büyük dosya
   assert.equal(await text(root)("src", 1000), null);
   listing = null;
@@ -89,22 +114,29 @@ try {
       treePages.push(page);
       const items = page === 1
         ? [{ name: "Dockerfile", type: "blob", mode: "100644" }, { name: "app", type: "tree" }, { name: "sub", type: "commit" }, { name: "lnk", type: "blob", mode: "120000" }]
+        : page === 2 ? [{ name: "composer.json", type: "blob", mode: "100644" }, { name: ".env.example", type: "blob", mode: "100644" }] : [];
       return new Response(JSON.stringify(items), { headers: { "x-next-page": page < 3 ? String(page + 1) : "" } });
     }
     const match = /\/repository\/files\/(.+)$/.exec(u.pathname);
     if (match) {
       const name = decodeURIComponent(match[1]);
       if (name === "Dockerfile") return Response.json({ encoding: "base64", content: b64("FROM x\nEXPOSE 3000/tcp") });
+      if (name === ".env.example") return Response.json({ encoding: "base64", content: b64("PORT=7000\nDB_PASSWORD=gitlab-sentinel") });
       return Response.json({ message: "404 File Not Found" }, { status: 404 });
     }
     return Response.json({}, { status: 404 });
   };
   const gl = await gitlab.readRepositoryRoot("alice", "https://gitlab.test/acme/site", "main", true);
   assert.deepEqual(gl.entries, [
+    { name: "Dockerfile", type: "file" }, { name: "app", type: "dir" }, { name: "sub", type: "submodule" }, { name: "lnk", type: "symlink" }, { name: "composer.json", type: "file" }, { name: ".env.example", type: "file" },
   ]);
   assert.deepEqual(treePages, [1, 2, 3], "en çok 3 sayfa");
   assert.equal(await text(gl)("Dockerfile", 87_384), "FROM x\nEXPOSE 3000/tcp");
   assert.equal(await text(gl)("composer.json", 180_000), null);
+  assert.equal(await text(gl)(".env.example", 43_692), "PORT=7000\nDB_PASSWORD=gitlab-sentinel");
+  const glDetected = await detectRepositoryDeployment(gitlab, "alice", "https://gitlab.test/acme/site", "main", true, {});
+  assert.deepEqual([glDetected.portHint, glDetected.portSource, glDetected.envFile, glDetected.envNames], [3000, "dockerfile", ".env.example", ["PORT", "DB_PASSWORD"]]);
+  assert.equal(JSON.stringify(glDetected).includes("gitlab-sentinel"), false);
 
   // --- Gitea ---
   listing = [{ name: "Dockerfile", type: "file", size: 10 }, { name: "index.html", type: "file", size: 5 }];

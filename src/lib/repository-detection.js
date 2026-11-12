@@ -1,6 +1,9 @@
 // Pure repository deployment detection. No network, no file system: the provider
 // modules read a bounded root listing and a few files, then hand them in here.
 // Everything returned is DERIVED (flags, hints); no file content is ever echoed.
+import {
+  ENV_FILE_PRIORITY, MAX_ENV_FILES, MAX_ENV_FILE_BYTES, MAX_ENV_FILE_ENCODED, envNamesFromFiles, resolvePort,
+} from "./repository-port.js";
 
 const MAX_ENTRIES = 5_000;
 const MAX_ROOT_FILES = 100;
@@ -10,6 +13,8 @@ const MAX_DOCKERFILE_BYTES = 64 * 1024;
 const MAX_JSON_ENCODED = 180_000;
 const MAX_JSON_BYTES = Math.floor(MAX_JSON_ENCODED / 4) * 3;
 const MAX_DOCKERFILE_ENCODED = Math.ceil(MAX_DOCKERFILE_BYTES / 3) * 4;
+const MAX_REQUIREMENTS_BYTES = 32 * 1024;
+const MAX_REQUIREMENTS_ENCODED = Math.ceil(MAX_REQUIREMENTS_BYTES / 3) * 4;
 const MAX_VERSION_FILE_ENCODED = 8_192;
 const MAX_VERSION_FILE_BYTES = 4_096;
 const MAX_RANGE_LENGTH = 200;
@@ -165,6 +170,7 @@ function staticPackage(manifest) {
  * Derive how a repository should be deployed from already-fetched root data.
  * Conservative: unsure -> false/null. Compose is never recommended (not run as-is here).
  */
+export function detectDeployment({ entries, manifest, composer, dockerfileText, pythonVersionFile, envFiles, requirementsText } = {}) {
   const files = new Set(fileEntries(entries).map((entry) => entry.name));
   const has = (name) => files.has(name);
   const rootFiles = [...new Set(normalizeEntries(entries).map((entry) => sanitizeEntryName(entry.name)).filter(Boolean))].slice(0, MAX_ROOT_FILES);
@@ -187,6 +193,13 @@ function staticPackage(manifest) {
   else if (staticSite) recommended = "static";
   else if (nixpacksLanguage) recommended = "nixpacks";
 
+  // Env files are parsed in memory; only identifier names and a validated port number survive (see repository-port.js).
+  const { portHint, portSource, portFile } = resolvePort({
+    dockerfilePort: dockerfile ? parseDockerfilePort(dockerfileText) : null,
+    envFiles, manifest: packageJson ? manifest : null, composer: composerJson ? composer : null, requirementsText, dockerfile, staticSite,
+  });
+  const { envFile, envNames } = envNamesFromFiles(envFiles);
+
   return {
     rootFiles,
     dockerfile,
@@ -204,6 +217,11 @@ function staticPackage(manifest) {
       python: python ? pythonHint(pythonVersionFile) : null,
       php: composerJson && isPlainObject(composer) && isPlainObject(composer.require) ? supportedVersion(composer.require.php, 2, PHP_VERSIONS) : null,
     },
+    portHint,
+    portSource,
+    portFile,
+    envNames,
+    envFile,
   };
 }
 
@@ -216,6 +234,9 @@ function parseJsonObject(text) {
 }
 
 /**
+ * Provider-neutral read plan: at most composer.json, Dockerfile, ONE of .python-version / runtime.txt, TWO env files
+ * (first two regular files <=32KB of .env.example, .env.sample, .env.template, .env.production, .env) and
+ * requirements.txt (only without a Dockerfile).
  * `readText(name, maxEncodedLength)` returns decoded text, or null when missing/too large/not a regular file.
  * Read errors propagate; the caller turns them into `detection: null`.
  */
@@ -223,14 +244,23 @@ export async function gatherDetectionInputs({ entries, readText }) {
   const files = new Map(fileEntries(entries).map((entry) => [entry.name, entry]));
   const fits = (name, maxBytes) => files.has(name) && (files.get(name).size === null || files.get(name).size <= maxBytes);
   const pythonName = [".python-version", "runtime.txt"].find((name) => fits(name, MAX_VERSION_FILE_BYTES)) ?? null;
+  const envNames = ENV_FILE_PRIORITY.filter((name) => fits(name, MAX_ENV_FILE_BYTES)).slice(0, MAX_ENV_FILES);
+  const [composerText, dockerfile, pythonText, requirements, ...envTexts] = await Promise.all([
     fits("composer.json", MAX_JSON_BYTES) ? readText("composer.json", MAX_JSON_ENCODED) : null,
     fits("Dockerfile", MAX_DOCKERFILE_BYTES) ? readText("Dockerfile", MAX_DOCKERFILE_ENCODED) : null,
     pythonName ? readText(pythonName, MAX_VERSION_FILE_ENCODED) : null,
+    !files.has("Dockerfile") && fits("requirements.txt", MAX_REQUIREMENTS_BYTES) ? readText("requirements.txt", MAX_REQUIREMENTS_ENCODED) : null,
+    ...envNames.map((name) => readText(name, MAX_ENV_FILE_ENCODED)),
   ]);
+  const envFiles = envNames
+    .map((name, index) => ({ name, text: envTexts[index] }))
+    .filter((file) => typeof file.text === "string" && Buffer.byteLength(file.text) <= MAX_ENV_FILE_BYTES);
   return {
     composer: parseJsonObject(composerText),
     dockerfileText: typeof dockerfile === "string" && Buffer.byteLength(dockerfile) <= MAX_DOCKERFILE_BYTES ? dockerfile : null,
     pythonVersionFile: pythonName && typeof pythonText === "string" ? { name: pythonName, text: pythonText } : null,
+    requirementsText: typeof requirements === "string" ? requirements : null,
+    envFiles,
   };
 }
 

@@ -410,10 +410,12 @@ assert.equal(parseDockerfilePort("A".repeat(70_000) + "\nEXPOSE 3000"), null);
 
   calls.length = 0;
   const none = await gatherDetectionInputs({ entries: files("README.md", "Dockerfile.dev"), readText });
+  assert.deepEqual(none, { composer: null, dockerfileText: null, pythonVersionFile: null, requirementsText: null, envFiles: [] });
   assert.equal(calls.length, 0, "listede olmayan dosya istenmez");
 
   // dizin / symlink adlı dosyalar okunmaz
   const skipped = await gatherDetectionInputs({ entries: [{ name: "Dockerfile", type: "symlink" }, { name: "composer.json", type: "dir" }], readText });
+  assert.deepEqual(skipped, { composer: null, dockerfileText: null, pythonVersionFile: null, requirementsText: null, envFiles: [] });
   assert.equal(calls.length, 0);
 
   // bozuk composer.json null olur, hata fırlatmaz
