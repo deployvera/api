@@ -366,6 +366,22 @@ export async function readPackageManifest(userId, repoUrl, branch) {
   catch { throw new GiteaOAuthError("GITEA_MANIFEST_INVALID", "package.json geçerli JSON değil"); }
 }
 
+/** Bounded root listing + single-file reads for deployment detection, authorized exactly like readPackageManifest. */
+export async function readRepositoryRoot(userId, repoUrl, branch) {
+  const { token } = await validToken(userId);
+  const repository = await assertRepositoryAccess(userId, repoUrl);
+  const path = repository.fullName.split("/").map(encodeURIComponent).join("/");
+  const optional = async (suffix) => {
+    catch (error) {
+      if (error instanceof GiteaOAuthError && error.status === 404) return null;
+      throw error;
+    }
+  };
+  const readFile = async (name) => {
+  };
+  return { entries, readFile };
+}
+
 /** Per-repository hook secret; the shared deploy secret is never given to user repositories. */
 export function pushWebhookSecret(repositoryId) {
   if (!/^[a-f0-9]{64}$/i.test(DEPLOY_WEBHOOK_SECRET) || !Number.isSafeInteger(repositoryId) || repositoryId <= 0) return "";

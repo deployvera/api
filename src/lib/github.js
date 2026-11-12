@@ -207,6 +207,35 @@ export async function readPackageManifest(userId, repoUrl, branch, publicReposit
   catch { throw new GitHubError("GITHUB_MANIFEST_INVALID", "package.json geçerli JSON değil"); }
 }
 
+/**
+ * Bounded root listing + single-file reads (raw contents payloads; decoded in repository-inspection.js) for deployment detection. Authorization is identical to
+ * readPackageManifest; the returned reader only ever requests regular files in the repository root.
+ */
+export async function readRepositoryRoot(userId, repoUrl, branch, publicRepository = false) {
+  let repository;
+  let token = null;
+    ({ token } = await validToken(userId));
+    repository = await assertRepositoryAccess(userId, repoUrl);
+  }
+  const path = String(repository.full_name || repository.fullName || "").split("/").map(encodeURIComponent).join("/");
+  if (!path) throw new GitHubError("GITHUB_REPO_FORBIDDEN");
+  const ref = encodeURIComponent(String(branch || repository.default_branch || "main"));
+  const optional = async (suffix) => {
+    catch (error) {
+      if (error instanceof GitHubError && error.code === "GITHUB_FILE_NOT_FOUND") return null;
+      throw error;
+    }
+  };
+  const listing = await optional("");
+  const entries = (Array.isArray(listing) ? listing : []).slice(0, 1000)
+    .map((item) => ({ name: String(item?.name ?? ""), type: String(item?.type ?? ""), size: item?.size }));
+  const readFile = async (name) => {
+    const file = await optional(`/${encodeURIComponent(name)}`);
+    return Array.isArray(file) || file?.type !== "file" ? null : file;
+  };
+  return { entries, readFile };
+}
+
 /** Bağlı GitHub deposunun dal geçmişindeki son commit'leri döndürür. */
 export async function listRepositoryCommits(userId, repoUrl, branch, limit = 50) {
   const { token } = await validToken(userId);
