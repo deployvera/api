@@ -47,6 +47,14 @@ assert.equal(changed.baseDirectory,'apps/new');assert.equal('dockerfileLocation'
 const original={...monoInput,baseDirectory:'/.legacy dir'};helpers.withoutUnchangedSourceLocation(original,before);assert.equal(original.baseDirectory,'/.legacy dir','input is never mutated');
 for(const value of [null,undefined,'x',[1]])assert.equal(helpers.withoutUnchangedSourceLocation(value,before),value);
 assert.throws(()=>normalize(input,'dockerfile'));
+// Plain-HTML repos: the repository root must never become the Nginx web root.
+const publishDirectory=runInNewContext(normalizers+'\nnormalizePublishDirectory',baseContext);
+assert.equal(publishDirectory(undefined),'/dist');
+assert.equal(publishDirectory('public'),'/public');
+assert.equal(publishDirectory('/public/'),'/public','trailing slash names the same folder');
+assert.equal(publishDirectory('/.output/public'),'/.output/public','dot-prefixed build folders stay valid');
+for(const root of ['/','//','.','/.','./','/./','/public/.','/public/./site','/..','/a/../b','/public dir','/public;rm']) assert.throws(()=>publishDirectory(root),{code:'PUBLISH_DIRECTORY_INVALID'},`must reject ${root}`);
+assert.match((()=>{try{publishDirectory('/');}catch(error){return error.message;}})(),/\/public/,'error must point plain-HTML users at /public');
 const dockerSettings = normalize({...input,nodeVersion:'auto',phpVersion:'auto',pythonVersion:'auto'},'dockerfile');
 assert.equal(dockerSettings.buildPack,'dockerfile', 'Dockerfile must never fall back to Nixpacks');
 assert.throws(()=>normalize(input,'dockercompose'), {code:'BUILD_SETTINGS_UNSUPPORTED'}, 'generic form must not overwrite Compose');

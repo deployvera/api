@@ -182,13 +182,22 @@ export function buildSlug(name) {
   return `${base}-${crypto.randomBytes(3).toString("hex")}`;
 }
 
+/**
+ * Coolify publish directory: depo kökünden başlayan dar, göreli bir yol.
+ *
+ */
   const value = String(input || "/dist").trim();
+  // "/public/" ile "/public" aynı klasördür; sondaki eğik çizgiyi at.
+  const normalized = `/${value.replace(/^\/+/, "").replace(/\/+$/, "")}`;
   if (
     normalized.length > 200 ||
     normalized.includes("..") ||
+    !/^\/(?:[a-z0-9._-]+\/)*[a-z0-9._-]+$/i.test(normalized) ||
+    normalized.split("/").slice(1).some((segment) => /^\.+$/.test(segment))
   ) {
     throw new DeployError(
       "PUBLISH_DIRECTORY_INVALID",
+      "Yayın klasörü /dist veya /public gibi depo kökünden başlayan bir alt klasör olmalı; depo kökü (/) yayınlanamaz. Derleme adımı olmayan HTML sitesi için dosyaları /public klasörüne taşıyın veya Dockerfile kullanın",
     );
   }
   return normalized;
