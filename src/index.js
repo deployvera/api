@@ -65,7 +65,6 @@ import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
-import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as admin from "./lib/admin.js";
 import * as adminPush from "./lib/admin-push.js";
@@ -107,6 +106,9 @@ import {
   autoAssignAccountSubdomain,
   AUTO_ASSIGN_TIMEOUT_MS,
 } from "./lib/account-domains.js";
+import { applyAutoSetup, checkTarget, lookupDnsProvider, startDomainConnect } from "./lib/dns-auto-setup.js";
+import { DnsProviderError } from "./lib/dns-providers.js";
+import { CustomDomainError } from "./lib/custom-domains.js";
 import {
   claimIdempotencyRequest,
   completeIdempotencyRequest,
@@ -1204,9 +1206,6 @@ const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds
 
 
 
-
-      case REFRESH_OUTCOME.INACTIVE:
-        clearRefreshCookie(res);
         return res
           .status(403)
           .json({ status: "User is not active", code: result.user.status });
@@ -1563,29 +1562,8 @@ function normalizeRequestedScope(body, { adminAction = false } = {}) {
 }
 
 router.post(
-  "/account/reauth",
-  requireAuth,
-  accountReauthLimiter,
-  reqBody(["password", "method", "path"]),
   async (req, res) => {
     try {
-      if (!await verifyCurrentPassword(req.user.id, req.body.password)) {
-        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
-      }
-
-      const state = await mfa.getState(req.user.id);
-        if (!req.body.code) {
-          return res.status(400).json({ status: "Authenticator code required", code: "MFA_INVALID" });
-        }
-      }
-
-      const scope = normalizeRequestedScope(req.body);
-      const grant = scope.reusable
-        ? await mfa.grantAccountReadReauth(req.user.id, scope.method, scope.path)
-        : await mfa.grantAccountReauth(req.user.id, scope.method, scope.path);
-        },
-      });
-      res.json({
       });
     } catch (error) {
       }
@@ -1593,10 +1571,14 @@ router.post(
   },
 );
 
-    }
-
   try {
   } catch (error) {
+  }
+
+  try {
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
@@ -1606,16 +1588,12 @@ router.post(
   }
 });
 
-  try {
-    });
+
+
   }
+}
+
 });
-
-
-  }
-}
-
-}
 
   try {
   } catch (error) {
@@ -1624,7 +1602,6 @@ router.post(
 
   try {
   } catch (error) {
-    }
   }
 });
 
@@ -2467,7 +2444,6 @@ router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requ
     const terminated = await terminateService(resourceUserId(req), req.params.id);
     if (!terminated) {
       throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
-    }
     res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -2514,6 +2490,8 @@ function managedDatabaseErrorResponse(res, error) {
   if (error instanceof ManagedDatabaseError) {
       ? 404
         ? 409
+        : error.code === "SERVICE_INACTIVE"
+          ? 402
     return res.status(status).json({ status: error.message, code: error.code });
   }
   if (error.name === "CoolifyError") {
@@ -3081,6 +3059,62 @@ router.get("/account-domains", requireAuth, domainReadLimiter, async (req, res) 
     await deleteAccountDomain(resourceUserId(req), req.params.id);
     res.status(204).end();
   } catch (error) { accountDomainErrorResponse(res, error); }
+});
+
+// ------------------------------------------- DNS sağlayıcı tespiti + otomatik kurulum ---
+// Sözleşme: docs/CUSTOM_DOMAINS_DESIGN.md Part D. cloudflareToken yalnız bellekte tek istekte
+// kullanılır: günlüğe, hata yanıtına, idempotency deposuna yazılmaz (bu uçlarda idempotency yok).
+
+const DNS_ERROR_STATUS = {
+  DNS_PROVIDER_LOOKUP_FAILED: 502,
+  DNS_AUTOSETUP_UNSUPPORTED: 409,
+  DNS_TARGET_INVALID: 400,
+  CLOUDFLARE_TOKEN_INVALID: 400,
+  CLOUDFLARE_ZONE_NOT_FOUND: 404,
+  CLOUDFLARE_PERMISSION_DENIED: 403,
+  DNS_RECORD_CONFLICT: 409,
+  DNS_PROVIDER_ERROR: 502,
+  DNS_CHECK_NO_CHALLENGE: 409,
+};
+
+function dnsErrorResponse(res, error) {
+  if (error instanceof DnsProviderError) {
+    const body = { status: error.message, code: error.code };
+    if (error.conflicts) body.conflicts = error.conflicts;
+    return res.status(DNS_ERROR_STATUS[error.code] ?? 400).json(body);
+  }
+  if (error instanceof CustomDomainError) return res.status(400).json({ status: error.message, code: error.code });
+  return accountDomainErrorResponse(res, error);
+}
+
+router.get("/dns/provider", requireAuth, domainReadLimiter, async (req, res) => {
+  try {
+    res.json(await lookupDnsProvider(resourceUserId(req), String(req.query.domain ?? "")));
+  } catch (error) { dnsErrorResponse(res, error); }
+});
+
+router.post("/dns/auto-setup", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["target", "method"]), async (req, res) => {
+  const input = req.body;
+  // Token yerel değişkene alınıp istek gövdesinden silinir: sonraki middleware/günlük göremez.
+  req.body = { ...input, cloudflareToken: undefined };
+  try {
+    res.json(await applyAutoSetup(resourceUserId(req), input));
+  } catch (error) { dnsErrorResponse(res, error); }
+});
+
+// Canlı DNS izleme salt okunurdur; deploy ile paylaşılan mutasyon limitini tüketmez.
+const dnsCheckLimiter = rateLimit({
+  name: "dns-check", max: 90, windowSeconds: 600, keyFrom: (req) => req.user.id,
+});
+router.post("/dns/check", requireAuth, dnsCheckLimiter, reqBody(["target"]), async (req, res) => {
+  try {
+    res.json(await checkTarget(resourceUserId(req), req.body));
+  } catch (error) { dnsErrorResponse(res, error); }
+});
+
+  try {
+    res.json(await startDomainConnect(resourceUserId(req), req.body));
+  } catch (error) { dnsErrorResponse(res, error); }
 });
 
   try {

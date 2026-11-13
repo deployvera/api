@@ -2133,6 +2133,7 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
 }
 
 /** Alan adı sahipliği için 30 dakika yaşayan benzersiz DNS TXT challenge üretir. */
+export async function prepareCustomDomainVerification(userId, deploymentId, input, { includeWww: requestedWww, resolver, reuseChallenge = false, existingChallengeOnly = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertCustomDomainEligible(deployment);
@@ -2180,6 +2181,31 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     };
   }
 
+  // reuseChallenge (DNS otomatik kurulumu, Part D): aynı ad/www için bekleyen challenge varsa
+  // aynı TXT değeri yazılır; yoksa ya da farklıysa yeni token üretilir.
+  let token = null;
+  if (existingChallengeOnly) {
+    // Salt okunur kontrol (POST /dns/check): challenge üretilmez/yenilenmez/TTL uzatılmaz.
+    let current = null;
+    try { current = JSON.parse(await redisClient.get(customDomainChallengeKey(userId, deploymentId))); } catch { current = null; }
+    if (!current || current.domain !== canonical || current.includeWww !== includeWww || typeof current.token !== "string") {
+      throw new DeployError("DNS_CHECK_NO_CHALLENGE", "Bu alan adı için bekleyen doğrulama yok");
+    }
+    return {
+      alreadyVerified: false, domain: canonical, includeWww, hostnames, dnsTarget,
+      recordName: `_deployvera.${canonical}`, recordType: "TXT", recordValue: current.token,
+      records: await buildCustomDomainRecords({
+        domain: canonical, includeWww, token: current.token, managedDomain: deployment.domain, ...(resolver ? { resolver } : {}),
+      }),
+    };
+  }
+  if (reuseChallenge) {
+    try {
+      const current = JSON.parse(await redisClient.get(customDomainChallengeKey(userId, deploymentId)));
+      if (current?.domain === canonical && current.includeWww === includeWww && typeof current.token === "string") token = current.token;
+    } catch { token = null; }
+  }
+  token ??= `deployvera-verification=${crypto.randomBytes(24).toString("base64url")}`;
   await redisClient.set(
     customDomainChallengeKey(userId, deploymentId),
     JSON.stringify({ domain: canonical, token, includeWww }),
