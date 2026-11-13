@@ -520,6 +520,18 @@ const maskTarget = (target, channel) => {
  */
 const issueOtp = async (user, purpose = "REGISTER", { ip } = {}) => {
   const { channel, target } = otpDestination(user);
+  // Posta alamayan alan adına (MX/A kaydı yok) kod gönderilmez: geri dönen posta
+  // gönderici itibarını düşürür. Sonuç önbellekte; DNS'e ulaşılamazsa açık geçer.
+  if (channel === "EMAIL") {
+    const domain = await checkEmailDomain(user.email);
+    if (!domain.ok) {
+      console.warn(`[mail] kod gönderilmedi, alan adı posta almıyor (${maskTarget(target, channel)})`);
+      return {
+        otpSentTo: maskTarget(target, channel), otpChannel: channel,
+        otpExpiresInSeconds: OTP_TTL_SECONDS, otpDelivered: false,
+      };
+    }
+  }
   const gate = await reserveAuthMail(user.email, ip);
   if (!gate.allowed) return {
     otpSentTo: maskTarget(target, channel), otpChannel: channel,
@@ -1207,7 +1219,7 @@ const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds
 
 
 
-          .status(403)
+
           .json({ status: "User is not active", code: result.user.status });
 
       case REFRESH_OUTCOME.RACE: {

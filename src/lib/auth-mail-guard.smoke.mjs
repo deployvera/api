@@ -16,5 +16,8 @@ await guard.failed('user@example.com',{command:'RCPT TO',responseCode:550});asse
 const issue=source.match(/const issueOtp = (async[\s\S]*?)\n};/)[1];
 let mutations=0,sends=0;
 assert.equal((await fn({email:'user@example.com'},'REGISTER',{ip:'1.2.3.4'})).otpDelivered,false);assert.equal(mutations,0);assert.equal(sends,0);
+// An unreachable mail domain (no MX/A) stops the code before the budget, Redis and SMTP.
+let deadMutations=0,deadSends=0,deadBudget=0;
+assert.equal((await dead({email:'user@nomail.example'},'REGISTER',{ip:'1.2.3.4'})).otpDelivered,false);assert.deepEqual([deadMutations,deadSends,deadBudget],[0,0,0]);
 const reset=fs.readFileSync(new URL('./password-reset.js',import.meta.url),'utf8');assert.ok(reset.indexOf('reserveAuthMail(user.email, ip)')<reset.indexOf('SELECT auth_reset_invalidate'));
 console.log('PASS shared auth-mail budgets, normalized private keys, fail-closed storage, recipient-only rejection backoff, and blocked resend preserves valid OTP/reset tokens');

@@ -41,6 +41,7 @@ const send = async (mail) => {
   if (mail.to === "b@example.test") throw new Error("smtp down");
   return { delivered: mail.to !== "c@example.test" };
 };
+const reachable = async () => ({ ok: true });
 assert.deepEqual(result, { claimed: 3, sent: 1 });
 assert.deepEqual(calls[0].values, [15], "claim uses the configured delay");
 assert.deepEqual(calls.slice(1).map((c) => c.values), [["u1", "SENT"], ["u2", "FAILED"], ["u3", "FAILED"]]);
@@ -54,6 +55,19 @@ const flakyDb = (strings, ...values) => {
 };
 const delivered = [];
 assert.deepEqual(delivered, ["a@example.test", "b@example.test"]);
+
+// A mail domain without MX/A records is skipped without an SMTP attempt and marked FAILED.
+const dead = fakeDb(recipients.slice(0, 2));
+const attempted = [];
+const deadResult = await deliverOnboardingNudges({
+  db: dead.db,
+  send: async (mail) => { attempted.push(mail.to); return { delivered: true }; },
+  config: on,
+  checkDomain: async (email) => (email === "a@example.test" ? { ok: false, reason: "EMAIL_DOMAIN_UNREACHABLE" } : { ok: true }),
+});
+assert.deepEqual(deadResult, { claimed: 2, sent: 1 });
+assert.deepEqual(attempted, ["b@example.test"], "no SMTP attempt for an unreachable domain");
+assert.deepEqual(dead.calls.slice(1).map((c) => c.values), [["u1", "FAILED"], ["u2", "SENT"]]);
 
 // Enqueue is a no-op while the feature is off, so no row is stored without a purpose.
 const off = fakeDb([]);

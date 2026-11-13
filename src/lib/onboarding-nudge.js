@@ -1,4 +1,5 @@
 import sql from "../config/db.js";
+import { checkEmailDomain } from "./email-domain.js";
 
 const DEFAULT_SENDER_NAME = "Alex Founder";
 const DEFAULT_DELAY_MINUTES = 15;
@@ -36,12 +37,17 @@ export async function deliverOnboardingNudges({
   db = sql,
   send = sendOnboardingNudgeMail,
   config = onboardingNudgeConfig(),
+  checkDomain = checkEmailDomain,
 } = {}) {
   const recipients = await db`SELECT * FROM claim_onboarding_nudges(${config.delayMinutes})`;
   let sent = 0;
   for (const recipient of recipients) {
     let outcome = "FAILED";
     try {
+      // Posta alamayan alan adına (MX/A kaydı yok) SMTP denemesi yapılmaz; geri dönen
+      // posta gönderici itibarını düşürür. DNS'e ulaşılamazsa kontrol açık geçer.
+      const domain = await checkDomain(recipient.recipient_email);
+      if (!domain.ok) throw new Error(`alan adı posta almıyor (${domain.reason ?? "EMAIL_DOMAIN_UNREACHABLE"})`);
       const result = await send({
         to: recipient.recipient_email,
         name: recipient.recipient_name,
