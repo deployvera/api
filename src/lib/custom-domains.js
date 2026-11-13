@@ -55,6 +55,22 @@ export function normalizeCustomDomain(input) {
   return hostname;
 }
 
+// Çıplak (apex) alan adı sayılan iki seviyeli bilinen son ekler.
+const TWO_LEVEL_SUFFIXES = new Set([
+  "com.tr", "net.tr", "org.tr", "gen.tr", "web.tr", "biz.tr", "info.tr", "av.tr",
+  "bel.tr", "edu.tr", "gov.tr", "k12.tr", "co.uk", "org.uk", "com.au", "net.au",
+  "co.nz", "com.br", "co.jp", "co.za", "com.cn", "com.mx",
+]);
+
+/** Ad iki etiketten oluşuyorsa ya da bilinen iki seviyeli son ek + 1 etiketse apex sayılır. */
+export function isLikelyApex(hostname) {
+  const labels = String(hostname ?? "").trim().toLowerCase().replace(/\.$/, "").split(".");
+  if (labels.length < 2 || labels.some((label) => !label)) return false;
+  if (labels.length === 2) return true;
+  return labels.length === 3 && TWO_LEVEL_SUFFIXES.has(labels.slice(1).join("."));
+}
+
+export function customDomainUrls(customDomain, managedDomain, { includeWww = true } = {}) {
   const canonical = normalizeCustomDomain(customDomain);
   const managedHost = hostnameFromUrl(managedDomain);
   if (canonical === managedHost || `www.${canonical}` === managedHost) {
@@ -63,6 +79,7 @@ export function normalizeCustomDomain(input) {
   return [
     String(managedDomain).replace(/\/+$/, ""),
     `https://${canonical}`,
+    ...(includeWww ? [`https://www.${canonical}`] : []),
   ];
 }
 
@@ -91,8 +108,11 @@ const settledValues = async (resolver, method, hostname) => {
   return [...host4, ...host6].some((address) => targetAddresses.has(address));
 }
 
+/** Gerçekten bağlanan adlar (çıplak ad, varsa www) yönetilen adrese yönlenmiş olmalı. */
+export async function verifyCustomDomainDns(customDomain, managedDomain, resolver = dns, { includeWww = true } = {}) {
   const canonical = normalizeCustomDomain(customDomain);
   const target = hostnameFromUrl(managedDomain);
+  const names = includeWww ? [canonical, `www.${canonical}`] : [canonical];
   const checks = await Promise.all(names.map((name) => pointsTo(name, target, resolver)));
   const missing = names.filter((_, index) => !checks[index]);
   if (missing.length) {
@@ -102,6 +122,54 @@ const settledValues = async (resolver, method, hostname) => {
     );
   }
   return { canonical, target, names };
+}
+
+/** Her bağlı ad için hedefe yönlenme durumunu döndürür (hata fırlatmaz). */
+export async function checkCustomDomainRouting(customDomain, managedDomain, resolver = dns, { includeWww = true } = {}) {
+  const canonical = normalizeCustomDomain(customDomain);
+  const target = hostnameFromUrl(managedDomain);
+  const names = includeWww ? [canonical, `www.${canonical}`] : [canonical];
+  const checks = await Promise.all(names.map(async (hostname) => ({
+    hostname,
+    pointsToTarget: await pointsTo(hostname, target, resolver),
+  })));
+  return { target, checks };
+}
+
+/**
+ * Kullanıcının oluşturması gereken DNS kayıtları (sıralı): TXT sahiplik,
+ * apex için A/AAAA (hedefin çözülen adresleri) ya da alt alan için CNAME,
+ * includeWww ise www CNAME. Sahiplik kanıtlıysa (token yok) TXT atlanır.
+ */
+export async function buildCustomDomainRecords({ domain, includeWww, token, managedDomain, resolver = dns }) {
+  const canonical = normalizeCustomDomain(domain);
+  const dnsTarget = hostnameFromUrl(managedDomain);
+  const records = [];
+  if (token) {
+    records.push({ type: "TXT", name: `_deployvera.${canonical}`, value: String(token), purpose: "OWNERSHIP" });
+  }
+  if (isLikelyApex(canonical)) {
+    const [v4, v6] = await Promise.all([
+      settledValues(resolver, "resolve4", dnsTarget),
+      settledValues(resolver, "resolve6", dnsTarget),
+    ]);
+    const addresses = [...new Set(v4)].map((value) => ({ type: "A", value }))
+      .concat([...new Set(v6)].map((value) => ({ type: "AAAA", value })));
+    if (addresses.length) {
+      for (const { type, value } of addresses) {
+        records.push({ type, name: canonical, value, purpose: "ROUTING", note: "APEX_A_RECORD" });
+      }
+    } else {
+      // Hedef çözülemedi: ALIAS/ANAME/CNAME flattening destekleyen sağlayıcılar için hedef adı verilir.
+      records.push({ type: "CNAME", name: canonical, value: dnsTarget, purpose: "ROUTING" });
+    }
+  } else {
+    records.push({ type: "CNAME", name: canonical, value: dnsTarget, purpose: "ROUTING" });
+  }
+  if (includeWww) {
+    records.push({ type: "CNAME", name: `www.${canonical}`, value: dnsTarget, purpose: "ROUTING" });
+  }
+  return records;
 }
 
 /** Benzersiz TXT challenge alan adının gerçek DNS sahibince yayınlandığını doğrular. */

@@ -94,6 +94,7 @@ import {
 } from "./lib/invoices.js";
 import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
+import {
   claimIdempotencyRequest,
   completeIdempotencyRequest,
   IdempotencyError,
@@ -1182,11 +1183,6 @@ const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds
   }
 
 
-        return res.status(401).json({
-          status: "Refresh token reuse detected. All sessions revoked.",
-          code: "REFRESH_REUSED",
-        });
-
       case REFRESH_OUTCOME.INACTIVE:
         clearRefreshCookie(res);
         return res
@@ -1603,112 +1599,45 @@ async function requireAccountReauth(req, res, next) {
   }
 }
 
-/** Şifre politikası durumu ve kullanıcı tercihi. */
-router.get("/password-policy", requireAuth, async (req, res) => {
+
   try {
-    const policy = await passwordPolicy(req.user.id);
-    res.json({
-      status: "ok",
-      ...policy,
-      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
-      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
-      permanent: internalMode(),
-      minLength: await minLengthForUser(req.user.id),
-    });
+  } catch (error) {
+  }
+});
+
+  try {
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-router.post("/password-policy", requireAuth, async (req, res) => {
   try {
-    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
-    res.json({ status: "ok" });
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-router.get("/security-notices", requireAuth, rateLimit({
-  name: "customer-security-notices", max: 30, windowSeconds: 60, keyFrom: req => req.user.id,
-}), async (req, res) => {
-  res.set("Cache-Control", "no-store");
-  try {
-    const notices = await withUser(req.user.id, tx => tx`
-      SELECT d.id AS "deploymentId", d.name AS "deploymentName", n.state,
-             n.detected_at AS "detectedAt", n.updated_at AS "updatedAt",
-             CASE WHEN n.advisory_reviewed_at >= n.detected_at THEN
-               jsonb_build_object('cve', n.advisory_cve, 'component', n.advisory_component,
-                                  'fixedVersion', n.advisory_fixed_version)
-             END AS advisory
-      FROM deployment_security_notices n
-      JOIN deployments d ON d.id = n.deployment_id
-      WHERE d.user_id = ${req.user.id}
-        AND (n.state <> 'RESOLVED' OR n.updated_at > now() - interval '7 days')
-      ORDER BY (n.state = 'RESOLVED'), n.updated_at DESC, d.id
-      LIMIT 20`);
-  } catch {
-    res.status(503).json({ code: "SECURITY_NOTICES_UNAVAILABLE" });
-  }
-});
-
-router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
-  res.set("Cache-Control","no-store");
-  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
-});
-
-  }
-
-});
-});
-
-/** Public campaign capacity; contains no customer identity. */
-router.get("/design-partner-pilot", async (_req, res) => {
-  try {
-    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
-  } catch (error) {
-    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
-  }
-});
-
-router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
-  try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
-    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
-      projectName: String(req.body.projectName || "").trim(),
-      repoUrl: String(req.body.repoUrl || "").trim(),
-      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
-      targetLaunchDate: req.body.targetLaunchDate || null,
     });
-    res.status(201).json({ status: "Design partner pilot started", ...result });
+  }
+});
+
+
+  }
+}
+
+}
+
+  try {
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
-    }
-    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
-    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
-    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
 
-
-
-
-
-});
-
   try {
-});
-
-  try {
-});
-
-  try {
-});
-
+    });
+  } catch (error) {
   }
 });
+
+  try {
+});
+
+
+
 
 
 // ------------------------------------------------------ katalog ve hizmetler ---
@@ -2062,6 +1991,115 @@ const paymentWebhookLimiter = rateLimit({
     return res.status(status).json(body);
   }
 });
+
+// ------------------------------------------------- alan adı kaydı (registrar) ---
+
+const DOMAIN_ERROR_STATUS = {
+  DOMAIN_REGISTRAR_UNAVAILABLE: 503,
+  DOMAIN_NOT_AVAILABLE: 409,
+  DOMAIN_REGISTRATION_EXISTS: 409,
+  DOMAIN_NOT_SOLD: 400,
+  DOMAIN_INVALID: 400,
+  INVALID_CURRENCY: 400,
+  REGISTRANT_PROFILE_INCOMPLETE: 400,
+  DEPLOYMENT_NOT_FOUND: 404,
+  DOMAIN_REGISTRATION_NOT_RETRYABLE: 409,
+  ADMIN_REQUIRED: 403,
+};
+
+function domainErrorResponse(res, error) {
+  if (error instanceof DomainRegistrationError) {
+    const body = { status: error.message, code: error.code };
+    if (error.missingFields) body.missingFields = error.missingFields;
+    return res.status(DOMAIN_ERROR_STATUS[error.code] ?? 400).json(body);
+  }
+  if (error instanceof RegistrarError) {
+    return error.retryable
+      ? res.status(503).json({ status: "Registrar unavailable", code: "DOMAIN_REGISTRAR_UNAVAILABLE" })
+      : res.status(502).json({ status: "Registrar error", code: "DOMAIN_REGISTRAR_ERROR" });
+  }
+  // Ham sorgu/kişi verisi günlüğe yazılmaz; yalnız hata türü.
+  console.error(`[domains] istek başarısız: ${error?.code ?? error?.name ?? "hata"}`);
+  return res.status(500).json({ status: "Domain request failed", code: "DOMAIN_REQUEST_FAILED" });
+}
+
+const domainSearchUserLimiter = rateLimit({
+  name: "domain-search-user", max: 30, windowSeconds: 60, keyFrom: (req) => req.user.id,
+});
+const domainSearchIpLimiter = rateLimit({
+  name: "domain-search-ip", max: 90, windowSeconds: 60, keyFrom: clientIp,
+});
+const domainReadLimiter = rateLimit({
+  name: "domain-read", max: 120, windowSeconds: 60, keyFrom: (req) => req.user.id,
+});
+const domainOrderLimiter = rateLimit({
+  name: "domain-order", max: 6, windowSeconds: 3600, keyFrom: (req) => req.user.id,
+});
+
+router.get("/domains/registrar", requireAuth, domainReadLimiter, async (req, res) => {
+  try {
+    res.json(await registrarOverview(req.user.id, req.query.currency));
+  } catch (error) {
+    domainErrorResponse(res, error);
+  }
+});
+
+router.get("/domains/search", requireAuth, domainSearchIpLimiter, domainSearchUserLimiter, async (req, res) => {
+  try {
+    res.json(await searchDomains(req.user.id, req.query.q, req.query.currency));
+  } catch (error) {
+    domainErrorResponse(res, error);
+  }
+});
+
+router.get("/domains/registrations", requireAuth, domainReadLimiter, async (req, res) => {
+  try {
+    res.json({ registrations: await listDomainRegistrations(req.user.id) });
+  } catch (error) {
+    domainErrorResponse(res, error);
+  }
+});
+
+router.post(
+  "/domains/registrations",
+  async (req, res) => {
+    let idempotencyClaim = null;
+    try {
+      const acceptance = readLegalAcceptance(req, res, "SERVICE_PAID");
+      if (!acceptance) return;
+      idempotencyClaim = await claimIdempotencyRequest(
+        req.user.id,
+        "domain-registration",
+        req.get("Idempotency-Key"),
+      );
+      if (idempotencyClaim?.replay) {
+        return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
+      }
+      const created = await createDomainRegistration(
+      );
+      await completeIdempotencyRequest(req.user.id, idempotencyClaim, 201, created);
+      res.status(201).json(created);
+    } catch (error) {
+      if (error instanceof IdempotencyError) {
+        const status = error.code === "IDEMPOTENCY_KEY_INVALID" ? 400 : 409;
+        return res.status(status).json({ status: error.message, code: error.code });
+      }
+      const body = error instanceof DomainRegistrationError
+        ? { status: error.message, code: error.code, ...(error.missingFields ? { missingFields: error.missingFields } : {}) }
+        : null;
+      if (body) {
+        await completeIdempotencyRequest(
+          req.user.id, idempotencyClaim, DOMAIN_ERROR_STATUS[error.code] ?? 400, body, true,
+        ).catch((saveError) => console.error("[idempotency] alan adı yanıtı saklanamadı:", saveError.message));
+      } else {
+        await completeIdempotencyRequest(
+          req.user.id, idempotencyClaim, 500, { status: "Domain request failed", code: "DOMAIN_REQUEST_FAILED" }, true,
+        ).catch(() => {});
+      }
+      domainErrorResponse(res, error);
+    }
+  },
+);
 
 /**
  * Iyzico'nun müşteri TARAYICISINI yönlendirdiği kimlik doğrulamasız adres.
@@ -2799,10 +2837,13 @@ router.post("/deployments/inspect-repository", requireAuth, deploymentProviderRe
     });
     res.json({ status: "ok", inspection: result });
   } catch (error) {
-    const code = typeof error?.code === "string" ? error.code : "REPOSITORY_INSPECTION_UNAVAILABLE";
-    res.status(code.endsWith("FORBIDDEN") ? 403 : 422).json({ status: "Repository inspection failed", code, ...rateLimitExtras(res, error) });
-  }
+});
 
+router.post("/deployments/repository-branches", requireAuth, deploymentProviderReadLimiter, reqBody(["repoUrl"]), async (req, res) => {
+  try {
+    const branches = await repositoryBranches(req.user.id, { repoUrl: req.body.repoUrl, source: req.body.source });
+    res.json({ branches: [...new Set(branches)] });
+  } catch (error) { deployErrorResponse(res, error); }
 });
 
   let idempotencyClaim = null;
@@ -2944,6 +2985,7 @@ router.put("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAcco
       resourceUserId(req),
       req.params.id,
       req.body.domain,
+      { includeWww: req.body.includeWww },
     );
     res.json({ status: "Domain verification prepared", verification });
   } catch (error) {
@@ -2952,6 +2994,22 @@ router.put("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAcco
 });
 
   try {
+    const deployment = await setCustomDomain(resourceUserId(req), req.params.id, req.body.domain, { includeWww: req.body.includeWww });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+router.get("/domains/connections", requireAuth, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+    res.json(await listCustomDomainConnections(resourceUserId(req)));
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+  try {
+    res.json(await checkCustomDomainConnection(resourceUserId(req), req.params.deploymentId));
   } catch (error) {
     deployErrorResponse(res, error);
   }

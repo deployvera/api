@@ -4,6 +4,7 @@ import { stopAllForService } from "./deployments.js";
 import { stopAllManagedDatabasesForService } from "./managed-databases.js";
 import { withUser } from "./db-context.js";
 import { sendComplimentaryExpiryMail } from "./mailer.js";
+import { processPaidDomainRegistrations } from "./domain-registrations.js";
 
 /**
  * Faturalama döngüsü: yenileme faturaları + vade takibi.
@@ -218,6 +219,8 @@ async function remindExpiringComplimentaryServices() {
     const reminded = await remindOverdue();
     const complimentaryReminded = await remindExpiringComplimentaryServices();
     const complimentarySuspended = await suspendExpiredComplimentaryServices();
+    // Alan adı kayıtları: ödenmişleri kaydeder; hata fırlatmaz.
+    const domains = await processPaidDomainRegistrations();
     await sql`SELECT journey_prune_events()`;
     const [{ cleanup_stale_unverified_users: staleUsersDeleted }] = await sql`
       SELECT cleanup_stale_unverified_users(NOW() - interval '72 hours')

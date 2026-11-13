@@ -26,7 +26,10 @@ import redisClient from "../config/redis.js";
 import sql from "../config/db.js";
 import {
   CustomDomainError,
+  buildCustomDomainRecords,
+  checkCustomDomainRouting,
   customDomainUrls,
+  isLikelyApex,
   normalizeCustomDomain,
   verifyCustomDomainDns,
   verifyCustomDomainOwnership,
@@ -1476,6 +1479,8 @@ async function syncApplicationMetadata(userId, deployment, application) {
     await withUser(userId, (tx) => tx`
       UPDATE deployments
           build_pack = COALESCE(${providerBuildPack}::text, build_pack),
+          custom_domain_www = CASE WHEN custom_domain IS NULL AND ${discoveredCustomDomain}::text IS NOT NULL
+                                   THEN ${discoveredWww}::boolean ELSE custom_domain_www END,
           custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
           auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
           updated_at = NOW()
@@ -1915,6 +1920,25 @@ function assertCustomDomainTarget(deployment) {
   }
 }
 
+/**
+ * Özel alan adı bağlanamama nedeni (saf kural): TRIAL | PRIVATE | UNSUPPORTED |
+ * SERVICE_INACTIVE, uygunsa null. assert* fonksiyonları ve aday listesi aynı
+ * kuralı kullanır.
+ */
+export function customDomainIneligibility(deployment) {
+  if (deployment.exposure === "PRIVATE") return "PRIVATE";
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() === "SERVICE") return "UNSUPPORTED";
+  if (!deployment.domain || !deployment.coolify_app_uuid) return "UNSUPPORTED";
+  if (deployment.service_is_trial === true) return "TRIAL";
+  try {
+    assertServiceOperable(deployment);
+  } catch (error) {
+    if (error instanceof DeployError) return "SERVICE_INACTIVE";
+    throw error;
+  }
+  return null;
+}
+
 function assertCustomDomainEligible(deployment) {
   assertCustomDomainTarget(deployment);
     throw new DeployError(
@@ -1924,6 +1948,16 @@ function assertCustomDomainEligible(deployment) {
   }
   assertServiceOperable(deployment);
 }
+
+function parseIncludeWww(value) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "boolean") {
+    throw new DeployError("CUSTOM_DOMAIN_INVALID", "includeWww true ya da false olmalı");
+  }
+  return value;
+}
+
+const rowIncludeWww = (deployment) => deployment.custom_domain_www !== false;
 
 function settingsFromProvider(application, envs) {
   const version = (...keys) => {
@@ -2068,6 +2102,9 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
       }
       await setStatus(userId, deploymentId, "STOPPED");
     }
+    const domains = current.custom_domain
+      ? customDomainUrls(current.custom_domain, current.domain, { includeWww: rowIncludeWww(current) })
+      : [current.domain];
     await coolify.setApplicationAccess(current.coolify_app_uuid, domains, exposure);
     const updated = await coolify.getApplication(current.coolify_app_uuid);
     if (exposure === "PRIVATE" && (updated.fqdn || updated.ports_mappings || updated.settings?.is_preview_deployments_enabled)) {
@@ -2106,30 +2143,55 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     throw error;
   }
 
+  const includeWww = parseIncludeWww(requestedWww) ?? isLikelyApex(canonical);
+  let urls;
+  try {
+    urls = customDomainUrls(canonical, deployment.domain, { includeWww });
+  } catch (error) {
+    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+  const hostnames = urls.slice(1).map((url) => new URL(url).hostname);
+  const dnsTarget = new URL(deployment.domain).hostname.toLowerCase();
+
   if (deployment.custom_domain === canonical) {
+    return { alreadyVerified: true, domain: canonical, includeWww: rowIncludeWww(deployment), hostnames, dnsTarget, records: [] };
   }
 
   await redisClient.set(
     customDomainChallengeKey(userId, deploymentId),
+    JSON.stringify({ domain: canonical, token, includeWww }),
     { EX: CUSTOM_DOMAIN_CHALLENGE_TTL_SECONDS },
   );
+  const records = await buildCustomDomainRecords({
+    domain: canonical, includeWww, token, managedDomain: deployment.domain, ...(resolver ? { resolver } : {}),
+  });
   return {
     alreadyVerified: false,
     domain: canonical,
+    includeWww,
+    hostnames,
     recordName: `_deployvera.${canonical}`,
     recordType: "TXT",
     recordValue: token,
     expiresInSeconds: CUSTOM_DOMAIN_CHALLENGE_TTL_SECONDS,
+    dnsTarget,
+    records,
   };
 }
 
 /** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */
+// `ownershipProven` yalnızca sunucu içi çağrılar içindir (kayıt aracısından
+// alınan alan adları); HTTP gövdesinden asla okunmaz. TXT kontrolünü atlar,
+// yönlendirme DNS'i yine doğrulanır.
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertCustomDomainEligible(deployment);
+  const requested = parseIncludeWww(requestedWww);
 
   let canonical;
   let nextDomains;
+  let includeWww;
   try {
     canonical = normalizeCustomDomain(input);
     const rawChallenge = await redisClient.get(customDomainChallengeKey(userId, deploymentId));
@@ -2139,22 +2201,38 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     } catch {
       challenge = null;
     }
+    const challengeValid = challenge?.domain === canonical && typeof challenge?.token === "string";
       throw new CustomDomainError(
         "CUSTOM_DOMAIN_OWNERSHIP_REQUIRED",
         "Alan adı sahiplik doğrulaması başlatılmalı",
       );
     }
+    const challengeWww = challengeValid && typeof challenge.includeWww === "boolean" ? challenge.includeWww : undefined;
+    if (challengeWww !== undefined && requested !== undefined && requested !== challengeWww) {
+      throw new CustomDomainError(
+        "CUSTOM_DOMAIN_INVALID",
+        "includeWww değeri doğrulama başlatılırken seçilenle aynı olmalı",
+      );
+    }
+    includeWww = challengeWww ?? requested ?? isLikelyApex(canonical);
+      await verifyCustomDomainOwnership(canonical, challenge.token, ...(resolver ? [resolver] : []));
+    }
+    nextDomains = customDomainUrls(canonical, deployment.domain, { includeWww });
+    await verifyCustomDomainDns(canonical, deployment.domain, resolver, { includeWww });
   } catch (error) {
     if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
     throw error;
   }
 
   const previous = deployment.custom_domain || null;
+  const previousWww = rowIncludeWww(deployment);
   const previousDomains = previous
+    ? customDomainUrls(previous, deployment.domain, { includeWww: previousWww })
     : [String(deployment.domain).replace(/\/+$/, "")];
 
   try {
     await withUser(userId, (tx) => tx`
+      UPDATE deployments SET custom_domain = ${canonical}, custom_domain_www = ${includeWww}, updated_at = NOW()
       WHERE id = ${deploymentId}
     `);
   } catch (error) {
@@ -2168,6 +2246,7 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     await redisClient.del(customDomainChallengeKey(userId, deploymentId));
   } catch (error) {
     await withUser(userId, (tx) => tx`
+      UPDATE deployments SET custom_domain = ${previous}, custom_domain_www = ${previousWww}, updated_at = NOW()
       WHERE id = ${deploymentId} AND custom_domain = ${canonical}
     `).catch(() => {});
     throw error;
@@ -2188,13 +2267,84 @@ export async function removeCustomDomain(userId, deploymentId) {
   const managedDomains = [String(deployment.domain).replace(/\/+$/, "")];
   try {
     await withUser(userId, (tx) => tx`
+      UPDATE deployments SET custom_domain = NULL, custom_domain_www = true, updated_at = NOW()
       WHERE id = ${deploymentId}
     `);
   } catch (error) {
+      customDomainUrls(previous, deployment.domain, { includeWww: rowIncludeWww(deployment) }),
     ).catch(() => {});
     throw error;
   }
   return findDeployment(userId, deploymentId);
+}
+
+const managedHostname = (domain) => {
+  try { return new URL(domain).hostname.toLowerCase(); } catch { return null; }
+};
+
+/** Kullanıcının bağlı alan adları ve yeni alan adı bağlanabilecek dağıtımlar. */
+export async function listCustomDomainConnections(userId) {
+  const rows = await withUser(userId, (tx) => tx`
+           EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS service_payment_overdue,
+           s.resource_pool_state AS service_resource_pool_state,
+           s.disk_pool_state AS service_disk_pool_state,
+           (auth_user_role(${userId}) = 'admin') AS user_is_admin
+    FROM deployments d JOIN services s ON s.id = d.service_id
+    WHERE d.user_id = ${userId}
+    ORDER BY d.created_at DESC
+  `);
+  const connections = [];
+  const candidates = [];
+  for (const row of rows) {
+    const dnsTarget = row.domain ? managedHostname(row.domain) : null;
+    if (row.custom_domain) {
+      const includeWww = rowIncludeWww(row);
+      connections.push({
+        deploymentId: row.id,
+        deploymentName: row.name,
+        serviceId: row.service_id,
+        hostname: row.custom_domain,
+        includeWww,
+        hostnames: includeWww ? [row.custom_domain, `www.${row.custom_domain}`] : [row.custom_domain],
+        dnsTarget,
+        deploymentStatus: row.status,
+        registrationId: null,
+      });
+    }
+    const reason = customDomainIneligibility(row);
+    candidates.push({
+      deploymentId: row.id,
+      deploymentName: row.name,
+      serviceId: row.service_id,
+      dnsTarget,
+      eligible: reason === null,
+      reason,
+      customDomain: row.custom_domain || null,
+    });
+  }
+}
+
+/** Bağlı alan adının her adının şu an yönetilen adrese yönlenip yönlenmediğini canlı DNS ile sorar. */
+export async function checkCustomDomainConnection(userId, deploymentId, { resolver } = {}) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (!deployment.custom_domain || !deployment.domain) {
+    throw new DeployError("CUSTOM_DOMAIN_NOT_CONNECTED", "Bu dağıtıma bağlı özel alan adı yok");
+  }
+  let result;
+  try {
+    result = await checkCustomDomainRouting(
+      deployment.custom_domain, deployment.domain, resolver, { includeWww: rowIncludeWww(deployment) },
+    );
+  } catch (error) {
+    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+  return {
+    hostname: deployment.custom_domain,
+    checks: result.checks,
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 const ACTIONS = {
