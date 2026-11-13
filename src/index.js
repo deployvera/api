@@ -1,4 +1,7 @@
 import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
+import { reserveAuthMail, recordAuthMailFailure, reserveNewsletterConfirmMail } from "./lib/auth-mail-guard.js";
+import { checkEmailDomain } from "./lib/email-domain.js";
+import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
 import { scheduleLogArchivePurge } from "./lib/log-archive-retention.js";
@@ -783,6 +786,23 @@ const newsletterLimiter = rateLimit({
   name: "newsletter", max: 8, windowSeconds: 3600, keyFrom: clientIp,
 });
 
+const newsletterConfirmBase = () =>
+  process.env.NEWSLETTER_CONFIRM_URL
+  || `${(process.env.PANEL_URL || (process.env.CORS_ORIGIN || "").split(",")[0].trim() || "http://localhost:5173").replace(/\/+$/, "")}/newsletter/confirm`;
+const newsletterSubscriptions = () => createSubscriptionService({
+  store: sqlStore(sql),
+  reserveMail: reserveNewsletterConfirmMail,
+  sendConfirmMail: sendNewsletterConfirmMail,
+  onMailFailure: (address, error) => {
+    void recordAuthMailFailure(address, error);
+    console.error(`[newsletter] onay e-postası gönderilemedi: ${error.message}`);
+  },
+  secret: process.env.SESSION_SECRET,
+  confirmBaseUrl: newsletterConfirmBase(),
+});
+
+// Çift onay: abonelik PENDING yazılır, posta sahibi bağlantıyı onaylayana kadar
+// kampanya almaz. Yanıt her durumda aynıdır (adres var/yok sızmaz).
   const email = String(req.body.email || "").trim().toLowerCase();
 
   // Botların doldurduğu görünmez alan gerçek kayıt üretmez.
@@ -792,7 +812,41 @@ const newsletterLimiter = rateLimit({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
+  if (!process.env.SESSION_SECRET) {
+    return res.status(503).json({ status: "Newsletter unavailable", code: "NEWSLETTER_NOT_CONFIGURED" });
+  }
+  const domain = await checkEmailDomain(email);
+  if (!domain.ok) {
+    return res.status(400).json({ status: "Email domain cannot receive mail", code: "EMAIL_DOMAIN_UNREACHABLE" });
+  }
+  try {
+    await newsletterSubscriptions().subscribe({ email, lang, ip: clientIp(req) });
+  } catch (error) {
+    console.error(`[newsletter] abonelik yazılamadı: ${error.message}`);
+    return res.status(500).json({ status: "Error", code: "NEWSLETTER_FAILED" });
+  }
   return res.status(202).json({ status: "Subscribed" });
+});
+
+// Onay bağlantısı panel sayfasına gider; sayfa buraya POST eder. GET yalnızca
+// düğmeli bir sayfa gösterir: posta tarayıcıları bağlantıyı önceden açıp
+// aboneliği kendiliğinden onaylamasın.
+const newsletterConfirmLimiter = rateLimit({ name: "newsletter-confirm", max: 20, windowSeconds: 3600, keyFrom: clientIp });
+router.get("/newsletter/confirm", newsletterConfirmLimiter, (req, res) => {
+  const attr = (value) => String(value ?? "").slice(0, 300).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  res.set({ "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" });
+});
+router.post("/newsletter/confirm", newsletterConfirmLimiter, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
+  const email = normalizeNewsletterEmail(req.query.e ?? req.body?.email);
+  const token = String(req.query.t ?? req.body?.token ?? "");
+  try {
+    const result = await newsletterSubscriptions().confirm({ email, token });
+    if (!result.ok) return res.status(400).json({ status: "Invalid or expired confirmation link", code: "NEWSLETTER_CONFIRM_INVALID" });
+    return res.json({ status: "Confirmed" });
+  } catch (error) {
+    console.error(`[newsletter] onay yazılamadı: ${error.message}`);
+    return res.status(500).json({ status: "Error", code: "NEWSLETTER_FAILED" });
+  }
 });
 
 router.post(
@@ -843,6 +897,11 @@ router.post(
     socialSecurityNumber = null,
     marketingConsent = false,
   } = req.body;
+  // Botların doldurduğu görünmez alan: hesap/posta üretilmez, genel yanıt döner.
+  // Panel bu alanı göndermez, gerçek kullanıcıyı etkilemez.
+  if (String(req.body.website || "").trim()) {
+    return res.status(202).json({ status: "Accepted" });
+  }
   const legalAcceptance = internalMode() ? null : readLegalAcceptance(req, res, "REGISTER");
   if (!internalMode() && !legalAcceptance) return;
   const email = normalizeEmailAddress(rawEmail);
@@ -858,6 +917,11 @@ router.post(
       status: `Only @${internalAllowedEmailDomain()} email addresses can register`,
       code: "EMAIL_DOMAIN_NOT_ALLOWED",
     });
+  }
+
+  const emailDomain = await checkEmailDomain(email);
+  if (!emailDomain.ok) {
+    return res.status(400).json({ status: "Email domain cannot receive mail", code: "EMAIL_DOMAIN_UNREACHABLE" });
   }
 
   if (typeof password !== "string" || password.length < MIN_LENGTH) {
@@ -922,6 +986,8 @@ router.post(
       }
 
       if (marketingConsent === true) {
+        // Posta sahibi henüz kanıtlanmadı: abonelik PENDING; OTP doğrulaması ACTIVE yapar.
+        await upsertPendingSubscriber(tx, { email, lang, source: "REGISTRATION" });
       }
 
       return createdUser;
@@ -1011,11 +1077,20 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
     // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
+    void sendAdminVerifiedUserMail({
+      registeredAt: user.created_at,
+      verifiedAt: new Date(),
+    }).catch((error) => {
       console.warn(`[mail] doğrulanan hesap yönetici bildirimi gönderilemedi: ${error.message}`);
     });
 
     void enqueueOnboardingNudge(user.id).catch((error) => {
       console.warn(`[onboarding-nudge] sıraya alınamadı: ${error.message}`);
+    });
+
+    // Posta sahibi OTP ile kanıtlandı: kayıt formundaki bülten izni ACTIVE olur.
+    void activateRegistrationSubscriber(sql, user.email).catch((error) => {
+      console.warn(`[newsletter] kayıt aboneliği onaylanamadı: ${error.message}`);
     });
 
     void recordMarketingEvent(user.id, "signup_completed");
@@ -1102,25 +1177,11 @@ const resendIpLimiter = rateLimit({ name: "resend-ip", max: 5, windowSeconds: 36
  */
 const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds: 900, keyFrom: clientIp });
 
-router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
 
-  if (!refreshToken) {
     return res.status(401).json({ status: "Missing refresh token", code: "NO_REFRESH" });
   }
 
-  try {
-    const result = await rotateSession(refreshToken, deviceInfoFrom(req));
 
-    switch (result.outcome) {
-      case REFRESH_OUTCOME.INVALID:
-        clearRefreshCookie(res);
-        return res
-          .status(401)
-          .json({ status: "Invalid or expired refresh token", code: "INVALID_REFRESH" });
-
-      case REFRESH_OUTCOME.REUSED:
-        clearRefreshCookie(res);
-        return res.status(401).json({
           status: "Refresh token reuse detected. All sessions revoked.",
           code: "REFRESH_REUSED",
         });
@@ -1597,6 +1658,7 @@ router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",
 
   }
 
+});
 });
 
 /** Public campaign capacity; contains no customer identity. */

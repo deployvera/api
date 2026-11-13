@@ -820,3 +820,32 @@ export function newsletterTemplate({ lang, subject, body, unsubscribeUrl, theme 
       : { "List-Unsubscribe": `<${link}>` },
   }).then((info) => ({ delivered: true, messageId: info.messageId }));
 }
+
+const CONFIRM_COPY = {
+  en: { subject: "Confirm your DeployVera e-mail subscription", title: "Confirm your subscription", lead: "This address was used to subscribe to DeployVera announcements. If you confirm, we will send announcements to it.", button: "Confirm subscription", expiry: "The link is valid for 7 days.", ignore: "If you did not request this, ignore this e-mail; you will not receive anything unless you confirm." },
+};
+
+/** Double opt-in confirmation mail. HTML is escaped; link is shown in plain text too. */
+export function newsletterConfirmTemplate({ lang, link, theme }) {
+  const copy = CONFIRM_COPY[lang] || CONFIRM_COPY.en;
+  const text = `${copy.title}\n\n${copy.lead}\n\n${link}\n\n${copy.expiry}\n${copy.ignore}\n`;
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      ${cta(link, escapeHtml(copy.button))}
+      <p class="nb-subtle" style="margin:0 0 8px;font-size:12px;color:${c.subtle};word-break:break-all;">${escapeHtml(link)}</p>
+      <p class="nb-muted" style="margin:16px 0 8px;font-size:13px;color:${c.muted};">${escapeHtml(copy.expiry)}</p>
+      <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(copy.ignore)}</p>`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+  const mail = newsletterConfirmTemplate({ lang, link, theme });
+    return { delivered: false };
+  }
+    return { delivered: false };
+  }
+  return { delivered: true, messageId: info.messageId };
+}

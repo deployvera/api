@@ -17,10 +17,21 @@ for i=3,8 do
 end
 return 'ALLOWED'`;
 
+// Default budgets: [limit, ttlSeconds] for recipient hour/day, IP hour/day, global hour/day.
+// Newsletter confirmation mail lives in its own key space and budget so bot
+// traffic on the public footer form can never exhaust OTP/reset capacity.
+export const NEWSLETTER_CONFIRM_LIMITS = [[1,3600],[2,86400],[5,3600],[12,86400],[60,3600],[300,86400]];
+
+export function createAuthMailGuard(redis, { namespace = 'auth-mail', limits = AUTH_MAIL_LIMITS } = {}) {
   return {
     async reserve(email, ip = 'unknown') {
       const recipient=hash(email), source=hash(ip || 'unknown');
+      const keys=[authMailSuppressionKey(email),`${namespace}:v1:cooldown:${recipient}`,
+        `${namespace}:v1:recipient-hour:${recipient}`,`${namespace}:v1:recipient-day:${recipient}`,
+        `${namespace}:v1:ip-hour:${source}`,`${namespace}:v1:ip-day:${source}`,
+        `${namespace}:v1:global-hour`,`${namespace}:v1:global-day`];
       try {
+        const reason=await redis.eval(AUTH_MAIL_RESERVE,{keys,arguments:limits.flat().map(String)});
         return {allowed:reason==='ALLOWED',reason};
       } catch { return {allowed:false,reason:'GUARD_UNAVAILABLE'}; }
     },
@@ -48,6 +59,17 @@ export async function reserveAuthMail(email,ip) {
     const rows=await sql`SELECT 1 FROM auth_mail_suppressions WHERE email_hash=${hash(email)} LIMIT 1`;
     if(rows.length) return {allowed:false,reason:'SUPPRESSED'};
     return (await configuredGuard()).reserve(email,ip);
+  } catch {return {allowed:false,reason:'GUARD_UNAVAILABLE'};}
+}
+let newsletterGuard;
+/** Same address denylist as auth mail, but separate cooldown/budget counters. */
+export async function reserveNewsletterConfirmMail(email,ip) {
+  try {
+    const {default:sql}=await import('../config/db.js');
+    const rows=await sql`SELECT 1 FROM auth_mail_suppressions WHERE email_hash=${hash(email)} LIMIT 1`;
+    if(rows.length) return {allowed:false,reason:'SUPPRESSED'};
+    if(!newsletterGuard){const {default:redis}=await import('../config/redis.js');newsletterGuard=createAuthMailGuard(redis,{namespace:'newsletter-confirm',limits:NEWSLETTER_CONFIRM_LIMITS});}
+    return newsletterGuard.reserve(email,ip);
   } catch {return {allowed:false,reason:'GUARD_UNAVAILABLE'};}
 }
 export async function recordAuthMailFailure(email,error) {try {await (await configuredGuard()).failed(email,error);}catch{/* A provider failure must not trigger a retry storm. */}}

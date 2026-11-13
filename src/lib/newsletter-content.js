@@ -21,6 +21,33 @@ export function verifyUnsubscribeToken(email, token, secret) {
   return expected.length === received.length && crypto.timingSafeEqual(expected, received);
 }
 
+const CONFIRM_TTL_SECONDS = 7 * 24 * 3600;
+const confirmMac = (email, expiresAt, secret) =>
+  crypto.createHmac("sha256", secret).update(`newsletter-confirm:${normalizeEmail(email)}:${expiresAt}`).digest("base64url");
+
+/** Signed, expiring double opt-in token: `<expiresAtUnixSeconds>.<hmac>`. Separate purpose label from unsubscribe tokens. */
+export function confirmToken(email, secret, nowMs = Date.now(), ttlSeconds = CONFIRM_TTL_SECONDS) {
+  if (!secret) throw new Error("newsletter secret is not configured");
+  const expiresAt = Math.floor(nowMs / 1000) + ttlSeconds;
+  return `${expiresAt}.${confirmMac(email, expiresAt, secret)}`;
+}
+
+export function verifyConfirmToken(email, token, secret, nowMs = Date.now()) {
+  if (!secret || typeof token !== "string") return false;
+  const [expiresRaw, mac, ...rest] = token.split(".");
+  if (!mac || rest.length || !/^\d{1,12}$/.test(expiresRaw)) return false;
+  const expiresAt = Number(expiresRaw);
+  if (expiresAt < Math.floor(nowMs / 1000)) return false;
+  const expected = Buffer.from(confirmMac(email, expiresAt, secret));
+  const received = Buffer.from(mac);
+  return expected.length === received.length && crypto.timingSafeEqual(expected, received);
+}
+
+export function confirmUrl(baseUrl, email, secret, nowMs = Date.now()) {
+  const query = new URLSearchParams({ e: normalizeEmail(email), t: confirmToken(email, secret, nowMs) });
+  return `${baseUrl.replace(/\/+$/, "")}?${query}`;
+}
+
 export function unsubscribeUrl(panelUrl, email, secret) {
   const query = new URLSearchParams({ e: normalizeEmail(email), t: unsubscribeToken(email, secret) });
   return `${panelUrl.replace(/\/+$/, "")}/unsubscribe?${query}`;
