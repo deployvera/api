@@ -7,7 +7,10 @@ import {
   defaultSubdomainLabel,
   deploymentLabelSource,
   hostUnderDomain,
+  accountDomainZone,
   matchAccountDomain,
+  normalizeBaseLabel,
+  subdomainHost,
   normalizeChosenDomain,
   runAutoAssign,
   subdomainCandidates,
@@ -152,5 +155,45 @@ assert.equal(defaultSubdomainLabel(deploymentLabelSource({ name: "musteri1-a3f9c
 // Yeniden adlandırılmış proje: ad olduğu gibi.
 assert.equal(deploymentLabelSource({ name: "proje-abcdef", domain: "https://x-123456.apps.deployvera.com" }), "proje-abcdef");
 assert.equal(deploymentLabelSource({ name: "Müşteri Şirketi", domain: null }), "Müşteri Şirketi");
+
+// Taban alt alan adı (musteri1.apps.ajans.com).
+assert.equal(normalizeBaseLabel(undefined), null);
+assert.equal(normalizeBaseLabel(null), null);
+assert.equal(normalizeBaseLabel("  "), null);
+assert.equal(normalizeBaseLabel(" Apps "), "apps");
+assert.equal(normalizeBaseLabel("x".repeat(63)), "x".repeat(63));
+for (const bad of ["-a", "a-", "a.b", "a b", "ü", "x".repeat(64), "*", 5, {}, "_deployvera"]) {
+  assert.throws(() => normalizeBaseLabel(bad), (e) => e instanceof AccountDomainError && e.code === "ACCOUNT_BASE_LABEL_INVALID", `geçersiz: ${JSON.stringify(bad)}`);
+}
+assert.throws(() => normalizeBaseLabel("WWW"), { code: "ACCOUNT_BASE_LABEL_RESERVED" });
+assert.equal(accountDomainZone("ajans.com", "apps"), "apps.ajans.com");
+assert.equal(accountDomainZone("ajans.com", null), "ajans.com");
+assert.equal(subdomainHost("musteri1", "ajans.com", "apps"), "musteri1.apps.ajans.com");
+assert.equal(subdomainHost("musteri1", "ajans.com", null), "musteri1.ajans.com");
+// Joker kaydı taban bölgesine taşınır; sahiplik TXT'si kök alanda kalır.
+assert.deepEqual(buildAccountDomainRecords({ domain: "ajans.com", status: "PENDING", token: "tok", edgeTarget: edge, baseLabel: "apps" }), [
+  { type: "TXT", name: "_deployvera.ajans.com", value: "tok", purpose: "OWNERSHIP" },
+  { type: "CNAME", name: "*.apps.ajans.com", value: edge, purpose: "ROUTING", note: "WILDCARD" },
+]);
+// Joker denetimi tam bölgeyi sorgular.
+queried = null;
+assert.equal(await checkWildcardDns(accountDomainZone("ajans.com", "apps"), edge, { resolver: cnameResolver }), true);
+assert.match(queried, /^dv-[0-9a-f]{8}\.apps\.ajans\.com$/);
+// Miras her derinlikte sürer, etiket sınırı korunur.
+assert.equal(hostUnderDomain("musteri1.apps.ajans.com", "ajans.com"), true);
+assert.equal(hostUnderDomain("a.b.apps.ajans.com", "ajans.com"), true);
+assert.equal(hostUnderDomain("musteri1.evilapps.ajans.com.evil.io", "ajans.com"), false);
+assert.equal(hostUnderDomain("evilajans.com", "ajans.com"), false);
+// Otomatik atama tabanı kullanır.
+const baseCalls = [];
+const baseDeps = {
+  defaultDomain: async () => ({ domain: "ajans.com", baseLabel: "apps" }),
+  verifiedDomain: async (u, d) => (d === "studio.com" ? { domain: d, baseLabel: null } : d === "ajans.com" ? { domain: d, baseLabel: "apps" } : null),
+  deployment: async () => ({ name: "Müşteri Şirketi" }),
+  assign: async (u, d, hostname) => { baseCalls.push(hostname); return { custom_domain: hostname }; },
+};
+assert.equal((await runAutoAssign("u1", "d1", {}, baseDeps)).hostname, "musteri-sirketi.apps.ajans.com");
+assert.equal((await runAutoAssign("u1", "d1", { label: "Site", domain: "ajans.com" }, baseDeps)).hostname, "site.apps.ajans.com");
+assert.equal((await runAutoAssign("u1", "d1", { label: "site", domain: "studio.com" }, baseDeps)).hostname, "site.studio.com");
 
 console.log("PASS: account domain labels, suffix inheritance, records, wildcard check and auto-assign order");

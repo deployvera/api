@@ -28,6 +28,41 @@ export function validateSubdomainLabel(input) {
   return label;
 }
 
+const RESERVED_BASE_LABELS = new Set(["www", "_deployvera"]);
+
+/**
+ * Taban alt alan adı (ör. "apps"): tek DNS etiketi ya da boş. Boş/null/undefined → null (doğrudan alan adı).
+ * Geçersiz biçim ACCOUNT_BASE_LABEL_INVALID, ayrılmış ad ACCOUNT_BASE_LABEL_RESERVED.
+ */
+export function normalizeBaseLabel(input) {
+  if (input === undefined || input === null) return null;
+  if (typeof input !== "string") {
+    throw new AccountDomainError("ACCOUNT_BASE_LABEL_INVALID", "Taban alt alan adı metin ya da boş olmalı");
+  }
+  const label = input.trim().toLowerCase();
+  if (!label) return null;
+  if (!LABEL_PATTERN.test(label)) {
+    throw new AccountDomainError(
+      "ACCOUNT_BASE_LABEL_INVALID",
+      "Taban alt alan adı yalnızca harf, rakam ve tire içeren tek bir etiket olmalı",
+    );
+  }
+  if (RESERVED_BASE_LABELS.has(label)) {
+    throw new AccountDomainError("ACCOUNT_BASE_LABEL_RESERVED", "Bu taban alt alan adı kullanılamaz");
+  }
+  return label;
+}
+
+/** Projelerin yayınlandığı bölge ve joker kaydın sahibi: taban varsa "<taban>.<alan>", yoksa alan adı. */
+export function accountDomainZone(domain, baseLabel) {
+  return baseLabel ? `${baseLabel}.${domain}` : domain;
+}
+
+/** Proje adresi: <etiket>.<taban>.<alan> ya da <etiket>.<alan>. */
+export function subdomainHost(label, domain, baseLabel) {
+  return `${label}.${accountDomainZone(domain, baseLabel)}`;
+}
+
 /** Proje adından varsayılan etiket (buildSlug tabanı; rastgele son ek yok). Boşsa "app". */
 export function defaultSubdomainLabel(name) {
   const base = String(name || "app")
@@ -88,14 +123,21 @@ export function accountDomainEdgeTarget(env = process.env) {
   return base ? `edge.${base}` : null;
 }
 
+/**
+ * Kullanıcıya gösterilen kayıtlar: BEKLEYEN → TXT (_deployvera.<alan>) + joker CNAME, DOĞRULANMIŞ → yalnız
+ * joker CNAME. Joker kayıt `*.<taban>.<alan>` (taban yoksa `*.<alan>`) adındadır; TXT her zaman kök alandadır.
+ */
+export function buildAccountDomainRecords({ domain, status, token, edgeTarget, baseLabel = null }) {
   const records = [];
   if (status !== "VERIFIED") {
     records.push({ type: "TXT", name: `_deployvera.${domain}`, value: String(token), purpose: "OWNERSHIP" });
   }
+  if (edgeTarget) records.push(buildWildcardRecord(accountDomainZone(domain, baseLabel), edgeTarget));
   return records;
 }
 
 /**
+ * `domain` joker kaydın bulunduğu bölgedir (taban varsa accountDomainZone çıktısı).
  * Rastgele dv-<8 hex> etiketi çözümlenip edge hedefiyle karşılaştırılır.
  * true/false; hedef yoksa ya da çözümleyici beklenmedik biçimde patlarsa null.
  */
@@ -111,6 +153,8 @@ export async function checkWildcardDns(domain, edgeTarget, { resolver = dns, ran
 
 /**
  * Otomatik atama sırası. Bağımlılıklar enjekte edilir (testte sahte, üretimde gerçek):
+ *   defaultDomain(userId) -> { domain, baseLabel? } | null
+ *   verifiedDomain(userId, domain) -> { domain, baseLabel? } | null  (yalnız kullanıcının DOĞRULANMIŞ alanı; tam eşleşme)
  *   deployment(userId, deploymentId) -> { name } | null
  *   assign(userId, deploymentId, hostname) -> deployment (CUSTOM_DOMAIN_IN_USE fırlatabilir)
  * `domain` verilirse yalnız kullanıcının kendi doğrulanmış alanı olabilir; aksi hâlde
@@ -141,6 +185,7 @@ export async function runAutoAssign(userId, deploymentId, { label, domain, optOu
     base = defaultSubdomainLabel(deploymentLabelSource(current));
   }
   for (const candidate of subdomainCandidates(base)) {
+    const hostname = subdomainHost(candidate, target.domain, target.baseLabel);
     try {
       return { deployment: await deps.assign(userId, deploymentId, hostname), hostname };
     } catch (error) {

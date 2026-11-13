@@ -101,6 +101,7 @@ import {
   createAccountDomain,
   verifyAccountDomain,
   setAccountDomainAutoAssign,
+  setAccountDomainBaseLabel,
   deleteAccountDomain,
   assignAccountSubdomain,
   autoAssignAccountSubdomain,
@@ -1224,7 +1225,6 @@ router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
   try {
     const result = await rotateSession(refreshToken, deviceInfoFrom(req));
 
-      case REFRESH_OUTCOME.INVALID:
         clearRefreshCookie(res);
         return res
           .status(401)
@@ -1572,28 +1572,6 @@ const accountReauthLimiter = rateLimit({
   keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
 
-function canonicalSensitiveReadScope(method, path) {
-  if (String(method).toUpperCase() !== "GET") return null;
-  if (/^\/managed-databases\/[^/?#]+\/logs$/.test(String(path))) return String(path);
-  return match ? `/deployments/${match[1]}/sensitive-logs` : null;
-}
-
-function normalizeRequestedScope(body, { adminAction = false } = {}) {
-  const method = String(body?.method || "").toUpperCase();
-  const path = String(body?.path || "");
-  const methods = adminAction
-    ? new Set(["POST", "PUT", "PATCH", "DELETE"])
-    : new Set(["GET", "POST", "PATCH", "DELETE"]);
-  const allowedPath = adminAction
-    ? path.startsWith("/admin/") && path !== "/admin/reauth"
-    : ACCOUNT_REAUTH_PATH.test(path);
-  if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
-    throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
-  }
-  const sensitiveReadPath = canonicalSensitiveReadScope(method, path);
-  return { method, path: sensitiveReadPath || path, reusable: Boolean(sensitiveReadPath) };
-}
-
 router.post(
   async (req, res) => {
     try {
@@ -1623,12 +1601,12 @@ router.post(
   }
 });
 
-
+  }
 
   }
 }
 
-}
+});
 
   try {
   } catch (error) {
@@ -1636,9 +1614,7 @@ router.post(
 });
 
   try {
-    });
   } catch (error) {
-    }
   }
 });
 
@@ -2434,11 +2410,11 @@ router.patch("/services/:id", requireAuth, requirePrivilegedAccountUnlock, servi
     if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     res.json({ status: "Service renamed", service });
   } catch (error) {
-    if (error instanceof OrderError) return res.status(400).json({ status: error.message, code: error.code });
-    res.status(500).json({ status: "Error renaming service", error: error.message });
   }
 });
 
+router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
+  try {
     const service = await cancelService(resourceUserId(req), req.params.id);
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
@@ -3071,6 +3047,8 @@ router.get("/domains/connections", requireAuth, deploymentProviderReadLimiter, a
 const ACCOUNT_DOMAIN_STATUS = {
   ACCOUNT_DOMAIN_INVALID: 400,
   ACCOUNT_SUBDOMAIN_INVALID: 400,
+  ACCOUNT_BASE_LABEL_INVALID: 400,
+  ACCOUNT_BASE_LABEL_RESERVED: 400,
   ACCOUNT_DOMAIN_NOT_FOUND: 404,
   ACCOUNT_DOMAIN_LIMIT: 409,
   ACCOUNT_DOMAIN_IN_USE: 409,
@@ -3094,6 +3072,7 @@ router.get("/account-domains", requireAuth, domainReadLimiter, async (req, res) 
 });
 
   try {
+    res.status(201).json({ domain: await createAccountDomain(resourceUserId(req), req.body.domain, { baseLabel: req.body.baseLabel }) });
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
@@ -3103,6 +3082,16 @@ router.get("/account-domains", requireAuth, domainReadLimiter, async (req, res) 
 });
 
   try {
+    const hasAutoAssign = req.body && "autoAssign" in req.body;
+    const hasBaseLabel = req.body && "baseLabel" in req.body;
+    if (!hasAutoAssign && !hasBaseLabel) {
+      return res.status(400).json({ status: "autoAssign ya da baseLabel gerekli", code: "ACCOUNT_DOMAIN_INVALID" });
+    }
+    let domain;
+    // Önce taban (doğrulamayı yapar), sonra varsayılan bayrağı; ikincisi başarısızsa taban zaten değişmiş olabilir.
+    if (hasBaseLabel) domain = await setAccountDomainBaseLabel(resourceUserId(req), req.params.id, req.body.baseLabel);
+    if (hasAutoAssign) domain = await setAccountDomainAutoAssign(resourceUserId(req), req.params.id, req.body.autoAssign);
+    res.json({ domain });
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 

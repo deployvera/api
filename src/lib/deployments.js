@@ -2403,6 +2403,7 @@ export async function listCustomDomainConnections(userId) {
     ORDER BY d.created_at DESC
   `);
   const accountDomains = (await listVerifiedAccountDomains(userId))
+    .map(({ id, domain, autoAssign, baseLabel }) => ({ id, domain, autoAssign, baseLabel }));
   const connections = [];
   const candidates = [];
   for (const row of rows) {

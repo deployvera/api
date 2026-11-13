@@ -7,6 +7,9 @@ import {
   verifyCustomDomainOwnership,
 } from "./custom-domains.js";
 import {
+  accountDomainZone,
+  normalizeBaseLabel,
+  subdomainHost,
   ACCOUNT_DOMAIN_LIMIT,
   AUTO_ASSIGN_TIMEOUT_MS,
   AccountDomainError,
@@ -31,6 +34,7 @@ export {
   accountDomainEdgeTarget,
   defaultSubdomainLabel,
   findInheritedAccountDomain,
+  normalizeBaseLabel,
   validateSubdomainLabel,
 };
 
@@ -62,6 +66,8 @@ async function view(row, userId, edgeTarget) {
     id: row.id,
     domain: row.domain,
     status: row.status,
+    baseLabel: row.base_label ?? null,
+    wildcardName: `*.${accountDomainZone(row.domain, row.base_label)}`,
     autoAssign: row.auto_assign,
     wildcardReady: row.wildcard_ready ?? null,
     wildcardCheckedAt: row.wildcard_checked_at ?? null,
@@ -103,8 +109,10 @@ async function refreshWildcard(userId, row, { resolver, edgeTarget }) {
 }
 
 /** Kayıt aracısında alınmış ad: joker CNAME en iyi çabayla yazılır, hata yalnız wildcardReady:false bırakır. */
+async function writeRegistrarWildcard(domain, edgeTarget, registrar, baseLabel = null) {
   if (!registrar?.supportsDns || !edgeTarget) return;
   try {
+    await registrar.setDnsRecords(domain, [{ type: "CNAME", name: `*.${accountDomainZone(domain, baseLabel)}`, value: edgeTarget }]);
   } catch (error) {
     console.warn(`[account-domains] joker DNS kaydı yazılamadı: ${error?.code ?? error?.name ?? "hata"}`);
   }
@@ -112,7 +120,9 @@ async function refreshWildcard(userId, row, { resolver, edgeTarget }) {
 
 /** POST /account-domains */
 export async function createAccountDomain(userId, input, {
+  resolver = dns, registrar, env = process.env, baseLabel: baseLabelInput = null,
 } = {}) {
+  const baseLabel = normalizeBaseLabel(baseLabelInput);
   let domain;
   try {
     domain = normalizeCustomDomain(input);
@@ -271,6 +281,27 @@ export async function setAccountDomainAutoAssign(userId, id, autoAssign, { env =
   return view(row, userId, accountDomainEdgeTarget(env));
 }
 
+/**
+ * PATCH /account-domains/:id { baseLabel } — taban alt alan adını değiştirir (null = doğrudan alan adı).
+ * Joker kayıt bölgesi değiştiği için wildcard_ready sıfırlanır ve DNS yeniden denetlenir.
+ * Mevcut projeler taşınmaz; yalnız yeni atamalar yeni tabanı kullanır.
+ */
+export async function setAccountDomainBaseLabel(userId, id, baseLabelInput, { resolver = dns, env = process.env } = {}) {
+  const baseLabel = normalizeBaseLabel(baseLabelInput);
+  const current = await loadRow(userId, id);
+  const edgeTarget = accountDomainEdgeTarget(env);
+  if ((current.base_label ?? null) === baseLabel) return view(current, userId, edgeTarget);
+  const [reset] = await withUser(userId, (tx) => tx`
+    UPDATE account_domains
+    SET base_label = ${baseLabel}, wildcard_ready = NULL, wildcard_checked_at = NULL, updated_at = now()
+    WHERE id = ${id} AND user_id = ${userId}
+    RETURNING *
+  `);
+  if (!reset) throw notFound();
+  const row = await refreshWildcard(userId, reset, { resolver, edgeTarget });
+  return view(row, userId, edgeTarget);
+}
+
 /** DELETE /account-domains/:id — altında bağlı proje varken reddedilir. */
 export async function deleteAccountDomain(userId, id) {
   const row = await loadRow(userId, id);
@@ -307,6 +338,7 @@ export async function assignAccountSubdomain(userId, id, { deploymentId, label }
   }
   let lastError = null;
   for (const candidate of chosen) {
+    const hostname = subdomainHost(candidate, row.domain, row.base_label);
     try {
       return { deployment: await assignHostname(userId, deploymentId, hostname, resolver), hostname };
     } catch (error) {
@@ -325,12 +357,14 @@ export async function autoAssignAccountSubdomain(userId, deploymentId, options =
   return runAutoAssign(userId, deploymentId, options, {
     defaultDomain: async (id) => {
       const [row] = await withUser(id, (tx) => tx`
+        SELECT domain, base_label AS "baseLabel" FROM account_domains
         WHERE user_id = ${id} AND status = 'VERIFIED' AND auto_assign
       `);
       return row ?? null;
     },
     verifiedDomain: async (id, domain) => {
       const [row] = await withUser(id, (tx) => tx`
+        SELECT domain, base_label AS "baseLabel" FROM account_domains
         WHERE user_id = ${id} AND status = 'VERIFIED' AND lower(domain) = ${domain}
       `);
       return row ?? null;

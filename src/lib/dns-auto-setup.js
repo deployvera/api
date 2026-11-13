@@ -56,6 +56,7 @@ export async function resolveTarget(userId, targetInput, { env = process.env, pe
     const { domains } = await listAccountDomains(userId, { env });
     const row = domains.find((item) => item.id === String(target.accountDomainId ?? ""));
     if (!row) throw new AccountDomainError("ACCOUNT_DOMAIN_NOT_FOUND", "Alan adı bulunamadı");
+    return { kind: "ACCOUNT_DOMAIN", id: row.id, domain: row.domain, baseLabel: row.baseLabel ?? null, records: row.records };
   }
   throw new DnsProviderError("DNS_TARGET_INVALID", "Geçersiz hedef");
 }
@@ -134,6 +135,9 @@ export async function startDomainConnect(userId, input, { resolver = dns, fetch:
   if (txt) { variables.token = txt.value; groupIds.push("ownership"); }
 
   if (target.kind === "ACCOUNT_DOMAIN") {
+    // Şablon sahiplik TXT'sini ve jokeri aynı `host` altında yazar; taban alt alan adıyla
+    // joker `*.<taban>` altına düşer, TXT kökte kalır. Şablon bunu ifade edemez: elle/Cloudflare kurulumu.
+    if (target.baseLabel) throw unsupported();
     const wildcard = find("CNAME", `*.${target.domain}`);
     if (!wildcard) throw unsupported();
     serviceId = "account-domain";

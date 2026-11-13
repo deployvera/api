@@ -158,6 +158,55 @@ try {
   assert.equal(promoted.id, manual.id);
   assert.equal(promoted.status, "VERIFIED");
 
+  // Taban alt alan adı: kayıtlar/joker bölgesi taşınır, geçersiz değer reddedilir, değişiklik yeniden denetler.
+  const baseUser = await makeUser("base");
+  const baseDomain = `agency${tag}.com`;
+  await assert.rejects(accounts.createAccountDomain(baseUser, baseDomain, { baseLabel: "a.b" }), { code: "ACCOUNT_BASE_LABEL_INVALID" });
+  await assert.rejects(accounts.createAccountDomain(baseUser, baseDomain, { baseLabel: "www" }), { code: "ACCOUNT_BASE_LABEL_RESERVED" });
+  const seenHosts = [];
+  const baseResolver = {
+    async resolveTxt() { return []; },
+    async resolveCname(host) { seenHosts.push(host); return host.endsWith(`.apps.${baseDomain}`) ? [`${edge}.`] : []; },
+    async resolve4() { return []; }, async resolve6() { return []; },
+  };
+  const withBase = await accounts.createAccountDomain(baseUser, baseDomain, { resolver: baseResolver, baseLabel: " Apps " });
+  assert.equal(withBase.baseLabel, "apps");
+  assert.equal(withBase.wildcardName, `*.apps.${baseDomain}`);
+  assert.equal(withBase.wildcardReady, true);
+  assert.deepEqual(withBase.records.map((r) => r.name), [`_deployvera.${baseDomain}`, `*.apps.${baseDomain}`]);
+  assert.match(seenHosts.at(-1), new RegExp(`^dv-[0-9a-f]{8}\\.apps\\.${baseDomain.replace(/\./g, "\\.")}$`));
+  await assert.rejects(accounts.setAccountDomainBaseLabel(bob, withBase.id, "x"), { code: "ACCOUNT_DOMAIN_NOT_FOUND" });
+  await assert.rejects(accounts.setAccountDomainBaseLabel(baseUser, withBase.id, "bad label"), { code: "ACCOUNT_BASE_LABEL_INVALID" });
+  // Değiştirince eski kontrol sonucu sıfırlanır ve yeni bölge denetlenir (yeni bölgede joker yok).
+  const moved = await accounts.setAccountDomainBaseLabel(baseUser, withBase.id, "sites", { resolver: baseResolver });
+  assert.equal(moved.baseLabel, "sites");
+  assert.equal(moved.wildcardName, `*.sites.${baseDomain}`);
+  assert.equal(moved.wildcardReady, false);
+  const direct = await accounts.setAccountDomainBaseLabel(baseUser, withBase.id, null, { resolver: baseResolver });
+  assert.equal(direct.baseLabel, null);
+  assert.equal(direct.wildcardName, `*.${baseDomain}`);
+  assert.equal((await accounts.listAccountDomains(baseUser)).domains[0].baseLabel, null);
+  // Atama: PENDING satır reddedilir; DOĞRULANMIŞ + taban → hostname <etiket>.<taban>.<alan>; miras her derinlikte.
+  await owner`UPDATE account_domains SET status = 'VERIFIED', verified_at = now(), base_label = 'apps' WHERE id = ${withBase.id}`;
+  assert.equal((await accounts.findInheritedAccountDomain(baseUser, `musteri1.apps.${baseDomain}`)).domain, baseDomain);
+  assert.equal((await accounts.findInheritedAccountDomain(baseUser, `a.b.apps.${baseDomain}`)).domain, baseDomain);
+  assert.equal(await accounts.findInheritedAccountDomain(baseUser, `evil${baseDomain}`), null);
+  await assert.rejects(accounts.assignAccountSubdomain(baseUser, withBase.id, { deploymentId: crypto.randomUUID(), label: "a.b" }), { code: "ACCOUNT_SUBDOMAIN_INVALID" });
+  // DB CHECK sınırı: geçersiz taban doğrudan yazılamaz.
+  await assert.rejects(owner`UPDATE account_domains SET base_label = 'WWW' WHERE id = ${withBase.id}`, /account_domains_base_label_valid|check/);
+  await assert.rejects(owner`UPDATE account_domains SET base_label = 'www' WHERE id = ${withBase.id}`, /account_domains_base_label_valid|check/);
+
+  // Kayıt aracısı joker CNAME'i taban bölgesine yazar.
+  const regBaseDomain = `regbase${tag}.com`;
+  await owner`
+    INSERT INTO domain_registrations (user_id, domain, tld, status, years, currency, register_price, renew_price)
+    VALUES (${baseUser}, ${regBaseDomain}, 'com', 'ACTIVE', 1, 'TRY', 1, 1)`;
+  const baseWritten = [];
+  const baseRegistrar = { supportsDns: true, setDnsRecords: async (d, records) => { baseWritten.push({ d, records }); } };
+  const regBase = await accounts.createAccountDomain(baseUser, regBaseDomain, { resolver: baseResolver, registrar: baseRegistrar, baseLabel: "apps" });
+  assert.equal(regBase.status, "VERIFIED");
+  assert.deepEqual(baseWritten, [{ d: regBaseDomain, records: [{ type: "CNAME", name: `*.apps.${regBaseDomain}`, value: edge }] }]);
+
   console.log("PASS: account domains tenant isolation, single verified owner, inheritance, default flag, limit and registered-domain shortcut against disposable DB");
 } finally {
   if (created.length) {
