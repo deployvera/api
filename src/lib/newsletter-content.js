@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 
 export const NEWSLETTER_LANGUAGES = ["tr", "en", "zh", "de", "fr"];
 export const NEWSLETTER_KINDS = ["MARKETING", "NOTICE"];
+export const SUBJECT_MAX = 150;
+export const BODY_MAX = 5000;
 
 /** Postfix-style local normalisation; the same value is used in tokens and opt-outs. */
 export const normalizeEmail = (value) => String(value ?? "").trim().toLowerCase();

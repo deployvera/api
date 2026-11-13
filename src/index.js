@@ -1182,6 +1182,7 @@ const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds
   }
 
 
+        return res.status(401).json({
           status: "Refresh token reuse detected. All sessions revoked.",
           code: "REFRESH_REUSED",
         });
