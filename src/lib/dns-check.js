@@ -2,6 +2,7 @@ import dns from "node:dns/promises";
 import { pointsTo } from "./custom-domains.js";
 import { checkWildcardDns } from "./account-domain-core.js";
 import { DnsProviderError } from "./dns-providers.js";
+import { txtValueMatches } from "./dns-txt.js";
 
 // POST /dns/check çekirdeği (Part D): salt okunur, DB/Redis'siz. Her satır için DNS'te
 // görülüp görülmediğini söyler. DNS hataları satırı seen:false yapar; yalnızca TÜM
@@ -11,6 +12,7 @@ const NO_ANSWER = new Set(["ENODATA", "ENOTFOUND", "NXDOMAIN"]);
 
 async function txtSeen(name, value, resolver) {
   const rows = await resolver.resolveTxt(name);
+  return (rows ?? []).some((row) => txtValueMatches(row, value));
 }
 
 /** records: DnsRecord[]; managedHost: yönlendirme hedefi (dağıtım için dnsTarget). */

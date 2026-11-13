@@ -1,6 +1,7 @@
 import dns from "node:dns/promises";
 import net from "node:net";
 import { domainToASCII } from "node:url";
+import { txtValueMatches } from "./dns-txt.js";
 
 export class CustomDomainError extends Error {
   constructor(code, message) {
@@ -192,6 +193,8 @@ export async function verifyCustomDomainOwnership(customDomain, token, resolver 
   const canonical = normalizeCustomDomain(customDomain);
   const recordName = `_deployvera.${canonical}`;
   const records = await settledValues(resolver, "resolveTxt", recordName);
+  // Tırnaklı/boşluklu yapıştırılmış değerler normalleştirilir; yalnızca tam eşitlik geçer.
+  if (!records.some((record) => txtValueMatches(record, token))) {
     throw new CustomDomainError(
       "CUSTOM_DOMAIN_OWNERSHIP_NOT_READY",
       `${recordName} TXT kaydı doğrulama değerini içermiyor`,
