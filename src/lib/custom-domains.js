@@ -95,6 +95,7 @@ const settledValues = async (resolver, method, hostname) => {
   }
 };
 
+export async function pointsTo(hostname, target, resolver) {
   const cnames = await settledValues(resolver, "resolveCname", hostname);
   if (cnames.includes(target)) return true;
 
@@ -170,6 +171,20 @@ export async function buildCustomDomainRecords({ domain, includeWww, token, mana
     records.push({ type: "CNAME", name: `www.${canonical}`, value: dnsTarget, purpose: "ROUTING" });
   }
   return records;
+}
+
+/**
+ * Hesap alan adı için joker yönlendirme kaydı (Part C). `edgeTarget` Traefik'in
+ * karşıladığı ortak uç adresidir; HTTP-01 sertifikası her bağlı ad için ayrı alınır.
+ */
+export function buildWildcardRecord(domain, edgeTarget) {
+  return {
+    type: "CNAME",
+    name: `*.${normalizeCustomDomain(domain)}`,
+    value: String(edgeTarget).toLowerCase().replace(/\.$/, ""),
+    purpose: "ROUTING",
+    note: "WILDCARD",
+  };
 }
 
 /** Benzersiz TXT challenge alan adının gerçek DNS sahibince yayınlandığını doğrular. */

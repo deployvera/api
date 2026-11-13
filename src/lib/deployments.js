@@ -34,6 +34,8 @@ import {
   verifyCustomDomainDns,
   verifyCustomDomainOwnership,
 } from "./custom-domains.js";
+import { findInheritedAccountDomain, listVerifiedAccountDomains } from "./account-domain-store.js";
+import { defaultSubdomainLabel, deploymentLabelSource } from "./account-domain-core.js";
 import { recordMarketingEvent } from "./marketing.js";
 import { recordServerJourney } from "./product-journey.js";
 import { lifecycleTargets } from "./deployment-lifecycle.js";
@@ -2158,6 +2160,26 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     return { alreadyVerified: true, domain: canonical, includeWww: rowIncludeWww(deployment), hostnames, dnsTarget, records: [] };
   }
 
+  // Aynı hesabın doğrulanmış alan adı altındaki adlarda sahiplik zaten kanıtlı:
+  // TXT istenmez, yalnız yönlendirme kayıtları döner (Part C).
+  if (await findInheritedAccountDomain(userId, canonical)) {
+    return {
+      alreadyVerified: false,
+      ownershipInherited: true,
+      domain: canonical,
+      includeWww,
+      hostnames,
+      recordName: null,
+      recordType: null,
+      recordValue: null,
+      expiresInSeconds: 0,
+      dnsTarget,
+      records: await buildCustomDomainRecords({
+        domain: canonical, includeWww, token: null, managedDomain: deployment.domain, ...(resolver ? { resolver } : {}),
+      }),
+    };
+  }
+
   await redisClient.set(
     customDomainChallengeKey(userId, deploymentId),
     JSON.stringify({ domain: canonical, token, includeWww }),
@@ -2202,6 +2224,9 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
       challenge = null;
     }
     const challengeValid = challenge?.domain === canonical && typeof challenge?.token === "string";
+    // Hesap alan adından miras: yalnız AYNI kullanıcının doğrulanmış satırı (Part C).
+    const ownershipSettled = ownershipProven === true || Boolean(await findInheritedAccountDomain(userId, canonical));
+    if (!challengeValid && !ownershipSettled) {
       throw new CustomDomainError(
         "CUSTOM_DOMAIN_OWNERSHIP_REQUIRED",
         "Alan adı sahiplik doğrulaması başlatılmalı",
@@ -2215,6 +2240,7 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
       );
     }
     includeWww = challengeWww ?? requested ?? isLikelyApex(canonical);
+    if (!ownershipSettled) {
       await verifyCustomDomainOwnership(canonical, challenge.token, ...(resolver ? [resolver] : []));
     }
     nextDomains = customDomainUrls(canonical, deployment.domain, { includeWww });
@@ -2293,6 +2319,7 @@ export async function listCustomDomainConnections(userId) {
     WHERE d.user_id = ${userId}
     ORDER BY d.created_at DESC
   `);
+  const accountDomains = (await listVerifiedAccountDomains(userId))
   const connections = [];
   const candidates = [];
   for (const row of rows) {
@@ -2320,8 +2347,10 @@ export async function listCustomDomainConnections(userId) {
       eligible: reason === null,
       reason,
       customDomain: row.custom_domain || null,
+      suggestedLabel: defaultSubdomainLabel(deploymentLabelSource(row)),
     });
   }
+  return { connections, candidates, accountDomains };
 }
 
 /** Bağlı alan adının her adının şu an yönetilen adrese yönlenip yönlenmediğini canlı DNS ile sorar. */

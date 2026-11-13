@@ -97,6 +97,17 @@ import {
 import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
 import {
+  AccountDomainError,
+  listAccountDomains,
+  createAccountDomain,
+  verifyAccountDomain,
+  setAccountDomainAutoAssign,
+  deleteAccountDomain,
+  assignAccountSubdomain,
+  autoAssignAccountSubdomain,
+  AUTO_ASSIGN_TIMEOUT_MS,
+} from "./lib/account-domains.js";
+import {
   claimIdempotencyRequest,
   completeIdempotencyRequest,
   IdempotencyError,
@@ -1193,12 +1204,6 @@ const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds
 
 
 
-      case REFRESH_OUTCOME.REUSED:
-        clearRefreshCookie(res);
-        return res.status(401).json({
-          status: "Refresh token reuse detected. All sessions revoked.",
-          code: "REFRESH_REUSED",
-        });
 
       case REFRESH_OUTCOME.INACTIVE:
         clearRefreshCookie(res);
@@ -1578,44 +1583,17 @@ router.post(
       const grant = scope.reusable
         ? await mfa.grantAccountReadReauth(req.user.id, scope.method, scope.path)
         : await mfa.grantAccountReauth(req.user.id, scope.method, scope.path);
+        },
+      });
+      res.json({
+      });
     } catch (error) {
-      if (error instanceof mfa.MfaError || error instanceof ResetError) {
-        return res.status(400).json({ status: error.message, code: error.code });
       }
-      console.error("[auth] hesap yeniden doğrulaması başarısız:", error);
-      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
     }
   },
 );
 
-async function requireAccountReauth(req, res, next) {
-  try {
-    const scope = admin.actionScope(req);
-    const sensitiveReadPath = canonicalSensitiveReadScope(scope.method, scope.path);
-    const accepted = sensitiveReadPath
-      ? await mfa.checkAccountReadReauth(
-          req.user.id,
-          req.headers["x-account-reauth"],
-          scope.method,
-          sensitiveReadPath,
-        )
-      : await mfa.consumeAccountReauth(
-          req.user.id,
-          req.headers["x-account-reauth"],
-          scope.method,
-          scope.path,
-        );
-    if (accepted) return next();
-    return res.status(401).json({
-      status: "Recent account verification required",
-      code: "ACCOUNT_REAUTH_REQUIRED",
-    });
-  } catch (error) {
-    console.error("[auth] hesap onayı doğrulanamadı:", error.message);
-    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
-  }
-}
-
+    }
 
   try {
   } catch (error) {
@@ -1645,13 +1623,14 @@ async function requireAccountReauth(req, res, next) {
 });
 
   try {
-    });
   } catch (error) {
+    }
   }
 });
 
-  try {
-});
+
+
+
 
 
 
@@ -2535,8 +2514,6 @@ function managedDatabaseErrorResponse(res, error) {
   if (error instanceof ManagedDatabaseError) {
       ? 404
         ? 409
-        : error.code === "SERVICE_INACTIVE"
-          ? 402
     return res.status(status).json({ status: error.message, code: error.code });
   }
   if (error.name === "CoolifyError") {
@@ -2854,6 +2831,9 @@ router.post("/deployments/inspect-repository", requireAuth, deploymentProviderRe
     });
     res.json({ status: "ok", inspection: result });
   } catch (error) {
+    const code = typeof error?.code === "string" ? error.code : "REPOSITORY_INSPECTION_UNAVAILABLE";
+    res.status(code.endsWith("FORBIDDEN") ? 403 : 422).json({ status: "Repository inspection failed", code, ...rateLimitExtras(res, error) });
+  }
 });
 
 router.post("/deployments/repository-branches", requireAuth, deploymentProviderReadLimiter, reqBody(["repoUrl"]), async (req, res) => {
@@ -2862,6 +2842,32 @@ router.post("/deployments/repository-branches", requireAuth, deploymentProviderR
     res.json({ branches: [...new Set(branches)] });
   } catch (error) { deployErrorResponse(res, error); }
 });
+
+/**
+ * En iyi çaba: hata/zaman aşımı yanıtı bozmaz, proje değişmeden döner. Sınır
+ * aşılırsa atama arka planda bitebilir; yanıt o durumda eski hâlini taşır.
+ */
+async function tryAutoAssignAccountSubdomain(userId, deployment, requested) {
+  const optOut = requested === null;
+  const label = requested && typeof requested === "object" && !Array.isArray(requested) && typeof requested.label === "string"
+    ? requested.label : undefined;
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error("timeout"), { code: "AUTO_ASSIGN_TIMEOUT" })), AUTO_ASSIGN_TIMEOUT_MS);
+    });
+    const assigned = await Promise.race([
+      timeout,
+    ]);
+    return assigned?.deployment ?? deployment;
+  } catch (error) {
+    // Alan adı günlüğe yazılmaz; yalnız hata türü.
+    console.warn(`[account-domains] otomatik alt alan adı atanamadı: ${error?.code ?? error?.name ?? "hata"}`);
+    return deployment;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
   let idempotencyClaim = null;
   try {
@@ -2874,6 +2880,7 @@ router.post("/deployments/repository-branches", requireAuth, deploymentProviderR
     if (idempotencyClaim?.replay) {
       return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
     }
+    let deployment = await createDeployment(resourceUserId(req), req.params.id, req.body);
     await completeIdempotencyRequest(req.user.id, idempotencyClaim, 201, body);
     void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
     recordServerJourney(req.user.id, "deployment_creation");
@@ -3030,6 +3037,57 @@ router.get("/domains/connections", requireAuth, deploymentProviderReadLimiter, a
   } catch (error) {
     deployErrorResponse(res, error);
   }
+});
+
+const ACCOUNT_DOMAIN_STATUS = {
+  ACCOUNT_DOMAIN_INVALID: 400,
+  ACCOUNT_SUBDOMAIN_INVALID: 400,
+  ACCOUNT_DOMAIN_NOT_FOUND: 404,
+  ACCOUNT_DOMAIN_LIMIT: 409,
+  ACCOUNT_DOMAIN_IN_USE: 409,
+  ACCOUNT_DOMAIN_EXISTS: 409,
+  ACCOUNT_DOMAIN_NOT_VERIFIED: 409,
+  ACCOUNT_DOMAIN_OWNERSHIP_NOT_READY: 409,
+  ACCOUNT_DOMAIN_HAS_PROJECTS: 409,
+};
+
+function accountDomainErrorResponse(res, error) {
+  if (error instanceof AccountDomainError) {
+    return res.status(ACCOUNT_DOMAIN_STATUS[error.code] ?? 400).json({ status: error.message, code: error.code });
+  }
+  return deployErrorResponse(res, error);
+}
+
+router.get("/account-domains", requireAuth, domainReadLimiter, async (req, res) => {
+  try {
+    res.json(await listAccountDomains(resourceUserId(req)));
+  } catch (error) { accountDomainErrorResponse(res, error); }
+});
+
+  try {
+  } catch (error) { accountDomainErrorResponse(res, error); }
+});
+
+  try {
+    res.json({ domain: await verifyAccountDomain(resourceUserId(req), req.params.id) });
+  } catch (error) { accountDomainErrorResponse(res, error); }
+});
+
+  try {
+  } catch (error) { accountDomainErrorResponse(res, error); }
+});
+
+  try {
+    await deleteAccountDomain(resourceUserId(req), req.params.id);
+    res.status(204).end();
+  } catch (error) { accountDomainErrorResponse(res, error); }
+});
+
+  try {
+    res.json(await assignAccountSubdomain(resourceUserId(req), req.params.id, {
+      deploymentId: req.body.deploymentId, label: req.body.label,
+    }));
+  } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
   try {

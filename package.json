@@ -6,6 +6,7 @@
     "test:shared": "node src/lib/shared-service-context.smoke.mjs && node src/lib/shared-service.integration.mjs",
     "test:repo-detection": "node src/lib/repository-detection.smoke.mjs && node src/lib/repository-port.smoke.mjs && node src/lib/repository-provider-detection.smoke.mjs && node src/lib/repository-inspection.smoke.mjs",
     "test:domains": "node src/lib/domain-registrations.smoke.mjs && node src/lib/domain-registrations.integration.mjs",
+    "test:account-domains": "node src/lib/account-domains.smoke.mjs && node src/lib/account-domains.integration.mjs",
     "test:iyzico": "node src/lib/iyzico.smoke.mjs",
     "test:payments": "node src/lib/payment-lifecycle.integration.mjs",
     "test:founder": "node src/lib/founder-offer.smoke.mjs",
