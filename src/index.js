@@ -114,6 +114,7 @@ import {
   completeIdempotencyRequest,
   IdempotencyError,
 } from "./lib/idempotency.js";
+import { startFirstBuild } from "./lib/first-build.js";
 import { inspectRepository, repositoryBranches } from "./lib/repository-inspection.js";
 import { removeServiceProject } from "./lib/service-project-cleanup.js";
 import * as github from "./lib/github.js";
@@ -1206,7 +1207,6 @@ const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds
 
 
 
-        return res
           .status(403)
           .json({ status: "User is not active", code: result.user.status });
 
@@ -1593,7 +1593,7 @@ router.post(
   }
 }
 
-});
+}
 
   try {
   } catch (error) {
@@ -1601,7 +1601,9 @@ router.post(
 });
 
   try {
+    });
   } catch (error) {
+    }
   }
 });
 
@@ -2444,6 +2446,7 @@ router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requ
     const terminated = await terminateService(resourceUserId(req), req.params.id);
     if (!terminated) {
       throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
+    }
     res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -2859,6 +2862,11 @@ async function tryAutoAssignAccountSubdomain(userId, deployment, requested) {
       return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
     }
     let deployment = await createDeployment(resourceUserId(req), req.params.id, req.body);
+    const body = {
+      status: firstBuild.buildStarted ? "Deployment created and build started" : "Deployment created",
+      buildStarted: firstBuild.buildStarted,
+      ...(firstBuild.buildStartError ? { buildStartError: firstBuild.buildStartError } : {}),
+    };
     await completeIdempotencyRequest(req.user.id, idempotencyClaim, 201, body);
     void recordMarketingEvent(req.user.id, "deployment_created", deployment.id);
     recordServerJourney(req.user.id, "deployment_creation");
