@@ -21,6 +21,8 @@ import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import sql from "./config/db.js";
+import emailFeedbackStore from "./lib/email-feedback-store.js";
+import { createSesFeedbackRouter } from "./lib/ses-feedback-route.js";
 import redisClient from "./config/redis.js";
 import { Router } from "express";
 import { reqBody } from "./middlewares/auth.js";
@@ -319,6 +321,13 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
       }
       else res.destroy();
   });
+
+// SNS uses text/plain JSON by default. Keep this signed provider route ahead
+// of the normal 64 KB JSON parser; no browser/session authentication is used.
+app.use("/api/webhooks/ses",
+  rateLimit({ name: "ses-feedback", max: 300, windowSeconds: 60, keyFrom: clientIp }),
+  createSesFeedbackRouter({ topicArn: process.env.SES_FEEDBACK_TOPIC_ARN, store: emailFeedbackStore }),
+);
 
 function connectorError(res, error) {
   if (error instanceof ConnectorPilotError) {
@@ -1182,6 +1191,14 @@ const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds
     return res.status(401).json({ status: "Missing refresh token", code: "NO_REFRESH" });
   }
 
+
+
+      case REFRESH_OUTCOME.REUSED:
+        clearRefreshCookie(res);
+        return res.status(401).json({
+          status: "Refresh token reuse detected. All sessions revoked.",
+          code: "REFRESH_REUSED",
+        });
 
       case REFRESH_OUTCOME.INACTIVE:
         clearRefreshCookie(res);

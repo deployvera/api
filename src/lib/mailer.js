@@ -1,5 +1,7 @@
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
+import emailFeedbackStore from "./email-feedback-store.js";
+import { createGuardedSmtpSender, smtpDeliverySettings } from "./mail-delivery.js";
 
 dotenv.config();
 
@@ -69,6 +71,13 @@ function isDeliverable(to) {
   return Boolean(domain && ALLOWED_DOMAINS.includes(domain));
 }
 
+const { configurationSet, rateLimit: smtpRateLimit, suppressionEnabled } = smtpDeliverySettings();
+const sendSmtpMail = createGuardedSmtpSender({
+  getTransporter,
+  isSuppressed: (hash) => suppressionEnabled ? emailFeedbackStore.isSuppressed(hash) : false,
+  configurationSet,
+});
+
 let transporter = null;
 
 function getTransporter() {
@@ -83,6 +92,9 @@ function getTransporter() {
     // kayıt yoğunluğunda el sıkışma maliyetini düşürüyor.
     pool: true,
     maxConnections: 3,
+    // Per-process pacing; keep the aggregate below the SES account quota.
+    rateDelta: 1000,
+    rateLimit: smtpRateLimit,
   });
 
   return transporter;
@@ -402,6 +414,7 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
   const verificationDate = new Date(verifiedAt);
   const verified = Number.isNaN(verificationDate.getTime()) ? "Bilinmiyor"
     : verificationDate.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" });
+  const title = "Yeni kullanıcı hesabı doğrulandı";
   const html = layout({
     lang: "tr",
     body: (c) => `
@@ -637,13 +650,6 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 
 
 
-  return { delivered: true, messageId: info.messageId };
-}
-
-/** Destek ekibi yanıt verdiğinde müşteriye gönderilen bildirim. */
-  const tr = lang !== "en";
-    ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
-    : `DeployVera replied to your ticket ${number}, “${ticket.subject}”.`);
   const text = `${title}\n\n${lead}\n\n${reply}\n\n${panelUrl}\n`;
   const html = layout({
     theme,
