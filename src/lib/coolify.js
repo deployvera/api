@@ -1,4 +1,5 @@
 import { applicationAccessSettings } from "./service-network.js";
+import { assertComposeDeployable, composeDeploymentsEnabled, ComposeRejectedError } from "./compose-guard.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -70,6 +71,7 @@ export class CoolifyError extends Error {
   // the provider may already have committed it (or queued a build).
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
+      }
     } catch (error) {
     }
   }
@@ -435,7 +437,10 @@ export function buildApplicationMode({
   publishDirectory,
   baseDirectory,
   dockerfileLocation,
+  composeLocation,
 }) {
+  // Compose: yalnız doğrulanmış kök dizindeki dosya; port/statik/Dockerfile alanları anlamsız.
+  if (buildPack === "dockercompose") return { docker_compose_location: composeLocation || "/docker-compose.yaml", base_directory: "/" };
   // Değerler source-location.js'te doğrulanmış olmalı; burada yalnız taşınır.
   const location = {
     ...(baseDirectory ? { base_directory: baseDirectory } : {}),
@@ -451,6 +456,21 @@ export function buildApplicationMode({
     static_image: "nginx:alpine",
     ...location,
   };
+}
+
+/**
+ * Alan adı alanları. Compose'ta tek bir alan adı alanı yoktur: Coolify her
+ * servis için `docker_compose_domains` ister ("https://host:IÇ_PORT").
+ */
+export function applicationDomainFields({ buildPack, exposure, domain, composeDomains }) {
+  if (buildPack === "dockercompose") {
+    return Array.isArray(composeDomains) && composeDomains.length > 0
+      ? { docker_compose_domains: composeDomains.map(({ name, domain: host }) => ({ name, domain: host })) }
+      : {};
+  }
+  return exposure === "PRIVATE"
+    ? { ...applicationAccessSettings([], exposure), autogenerate_domain: false }
+    : domain ? { domains: domain } : { autogenerate_domain: true };
 }
 
 /**
@@ -524,6 +544,8 @@ export function applicationBuildSettings(application) {
   publishDirectory,
   baseDirectory,
   dockerfileLocation,
+  composeLocation,
+  composeDomains,
   domain,
   exposure = "PUBLIC",
   cpus,
@@ -541,6 +563,8 @@ export function applicationBuildSettings(application) {
       git_branch: branch,
       build_pack: buildPack,
       name,
+      ...buildApplicationMode({ buildPack, port, isStatic, isSpa, publishDirectory, baseDirectory, dockerfileLocation, composeLocation }),
+      ...applicationDomainFields({ buildPack, exposure, domain, composeDomains }),
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
@@ -562,6 +586,8 @@ export function applicationBuildSettings(application) {
   publishDirectory,
   baseDirectory,
   dockerfileLocation,
+  composeLocation,
+  composeDomains,
   domain,
   exposure = "PUBLIC",
   cpus,
@@ -581,6 +607,8 @@ export function applicationBuildSettings(application) {
       git_branch: branch,
       build_pack: buildPack,
       name,
+      ...buildApplicationMode({ buildPack, port, isStatic, isSpa, publishDirectory, baseDirectory, dockerfileLocation, composeLocation }),
+      ...applicationDomainFields({ buildPack, exposure, domain, composeDomains }),
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
       disable_build_cache: false,
@@ -592,6 +620,7 @@ export function applicationBuildSettings(application) {
 
 /** Sağlayıcıdan bağımsız, tek repoya özel SSH deploy key ile uygulama. */
   port = 3000, isStatic = false, isSpa = false, publishDirectory, baseDirectory, dockerfileLocation,
+  composeLocation, composeDomains, domain, exposure = "PUBLIC", cpus, memoryMb, diskGb, resourcePool = false, cgroupParent,
 }) {
     method: "POST",
     body: {
@@ -602,6 +631,8 @@ export function applicationBuildSettings(application) {
       git_branch: branch,
       build_pack: buildPack,
       name,
+      ...buildApplicationMode({ buildPack, port, isStatic, isSpa, publishDirectory, baseDirectory, dockerfileLocation, composeLocation }),
+      ...applicationDomainFields({ buildPack, exposure, domain, composeDomains }),
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
       disable_build_cache: false,
@@ -728,6 +759,33 @@ export const deleteApplication = (uuid) =>
     },
   });
 
+
+/**
+ * Compose kapısı: bir uygulama dockercompose ise Coolify'a deploy/yeniden
+ * başlatma gitmeden önce depodaki dosya yeniden doğrulanır ve doğrulanan
+ * commit sabitlenir. Sahip/kaynak bilgisini deployments.js kaydettiği çözücü
+ * verir (coolify.js DB'ye bağımlı değildir). Bayrak açıkken çözücü yoksa veya
+ * kayıt bulunamazsa deploy REDDEDİLİR (fail-closed).
+ */
+let composeContextResolver = null;
+export function setComposeContextResolver(resolver) { composeContextResolver = resolver; }
+export async function composeGate(uuid, application) {
+  if (application?.build_pack !== "dockercompose") return;
+  const enforce = composeDeploymentsEnabled();
+  const deployment = composeContextResolver ? await composeContextResolver(uuid) : null;
+  if (!deployment) {
+    if (enforce) throw new ComposeRejectedError("COMPOSE_INVALID", [{ severity: "blocker", code: "compose_context_missing" }]);
+    return;
+  }
+    userId: deployment.user_id, deployment, application: { ...application, uuid }, enforce,
+    pinCommit: (sha) => setApplicationCommit(uuid, sha),
+  });
+}
+
+export async function startApplication(uuid) {
+  await composeGate(uuid, await getApplication(uuid));
+  return request(`/applications/${uuid}/start`, { method: "POST" });
+}
 export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });
 export async function restartApplication(uuid) {
   const application = await getApplication(uuid);
@@ -735,6 +793,7 @@ export async function restartApplication(uuid) {
   // Coolify's restart-only job generates a single-app Compose file. A Compose
   // application must regenerate all of its services, including its database.
   if (application?.build_pack === "dockercompose") {
+    await composeGate(uuid, application);
     const result = await request("/deploy", { method: "POST", query: { uuid, force: false }, timeoutMs: 30_000 });
     return { ...result, deployment_uuid: result?.deployment_uuid ||
       result?.deployments?.find(job => job.resource_uuid === uuid)?.deployment_uuid };
@@ -883,7 +942,10 @@ export async function triggerDeploy(uuid, { force = false, source = "MANUAL", br
   }
   // Final fail-closed branch check also covers provider/DB drift and changes
   // made after webhook target selection. Never fold case or accept tag refs.
+  let application = null;
   if (source === "PUSH") {
+    application = await getApplication(uuid);
+    if (typeof branch !== "string" || !branch || application.git_branch !== branch) {
       return { deployments: [], ignored: true, reason: "BRANCH_MISMATCH" };
     }
   }

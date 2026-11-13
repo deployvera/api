@@ -53,6 +53,7 @@ import {
   repositoryCloneUrl,
 } from "./repository-url.js";
 import { internalMode } from "./internal-mode.js";
+import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
 
 /**
  * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
@@ -66,6 +67,10 @@ import { internalMode } from "./internal-mode.js";
 
 // Kullanıcının sağladığı Compose dosyası host network, privileged veya host
 // bind mount tanımlayabilir. Bu çok kiracılı düğümde güvenli bir sınır değil;
+// bu yüzden dockercompose YALNIZ COMPOSE_DEPLOYMENTS_ENABLED=true iken ve her
+// deploy'dan önce izin listeli doğrulayıcıdan geçerek açılır (compose-guard.js).
+// Varsayılan KAPALI.
+const BUILD_PACKS = new Set(["nixpacks", "dockerfile", "static", "railpack", ...(composeDeploymentsEnabled() ? ["dockercompose"] : [])]);
 const STATIC_BUILD_PACKS = new Set(["nixpacks", "railpack"]);
 const TRANSITIONAL = new Set(["QUEUED", "BUILDING", "STARTING"]);
 const BUILD_SLOT_TTL_SECONDS = 2 * 60 * 60;
@@ -126,6 +131,7 @@ export class DeployError extends Error {
   constructor(code, message, details) {
     super(message);
     this.code = code;
+    if (Array.isArray(details?.issues)) this.issues = details.issues;
     if (details?.retryAfterSeconds) {
       this.retryAfterSeconds = details.retryAfterSeconds;
       this.reason = details.reason ?? null;
@@ -134,6 +140,13 @@ export class DeployError extends Error {
 }
 
 export { repositoryCloneUrl };
+
+// Coolify katmanındaki Compose kapısı sahip/kaynak bilgisini buradan alır (tetikleyiciler
+// kullanıcı bağlamı olmadan çalışır; dar SECURITY DEFINER işlevi, bkz. db/141).
+coolify.setComposeContextResolver(async (appUuid) => {
+  const [row] = await sql`SELECT * FROM compose_deployment_context(${appUuid})`;
+  return row ? { id: row.deployment_id, user_id: row.user_id, source_provider: row.source_provider, repo_url: row.repo_url, branch: row.branch } : null;
+});
 
   if (!BUILD_PACKS.has(value)) {
     throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Seçilen derleme yöntemi desteklenmiyor; başka bir yönteme otomatik çevrilmedi");
@@ -608,6 +621,36 @@ const installationId = (value) => {
   return null;
 }
 
+
+/**
+ * Compose oluşturma ön koşulları: yalnız herkese açık (PUBLIC exposure), tek
+ * depo-kök dosyası, statik/Dockerfile ayarı yok. Dosya Coolify'a gitmeden önce
+ * sağlayıcıdan okunup doğrulanır; ilk deploy'da kapı bunu yeniden yapar.
+ */
+async function planComposeCreation({ userId, input, sourceLocation, branch, repoUrl, sourceProvider }) {
+  const invalid = (code, extra = {}) => new DeployError("COMPOSE_INVALID", "Compose yapılandırması reddedildi", { issues: [{ severity: "blocker", code, ...extra }] });
+  if (input.isStatic === true) throw invalid("compose_option_unsupported", { params: { option: "isStatic" } });
+  if ((input.exposure ?? "PUBLIC") !== "PUBLIC") throw invalid("compose_option_unsupported", { params: { option: "exposure" } });
+  if (sourceLocation.baseDirectory !== undefined && sourceLocation.baseDirectory !== DEFAULT_BASE_DIRECTORY) throw invalid("compose_location");
+  const file = composeFileFromLocation(input.composeFile);
+  if (!file) throw invalid("compose_location");
+  let checked;
+  try { checked = await validateComposeSource({ userId, sourceProvider, repoUrl, branch }, { composeFile: file }); }
+  catch (error) {
+    if (error instanceof ComposeRejectedError) throw new DeployError("COMPOSE_INVALID", "Compose yapılandırması reddedildi", { issues: error.issues });
+    throw error;
+  }
+  const exposed = checked.validation.summary.publicPorts;
+  const candidates = [...new Set(exposed.map((entry) => entry.service))];
+  const wanted = typeof input.composeService === "string" && input.composeService ? input.composeService : null;
+  if (wanted && !candidates.includes(wanted)) throw invalid("compose_service_unknown", { service: wanted });
+  if (!wanted && candidates.length > 1) throw invalid("compose_service_required", { params: { services: candidates.join(", ") } });
+  const service = wanted ?? candidates[0] ?? null;
+  const ports = service ? exposed.filter((entry) => entry.service === service).map((entry) => entry.port) : [];
+  if (ports.length > 1 && !(Number(input.port) && ports.includes(Number(input.port)))) throw invalid("multiple_ports", { service, params: { ports: ports.join(", ") } });
+  return { location: composeLocationFor(file), service, port: service ? (ports.length === 1 ? ports[0] : Number(input.port)) : null, sha: checked.sha };
+}
+
   const sourceLocation = sourceLocationFor(input, buildPack);
   let initialEnv;
   try { initialEnv = validateInitialEnv(input.envVars); }
@@ -706,6 +749,12 @@ const installationId = (value) => {
       throw error;
     }
   }
+  const composePlan = buildPack === "dockercompose"
+    ? await planComposeCreation({
+      userId, input, sourceLocation, branch, repoUrl,
+      sourceProvider: gitlabSource ? "GITLAB" : giteaSource ? "GITEA" : githubSource ? "GITHUB" : "PUBLIC",
+    })
+    : null;
   const phpVersion = buildPack === "nixpacks" ? normalizePhpVersion(input.phpVersion) : null;
   const isStatic = input.isStatic === true;
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP için statik site modunu kapatın");
@@ -741,6 +790,9 @@ const installationId = (value) => {
       : null;
 
     const slug = buildSlug(input.name || repoUrl.split("/").pop());
+    const composeFields = composePlan
+      ? { composeLocation: composePlan.location, composeDomains: composePlan.service ? [{ name: composePlan.service, domain: `https://${domain}:${composePlan.port}` }] : [] }
+      : {};
 
     let created;
     if (gitlabSource) {
@@ -757,6 +809,7 @@ const installationId = (value) => {
 
       created = await coolify.createPrivateDeployKeyApplication({
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
+        ...sourceLocation, ...composeFields, ...resourceShare,
       });
     } else if (giteaSource) {
         if (!giteaOAuth.autoDeployConfigured()) {
@@ -768,6 +821,7 @@ const installationId = (value) => {
       }
       created = await coolify.createPublicApplication({
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
+        ...sourceLocation, ...composeFields, ...resourceShare,
       });
     } else {
       const createApplication = githubSource
@@ -778,6 +832,7 @@ const installationId = (value) => {
         ...(githubAppUuid ? { githubAppUuid } : {}),
         name: slug, repoUrl: repositoryCloneUrl(repoUrl), branch, buildPack, port, isStatic, isSpa: isStatic,
         publishDirectory, domain, exposure,
+        ...sourceLocation, ...composeFields, ...resourceShare,
       });
     }
 
@@ -815,6 +870,7 @@ const installationId = (value) => {
           resource_limits_applied_at, auto_deploy
         )
         VALUES (
+          ${service.id}, ${userId}, ${slug}, ${repoUrl}, ${branch}, ${buildPack}, ${composePlan?.port ?? port},
           ${domain}, ${exposure}, ${"QUEUED"}, ${appUuid},
           ${gitlabRepository?.id ?? giteaRepository?.id ?? null}, ${githubInstallationId}, ${gitlabSource ? deployKeyId : null}, ${gitlabSource ? webhookId : giteaWebhookId},
           ${gitlabSource && webhookSecret ? gitlab.webhookSecretHash(webhookSecret) : null}, ${privateKeyUuid},
@@ -1100,6 +1156,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
       throw new DeployError("SOURCE_MIGRATION_DOMAIN_MISSING", "Geçirilecek alan adı bulunamadı");
     }
     const resourcePool = serviceResourcePoolActive(service);
+    if (deployment.build_pack === "dockercompose") throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Compose dağıtımı için kaynak aktarımı desteklenmiyor");
     const candidate = await coolify.createPublicApplication({
       projectUuid,
       name: `${buildSlug(deployment.name)}-gitea-${crypto.randomBytes(3).toString("hex")}`,

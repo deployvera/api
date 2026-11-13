@@ -18,6 +18,7 @@ class CoolifyError extends Error { constructor(status, message) { super(message)
 for (const status of ['queued', 'in_progress', 'running']) {
   let requests = 0;
   const trigger = runInNewContext(`(${triggerSource})`, {
+    getApplication: async () => ({ build_pack: 'nixpacks' }),
     listApplicationDeployments: async () => ({ deployments: [{ status }] }),
     request: async (path,options) => { if(path === "/deploy"){requests++;assert.equal(options.query.force,false);}else assert.equal(options.body.disable_build_cache,false); },
   });

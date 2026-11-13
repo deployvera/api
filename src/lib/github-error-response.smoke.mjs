@@ -20,4 +20,5 @@ assert.equal(call('GITHUB_RECONNECT_REQUIRED').status,400);
 assert.equal(call('GITHUB_OAUTH_FAILED').status,400);
 // Deploy routes: rate limit is 429, reconnect stays 403.
 assert.match(text,/error\.code === "GITHUB_RATE_LIMITED"\) status = 429;/);
+assert.match(text,/status\(status\)\.json\(\{ status: error\.message, code: error\.code, \.\.\.\(Array\.isArray\(error\.issues\) \? \{ issues: error\.issues \} : \{\}\), \.\.\.rateLimitExtras\(res, error\) \}\)/);
 console.log('✓ GITHUB_RATE_LIMITED maps to 429; existing GitHub error statuses unchanged');

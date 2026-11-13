@@ -68,6 +68,7 @@ for (const buildPack of ['nixpacks', 'dockercompose']) {
   const calls = [];
   const restart = runInNewContext(`(${restartSource})`, {
     getApplication: async () => ({ build_pack: buildPack }),
+    composeGate: async () => {},
     request: async (path, options) => {
       calls.push({ path, options });
       return buildPack === 'dockercompose'

@@ -116,6 +116,8 @@ import {
 } from "./lib/idempotency.js";
 import { startFirstBuild } from "./lib/first-build.js";
 import { inspectRepository, repositoryBranches } from "./lib/repository-inspection.js";
+import { composeDeploymentsEnabled, ComposeRejectedError } from "./lib/compose-guard.js";
+import { COMPOSE_LIMITS } from "./lib/compose-validator.js";
 import { removeServiceProject } from "./lib/service-project-cleanup.js";
 import * as github from "./lib/github.js";
 import * as gitlab from "./lib/gitlab.js";
@@ -1213,13 +1215,32 @@ const resendIpLimiter = rateLimit({ name: "resend-ip", max: 5, windowSeconds: 36
  */
 const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds: 900, keyFrom: clientIp });
 
+router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
 
+  if (!refreshToken) {
     return res.status(401).json({ status: "Missing refresh token", code: "NO_REFRESH" });
   }
 
+  try {
+    const result = await rotateSession(refreshToken, deviceInfoFrom(req));
 
+      case REFRESH_OUTCOME.INVALID:
+        clearRefreshCookie(res);
+        return res
+          .status(401)
+          .json({ status: "Invalid or expired refresh token", code: "INVALID_REFRESH" });
 
+      case REFRESH_OUTCOME.REUSED:
+        clearRefreshCookie(res);
+        return res.status(401).json({
+          status: "Refresh token reuse detected. All sessions revoked.",
+          code: "REFRESH_REUSED",
+        });
 
+      case REFRESH_OUTCOME.INACTIVE:
+        clearRefreshCookie(res);
+        return res
+          .status(403)
           .json({ status: "User is not active", code: result.user.status });
 
       case REFRESH_OUTCOME.RACE: {
@@ -1569,6 +1590,9 @@ function normalizeRequestedScope(body, { adminAction = false } = {}) {
   if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
     throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
   }
+  const sensitiveReadPath = canonicalSensitiveReadScope(method, path);
+  return { method, path: sensitiveReadPath || path, reusable: Boolean(sensitiveReadPath) };
+}
 
 router.post(
   async (req, res) => {
@@ -2415,12 +2439,6 @@ router.patch("/services/:id", requireAuth, requirePrivilegedAccountUnlock, servi
   }
 });
 
-/** Dönem sonunda kapanmak üzere iptal. */
-const serviceMutationLimiter = rateLimit({
-  name: "service-mutation", max: 6, windowSeconds: 3600,
-  keyFrom: (req) => req.user.id,
-});
-router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
     const service = await cancelService(resourceUserId(req), req.params.id);
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
@@ -2477,6 +2495,9 @@ function deployErrorResponse(res, error) {
   if (error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS") {
     return res.status(409).json({ status: "Deployment already in progress", code: "BUILD_IN_PROGRESS" });
   }
+  if (error instanceof ComposeRejectedError) {
+    return res.status(422).json({ status: "Compose configuration rejected", code: "COMPOSE_INVALID", issues: error.issues });
+  }
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
     // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
     // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
@@ -2485,6 +2506,7 @@ function deployErrorResponse(res, error) {
     else if (["DEPLOYMENT_NOT_FOUND", "BUILD_NOT_FOUND", "COMMIT_NOT_FOUND"].includes(error.code)) status = 404;
     else if (error.code === "GITHUB_RATE_LIMITED") status = 429;
     else if (["GITLAB_NOT_CONFIGURED", "GITHUB_NOT_CONFIGURED", "GITEA_NOT_CONFIGURED"].includes(error.code)) status = 503;
+    return res.status(status).json({ status: error.message, code: error.code, ...(Array.isArray(error.issues) ? { issues: error.issues } : {}), ...rateLimitExtras(res, error) });
   }
   if (error.name === "CoolifyError") {
     console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
@@ -2829,6 +2851,9 @@ router.post("/deployments/inspect-repository", requireAuth, deploymentProviderRe
     const code = typeof error?.code === "string" ? error.code : "REPOSITORY_INSPECTION_UNAVAILABLE";
     res.status(code.endsWith("FORBIDDEN") ? 403 : 422).json({ status: "Repository inspection failed", code, ...rateLimitExtras(res, error) });
   }
+});
+
+// Panel yalnız bayrak açıkken Compose seçeneğini gösterir; sunucu yine de her istekte doğrular.
 });
 
 router.post("/deployments/repository-branches", requireAuth, deploymentProviderReadLimiter, reqBody(["repoUrl"]), async (req, res) => {

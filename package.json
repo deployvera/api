@@ -3,6 +3,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:compose": "node src/lib/compose-validator.smoke.mjs && node src/lib/compose-guard.smoke.mjs",
     "test:shared": "node src/lib/shared-service-context.smoke.mjs && node src/lib/shared-service.integration.mjs",
     "test:repo-detection": "node src/lib/repository-detection.smoke.mjs && node src/lib/repository-port.smoke.mjs && node src/lib/repository-provider-detection.smoke.mjs && node src/lib/repository-inspection.smoke.mjs",
     "test:domains": "node src/lib/domain-registrations.smoke.mjs && node src/lib/domain-registrations.integration.mjs",
@@ -40,6 +41,8 @@
     "mongodb": "^7.6.0",
     "nodemailer": "^10.0.13",
     "postgres": "^3.4.9",
+    "redis": "^6.2.1",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
   },
