@@ -1569,13 +1569,12 @@ function normalizeRequestedScope(body, { adminAction = false } = {}) {
   if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
     throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
   }
-  const sensitiveReadPath = canonicalSensitiveReadScope(method, path);
-  return { method, path: sensitiveReadPath || path, reusable: Boolean(sensitiveReadPath) };
-}
 
 router.post(
   async (req, res) => {
     try {
+      }
+
       });
     } catch (error) {
       }
@@ -1987,6 +1986,7 @@ const DOMAIN_ERROR_STATUS = {
   DOMAIN_REGISTRATION_EXISTS: 409,
   DOMAIN_NOT_SOLD: 400,
   DOMAIN_INVALID: 400,
+  DOMAIN_TARGET_CONFLICT: 400,
   INVALID_CURRENCY: 400,
   REGISTRANT_PROFILE_INCOMPLETE: 400,
   DEPLOYMENT_NOT_FOUND: 404,
@@ -2054,15 +2054,18 @@ router.post(
     try {
       const acceptance = readLegalAcceptance(req, res, "SERVICE_PAID");
       if (!acceptance) return;
+      const { domain, years, currency, deploymentId, includeWww, asAccountDomain, makeDefault } = req.body;
       idempotencyClaim = await claimIdempotencyRequest(
         req.user.id,
         "domain-registration",
         req.get("Idempotency-Key"),
+        { domain, years, currency, deploymentId: deploymentId ?? null, includeWww: includeWww ?? null, asAccountDomain: asAccountDomain ?? null, makeDefault: makeDefault ?? null },
       );
       if (idempotencyClaim?.replay) {
         return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
       }
       const created = await createDomainRegistration(
+        req.user.id, { domain, years, currency, deploymentId, includeWww, asAccountDomain, makeDefault }, { legalAcceptance: acceptance },
       );
       await completeIdempotencyRequest(req.user.id, idempotencyClaim, 201, created);
       res.status(201).json(created);
@@ -2418,7 +2421,6 @@ const serviceMutationLimiter = rateLimit({
   keyFrom: (req) => req.user.id,
 });
 router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
-  try {
     const service = await cancelService(resourceUserId(req), req.params.id);
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
@@ -2837,6 +2839,7 @@ router.post("/deployments/repository-branches", requireAuth, deploymentProviderR
 });
 
 /**
+ * Seçilen (accountSubdomain.domain) ya da varsayılan hesap alan adı varsa yeni projeye <etiket>.<alan> atar (Part C).
  * En iyi çaba: hata/zaman aşımı yanıtı bozmaz, proje değişmeden döner. Sınır
  * aşılırsa atama arka planda bitebilir; yanıt o durumda eski hâlini taşır.
  */
@@ -2844,12 +2847,15 @@ async function tryAutoAssignAccountSubdomain(userId, deployment, requested) {
   const optOut = requested === null;
   const label = requested && typeof requested === "object" && !Array.isArray(requested) && typeof requested.label === "string"
     ? requested.label : undefined;
+  const domain = requested && typeof requested === "object" && !Array.isArray(requested) && typeof requested.domain === "string"
+    ? requested.domain : undefined;
   let timer;
   try {
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => reject(Object.assign(new Error("timeout"), { code: "AUTO_ASSIGN_TIMEOUT" })), AUTO_ASSIGN_TIMEOUT_MS);
     });
     const assigned = await Promise.race([
+      autoAssignAccountSubdomain(userId, deployment.id, { label, domain, optOut }),
       timeout,
     ]);
     return assigned?.deployment ?? deployment;

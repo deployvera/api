@@ -87,6 +87,13 @@ try {
   assert.equal(flags.filter((row) => row.auto_assign).length, 1);
   assert.equal(flags.find((row) => row.auto_assign).domain, `second${tag}.com`);
   assert.equal(await accounts.autoAssignAccountSubdomain(alice, crypto.randomUUID(), { optOut: true }), null);
+  // Seçilen alan: başkasının, doğrulanmamış ya da benzer adlı alan sessizce atlanır.
+  const pendingDomain = await accounts.createAccountDomain(alice, `pending${tag}.com`, { resolver: resolverFor() });
+  const randomDeployment = crypto.randomUUID();
+  assert.equal(await accounts.autoAssignAccountSubdomain(bob, randomDeployment, { domain: `second${tag}.com` }), null, "başkasının alanı");
+  assert.equal(await accounts.autoAssignAccountSubdomain(alice, randomDeployment, { domain: `evilsecond${tag}.com` }), null, "evil önekli alan");
+  assert.equal(await accounts.autoAssignAccountSubdomain(alice, randomDeployment, { domain: pendingDomain.domain }), null, "doğrulanmamış alan");
+  await accounts.deleteAccountDomain(alice, pendingDomain.id);
 
   // Doğrudan yazma uygulama rolünde yalnız kendi satırına izinli (RLS).
   await assert.rejects(
@@ -116,6 +123,40 @@ try {
   const failingRegistrar = { supportsDns: true, setDnsRecords: async () => { throw new Error("registrar down"); } };
   await owner`DELETE FROM account_domains WHERE id = ${shortcut.id}`;
   assert.equal((await accounts.createAccountDomain(bob, registeredDomain, { resolver: resolverFor(), registrar: failingRegistrar })).status, "VERIFIED");
+
+  // Satın alma akışı: hesap alan adı kurulumu idempotent; makeDefault yalnız varsayılan yoksa; DNS hatası satırı bozmaz.
+  const buyer = await makeUser("buyer");
+  const buyDomain = `buy${tag}.com`;
+  const [buyReg] = await owner`
+    INSERT INTO domain_registrations (user_id, domain, tld, status, years, currency, register_price, renew_price, as_account_domain, make_default)
+    VALUES (${buyer}, ${buyDomain}, 'com', 'ACTIVE', 1, 'TRY', 1, 1, true, true) RETURNING id`;
+  const buyWritten = [];
+  const buyRegistrar = { supportsDns: true, setDnsRecords: async (d, records) => { buyWritten.push({ d, records }); } };
+  const bought = await accounts.setupRegisteredAccountDomain(buyer, buyDomain, { registrationId: buyReg.id, makeDefault: true }, { resolver: resolverFor({ wildcard: false }), registrar: buyRegistrar });
+  assert.equal(bought.status, "VERIFIED");
+  assert.equal(bought.autoAssign, true);
+  assert.equal(bought.registrationId, buyReg.id);
+  assert.deepEqual(buyWritten[0].records, [{ type: "CNAME", name: `*.${buyDomain}`, value: edge }]);
+  await accounts.setupRegisteredAccountDomain(buyer, buyDomain, { registrationId: buyReg.id, makeDefault: true }, { resolver: resolverFor(), registrar: buyRegistrar });
+  assert.equal((await accounts.listAccountDomains(buyer)).domains.length, 1, "idempotent: ikinci satır oluşmaz");
+  // Kullanıcının zaten varsayılanı varsa makeDefault onu ezmez.
+  const buyDomain2 = `buytwo${tag}.com`;
+  const [buyReg2] = await owner`
+    INSERT INTO domain_registrations (user_id, domain, tld, status, years, currency, register_price, renew_price, as_account_domain, make_default)
+    VALUES (${buyer}, ${buyDomain2}, 'com', 'ACTIVE', 1, 'TRY', 1, 1, true, true) RETURNING id`;
+  const bought2 = await accounts.setupRegisteredAccountDomain(buyer, buyDomain2, { registrationId: buyReg2.id, makeDefault: true }, { resolver: resolverFor(), registrar: failingRegistrar });
+  assert.equal(bought2.status, "VERIFIED", "DNS yazılamasa da satır oluşur");
+  assert.equal(bought2.autoAssign, false);
+  // Kullanıcı aynı adı daha önce elle (BEKLEYEN) eklediyse DOĞRULANMIŞ olarak yükseltilir.
+  const manualDomain = `manual${tag}.com`;
+  const manual = await accounts.createAccountDomain(buyer, manualDomain, { resolver: resolverFor() });
+  assert.equal(manual.status, "PENDING");
+  const [manualReg] = await owner`
+    INSERT INTO domain_registrations (user_id, domain, tld, status, years, currency, register_price, renew_price, as_account_domain)
+    VALUES (${buyer}, ${manualDomain}, 'com', 'ACTIVE', 1, 'TRY', 1, 1, true) RETURNING id`;
+  const promoted = await accounts.setupRegisteredAccountDomain(buyer, manualDomain, { registrationId: manualReg.id }, { resolver: resolverFor(), registrar: buyRegistrar });
+  assert.equal(promoted.id, manual.id);
+  assert.equal(promoted.status, "VERIFIED");
 
   console.log("PASS: account domains tenant isolation, single verified owner, inheritance, default flag, limit and registered-domain shortcut against disposable DB");
 } finally {

@@ -105,14 +105,19 @@ const registrationView = (row) => ({
   invoiceId: row.invoice_id,
   expiresAt: row.expires_at ?? null,
   deploymentId: row.deployment_id ?? null,
+  asAccountDomain: row.as_account_domain ?? false,
+  makeDefault: row.make_default ?? false,
+  accountDomainId: row.account_domain_id ?? null,
   failureCode: row.failure_code ?? null,
   createdAt: row.created_at,
 });
 
 export async function listDomainRegistrations(userId) {
   const rows = await withUser(userId, (tx) => tx`
+    SELECT r.*, i.total, a.id AS account_domain_id
     FROM domain_registrations r
     LEFT JOIN invoices i ON i.id = r.invoice_id
+    LEFT JOIN account_domains a ON a.registration_id = r.id AND a.user_id = r.user_id
     ORDER BY r.created_at DESC
   `);
   return rows.map(registrationView);
@@ -148,6 +153,18 @@ export async function createDomainRegistration(userId, input, { legalAcceptance 
     );
   }
 
+  for (const [name, value] of [["asAccountDomain", input.asAccountDomain], ["makeDefault", input.makeDefault]]) {
+    if (value !== undefined && value !== null && typeof value !== "boolean") {
+      throw new DomainRegistrationError("DOMAIN_INVALID", `${name} true ya da false olmalı`);
+    }
+  }
+  const asAccountDomain = input.asAccountDomain === true;
+  if (asAccountDomain && input.deploymentId) {
+    throw new DomainRegistrationError("DOMAIN_TARGET_CONFLICT", "Alan adı hem bir projeye hem hesap alan adı olarak bağlanamaz; yalnız birini seçin");
+  }
+  if (input.makeDefault === true && !asAccountDomain) {
+    throw new DomainRegistrationError("DOMAIN_INVALID", "makeDefault yalnız asAccountDomain ile kullanılabilir");
+  }
   let deploymentId = null;
   if (input.deploymentId) {
     if (!UUID.test(String(input.deploymentId))) throw new DomainRegistrationError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -179,10 +196,14 @@ export async function createDomainRegistration(userId, input, { legalAcceptance 
           ${`${parsed.domain} — alan adı kaydı (${years} yıl)`}
         )
       `;
+      if (asAccountDomain) {
+        await tx`SELECT domain_registration_set_account_intent(${created.out_registration_id}, ${input.makeDefault === true})`;
+      }
       await recordLegalAcceptance(tx, userId, "SERVICE_PAID", legalAcceptance, null, {
         kind: "DOMAIN_REGISTRATION", domainRegistrationId: created.out_registration_id, years, currency,
       });
       const [row] = await tx`
+        SELECT r.*, i.total, NULL::uuid AS account_domain_id FROM domain_registrations r
         LEFT JOIN invoices i ON i.id = r.invoice_id
         WHERE r.id = ${created.out_registration_id}
       `;
@@ -338,6 +359,13 @@ const dbStore = {
       deploymentId: row.reg_deployment_id, includeWww: row.reg_include_www, bindAttempts: row.reg_bind_attempts,
     }));
   },
+  async accountClaim({ limit, maxAttempts, leaseSeconds }) {
+    const rows = await sql`SELECT * FROM domain_registration_account_claim(${limit}, ${maxAttempts}, ${leaseSeconds})`;
+    return rows.map((row) => ({
+      id: row.reg_id, userId: row.reg_user_id, domain: row.reg_domain,
+      makeDefault: row.reg_make_default, bindAttempts: row.reg_bind_attempts,
+    }));
+  },
   async bindResult(id, bound, retryInSeconds) {
     await sql`SELECT domain_registration_bind_result(${id}, ${bound}, ${retryInSeconds})`;
   },
@@ -372,6 +400,10 @@ export async function processPaidDomainRegistrations({ registrar = activeRegistr
       },
       buildDnsRecords,
       setCustomDomain,
+      setupAccountDomain: async (row) => {
+        const { setupRegisteredAccountDomain } = await import("./account-domains.js");
+        return setupRegisteredAccountDomain(row.userId, row.domain, { registrationId: row.id, makeDefault: row.makeDefault });
+      },
       log: (message) => console.warn(message),
     });
   } catch (error) {

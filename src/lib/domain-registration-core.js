@@ -286,6 +286,20 @@ async function bindOne(row, { store, registrar, buildDnsRecords, setCustomDomain
   return bound;
 }
 
+/** "Hesap alan adım olsun" siparişi: hesap alan adı satırı kurulur (en iyi çaba DNS; hata satırı bekletir). */
+async function accountOne(row, { store, setupAccountDomain, log }) {
+  let done = false;
+  try {
+    await setupAccountDomain(row);
+    done = true;
+  } catch (error) {
+    log?.(`[domains] hesap alan adı kurulamadı (kayıt ${row.id}, deneme ${row.bindAttempts}): ${error?.code ?? error?.name ?? "hata"}`);
+  }
+  const retryIn = done || row.bindAttempts >= MAX_BIND_ATTEMPTS ? null : bindBackoffSeconds(row.bindAttempts);
+  await store.bindResult(row.id, done, retryIn);
+  return done;
+}
+
 /**
  * Faturalama döngüsünün alan adı adımı. `store` SQL işlevlerini (ya da
  * testte bellek içi eşdeğerini), `registrar` bağdaştırıcıyı sarar.
@@ -317,6 +331,13 @@ export async function processDomainWork(deps) {
   const bindRows = await store.bindClaim({ limit: 10, maxAttempts: MAX_BIND_ATTEMPTS, leaseSeconds: 600 });
   for (const row of bindRows) {
     if (await bindOne(row, deps)) summary.bound += 1;
+  }
+  if (store.accountClaim && deps.setupAccountDomain) {
+    const accountRows = await store.accountClaim({ limit: 10, maxAttempts: MAX_BIND_ATTEMPTS, leaseSeconds: 600 });
+    summary.accountDomains = 0;
+    for (const row of accountRows) {
+      if (await accountOne(row, deps)) summary.accountDomains += 1;
+    }
   }
   return summary;
 }

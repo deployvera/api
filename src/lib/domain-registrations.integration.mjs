@@ -91,8 +91,21 @@ try {
   await assert.rejects(() => domains.createDomainRegistration(customer, { domain: `${label}.com`, years: 1, currency: "TRY" }), { code: "DOMAIN_REGISTRATION_EXISTS" });
   await assert.rejects(() => domains.createDomainRegistration(customer, { domain: `taken${tag}.com`, years: 1, currency: "TRY" }), { code: "DOMAIN_NOT_AVAILABLE" });
   await assert.rejects(() => domains.createDomainRegistration(customer, { domain: `${label}.com`, years: 6, currency: "TRY" }), { code: "DOMAIN_INVALID" });
+  // Hesap alan adı seçeneği: projeyle birlikte verilemez; makeDefault yalnız onunla; bayrak saklanır.
+  await assert.rejects(() => domains.createDomainRegistration(customer, { domain: `acct${tag}.com`, years: 1, currency: "TRY", asAccountDomain: true, deploymentId: crypto.randomUUID() }), { code: "DOMAIN_TARGET_CONFLICT" });
+  await assert.rejects(() => domains.createDomainRegistration(customer, { domain: `acct${tag}.com`, years: 1, currency: "TRY", makeDefault: true }), { code: "DOMAIN_INVALID" });
+  await assert.rejects(() => domains.createDomainRegistration(customer, { domain: `acct${tag}.com`, years: 1, currency: "TRY", asAccountDomain: "yes" }), { code: "DOMAIN_INVALID" });
+  const acctOrder = await domains.createDomainRegistration(
+    customer, { domain: `acct${tag}.com`, years: 1, currency: "TRY", asAccountDomain: true, makeDefault: true }, { legalAcceptance: acceptance },
+  );
+  assert.equal(acctOrder.registration.asAccountDomain, true);
+  assert.equal(acctOrder.registration.makeDefault, true);
+  assert.equal(acctOrder.registration.deploymentId, null);
+  await owner`UPDATE domain_registrations SET status = 'CANCELLED' WHERE id = ${acctOrder.registration.id}`;
+  assert.equal((await owner`SELECT count(*)::int AS n FROM invoices WHERE user_id = ${customer}`)[0].n, 2, "reddedilen sipariş fatura bırakmaz (yalnız canlı sipariş + hesap alan adı siparişi faturası var)");
 
   // Kiracı yalıtımı.
+  assert.equal((await domains.listDomainRegistrations(customer)).length, 2, "canlı sipariş + iptal edilen hesap alan adı siparişi");
   assert.equal((await domains.listDomainRegistrations(other)).length, 0);
 
   // Eksik profil.

@@ -113,8 +113,26 @@ export async function checkWildcardDns(domain, edgeTarget, { resolver = dns, ran
  * Otomatik atama sırası. Bağımlılıklar enjekte edilir (testte sahte, üretimde gerçek):
  *   deployment(userId, deploymentId) -> { name } | null
  *   assign(userId, deploymentId, hostname) -> deployment (CUSTOM_DOMAIN_IN_USE fırlatabilir)
+ * `domain` verilirse yalnız kullanıcının kendi doğrulanmış alanı olabilir; aksi hâlde
+ * (bilinmeyen/doğrulanmamış/başkasının) sessizce atlanır, varsayılana düşülmez.
+ * Dönüş: { deployment, hostname } ya da null (opt-out / uygun alan yok).
  */
+export function normalizeChosenDomain(value) {
+  if (typeof value !== "string") return null;
+  const name = value.trim().toLowerCase().replace(/\.$/, "");
+  return name && name.length <= 253 ? name : null;
+}
+
+export async function runAutoAssign(userId, deploymentId, { label, domain, optOut = false } = {}, deps) {
   if (optOut) return null;
+  let target;
+  if (domain !== undefined && domain !== null && domain !== "") {
+    const chosen = normalizeChosenDomain(domain);
+    if (!chosen) return null;
+    target = await deps.verifiedDomain(userId, chosen);
+  } else {
+    target = await deps.defaultDomain(userId);
+  }
   if (!target) return null;
   let base = label;
   if (base === undefined || base === null || base === "") {

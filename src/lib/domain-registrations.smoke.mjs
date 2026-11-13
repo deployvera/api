@@ -245,6 +245,7 @@ function memoryStore(rows) {
     async complete(id, registrarName, ref, expiresAt) {
       const r = rows.find((x) => x.id === id);
       if (r.status !== "REGISTERING") return false;
+      Object.assign(r, { status: "ACTIVE", registrar: registrarName, ref, expiresAt, failureCode: null, bindNextAt: r.deploymentId || r.asAccountDomain ? store.now : null });
       return true;
     },
     async fail(id, code, retryIn, maxAttempts) {
@@ -257,6 +258,11 @@ function memoryStore(rows) {
       const due = rows.filter((r) => r.status === "ACTIVE" && r.deploymentId && !r.boundAt && r.bindAttempts < maxAttempts && r.bindNextAt <= store.now);
       for (const r of due) { r.bindAttempts += 1; r.bindNextAt = store.now + leaseSeconds; }
       return due.map((r) => ({ id: r.id, userId: r.userId, domain: r.domain, deploymentId: r.deploymentId, includeWww: true, bindAttempts: r.bindAttempts }));
+    },
+    async accountClaim({ maxAttempts, leaseSeconds }) {
+      const due = rows.filter((r) => r.status === "ACTIVE" && r.asAccountDomain && !r.boundAt && r.bindAttempts < maxAttempts && r.bindNextAt <= store.now);
+      for (const r of due) { r.bindAttempts += 1; r.bindNextAt = store.now + leaseSeconds; }
+      return due.map((r) => ({ id: r.id, userId: r.userId, domain: r.domain, makeDefault: Boolean(r.makeDefault), bindAttempts: r.bindAttempts }));
     },
     async bindResult(id, bound, retryIn) {
       const r = rows.find((x) => x.id === id);
@@ -407,6 +413,43 @@ const baseDeps = (store, registrar, extra = {}) => ({
   assert.equal(summary.claimed, 0);
   assert.equal(rows[0].status, "PENDING_PAYMENT");
   console.log("✓ registrar yokken ödenmiş sipariş sessizce beklemede kalır (kayıt denenmez)");
+}
+
+{ // hesap alan adı: ACTIVE olunca kurulur; hata satırı bırakmaz ama gecikmeyle yeniden dener; proje bağlama çağrılmaz
+  const rows = [newRow({ asAccountDomain: true, makeDefault: true })];
+  const store = memoryStore(rows);
+  const registrar = fakeRegistrar();
+  const setups = [];
+  let failSetup = true;
+  let bindCalls = 0;
+  const deps = baseDeps(store, registrar, {
+    setCustomDomain: async () => { bindCalls += 1; },
+    setupAccountDomain: async (row) => {
+      setups.push({ domain: row.domain, userId: row.userId, makeDefault: row.makeDefault });
+      if (failSetup) throw Object.assign(new Error("db"), { code: "X" });
+    },
+  });
+  let summary = await processDomainWork(deps);
+  assert.equal(rows[0].status, "ACTIVE");
+  assert.equal(summary.accountDomains, 0);
+  assert.equal(rows[0].boundAt, null, "başarısız kurulum tamamlanmış sayılmaz");
+  assert.ok(rows[0].bindNextAt > store.now, "gecikmeyle yeniden denenir");
+  failSetup = false;
+  store.now += bindBackoffSeconds(1) + 1;
+  summary = await processDomainWork(deps);
+  assert.equal(summary.accountDomains, 1);
+  assert.ok(rows[0].boundAt !== null);
+  assert.deepEqual(setups.at(-1), { domain: "ornek.com", userId: "u1", makeDefault: true });
+  await processDomainWork(deps);
+  assert.equal(setups.length, 2, "tamamlanan sipariş yeniden kurulmaz");
+  assert.equal(bindCalls, 0, "hesap alan adı siparişi projeye bağlanmaz");
+  assert.equal(registrar.state.registerCalls, 1);
+  // Hesap alan adı olmayan sipariş kurulum çağırmaz.
+  const plain = [newRow()];
+  const plainSetups = [];
+  await processDomainWork(baseDeps(memoryStore(plain), fakeRegistrar(), { setupAccountDomain: async (r) => { plainSetups.push(r); } }));
+  assert.equal(plainSetups.length, 0);
+  console.log("✓ hesap alan adı siparişi ACTIVE sonrası kurulur, hata yeniden denenir, tekrar çalıştırma idempotent");
 }
 
 { // proje bağlama: DNS kayıtları + setCustomDomain({ownershipProven}); hata kaydı bozmaz, gecikmeyle yeniden dener

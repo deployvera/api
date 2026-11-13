@@ -162,6 +162,52 @@ export async function createAccountDomain(userId, input, {
   return view(row, userId, edgeTarget);
 }
 
+/**
+ * DeployVera'dan satın alınmış (ACTIVE) alan adını hesap alan adı yapar; faturalama döngüsünden
+ * çağrılır. İdempotent: satır varsa (ör. kullanıcı daha önce elle eklemişse) sahiplik kanıtlı
+ * DOĞRULANMIŞ hâle getirilir. Varsayılan yalnız makeDefault ve kullanıcının varsayılanı yoksa.
+ * Joker DNS yazımı en iyi çabadır: başarısızlık satırı wildcardReady:false ("kayıtlar bekleniyor")
+ * bırakır, hata fırlatmaz.
+ */
+export async function setupRegisteredAccountDomain(userId, domainName, { registrationId = null, makeDefault = false } = {}, {
+  resolver = dns, registrar, env = process.env,
+} = {}) {
+  let created;
+  try {
+    created = await createAccountDomain(userId, domainName, { resolver, registrar, env });
+  } catch (error) {
+    if (error?.code !== "ACCOUNT_DOMAIN_EXISTS") throw error;
+    const edgeTarget = accountDomainEdgeTarget(env);
+    const row = await withUser(userId, async (tx) => {
+      const [existing] = await tx`SELECT * FROM account_domains WHERE user_id = ${userId} AND lower(domain) = ${domainName.toLowerCase()}`;
+      if (!existing) return null;
+      try {
+        const [updated] = await tx`
+          UPDATE account_domains
+          SET status = 'VERIFIED', verified_at = COALESCE(verified_at, now()),
+              registration_id = COALESCE(registration_id, ${registrationId}), updated_at = now()
+          WHERE id = ${existing.id} AND user_id = ${userId}
+          RETURNING *
+        `;
+        return updated;
+      } catch (updateError) {
+        throw mapUniqueViolation(updateError);
+      }
+    });
+    if (!row) throw error;
+    const refreshed = await refreshWildcard(userId, row, { resolver, edgeTarget });
+    created = await view(refreshed, userId, edgeTarget);
+  }
+  if (makeDefault) {
+    const hasDefault = await withUser(userId, async (tx) => {
+      const [row] = await tx`SELECT 1 AS x FROM account_domains WHERE user_id = ${userId} AND auto_assign AND id <> ${created.id}`;
+      return Boolean(row);
+    });
+    if (!hasDefault) return setAccountDomainAutoAssign(userId, created.id, true, { env });
+  }
+  return created;
+}
+
 /** POST /account-domains/:id/verify */
 export async function verifyAccountDomain(userId, id, { resolver = dns, env = process.env } = {}) {
   let row = await loadRow(userId, id);
@@ -273,12 +319,19 @@ export async function assignAccountSubdomain(userId, id, { deploymentId, label }
 
 /**
  * Yeni projeye varsayılan hesap alan adından alt alan adı atar (en iyi çaba;
+ * çağıran hatayı yutar). { label, domain, optOut } istekteki accountSubdomain'den gelir.
  */
 export async function autoAssignAccountSubdomain(userId, deploymentId, options = {}, { resolver } = {}) {
   return runAutoAssign(userId, deploymentId, options, {
     defaultDomain: async (id) => {
       const [row] = await withUser(id, (tx) => tx`
         WHERE user_id = ${id} AND status = 'VERIFIED' AND auto_assign
+      `);
+      return row ?? null;
+    },
+    verifiedDomain: async (id, domain) => {
+      const [row] = await withUser(id, (tx) => tx`
+        WHERE user_id = ${id} AND status = 'VERIFIED' AND lower(domain) = ${domain}
       `);
       return row ?? null;
     },

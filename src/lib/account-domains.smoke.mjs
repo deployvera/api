@@ -8,6 +8,7 @@ import {
   deploymentLabelSource,
   hostUnderDomain,
   matchAccountDomain,
+  normalizeChosenDomain,
   runAutoAssign,
   subdomainCandidates,
   validateSubdomainLabel,
@@ -90,6 +91,7 @@ assert.equal(await checkWildcardDns("ajans.com", edge, { resolver: brokenResolve
 const calls = [];
 const deps = (overrides = {}) => ({
   defaultDomain: async () => ({ domain: "ajans.com" }),
+  verifiedDomain: async (userId, domain) => (["ajans.com", "studio.com"].includes(domain) ? { domain } : null),
   deployment: async () => ({ name: "Müşteri Şirketi" }),
   assign: async (userId, deploymentId, hostname) => { calls.push(hostname); return { id: deploymentId, custom_domain: hostname }; },
   ...overrides,
@@ -106,6 +108,21 @@ assert.equal(await runAutoAssign("u1", "d1", {}, deps({ defaultDomain: async () 
 result = await runAutoAssign("u1", "d1", { label: "Musteri1" }, deps({ deployment: async () => { throw new Error("ad okunmamalı"); } }));
 assert.equal(result.hostname, "musteri1.ajans.com");
 await assert.rejects(runAutoAssign("u1", "d1", { label: "bad label" }, deps()), { code: "ACCOUNT_SUBDOMAIN_INVALID" });
+
+// Seçilen alan: yalnız kullanıcının doğrulanmış alanları; diğerleri sessizce atlanır.
+calls.length = 0;
+result = await runAutoAssign("u1", "d1", { domain: " Studio.COM. ", label: "site" }, deps());
+assert.equal(result.hostname, "site.studio.com");
+result = await runAutoAssign("u1", "d1", { domain: "studio.com" }, deps({ defaultDomain: async () => null }));
+assert.equal(result.hostname, "musteri-sirketi.studio.com", "varsayılan yokken açık seçim atanır");
+for (const bad of ["evilajans.com", "ajans.com.evil.io", "baskasi.com", "www.ajans.com", "x.ajans.com", 5, {}]) {
+  calls.length = 0;
+  assert.equal(await runAutoAssign("u1", "d1", { domain: bad }, deps()), null, `reddedilmeli: ${JSON.stringify(bad)}`);
+  assert.equal(calls.length, 0, "reddedilen alan için atama yapılmaz (varsayılana da düşülmez)");
+}
+assert.equal(await runAutoAssign("u1", "d1", { domain: "studio.com", optOut: true }, deps()), null);
+assert.equal(normalizeChosenDomain(" A.com. "), "a.com");
+assert.equal(normalizeChosenDomain(""), null);
 
 // Çakışma: -2, -3 denenir.
 const taken = new Set(["musteri-sirketi.ajans.com", "musteri-sirketi-2.ajans.com"]);
