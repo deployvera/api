@@ -1225,6 +1225,7 @@ router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
   try {
     const result = await rotateSession(refreshToken, deviceInfoFrom(req));
 
+      case REFRESH_OUTCOME.INVALID:
         clearRefreshCookie(res);
         return res
           .status(401)
