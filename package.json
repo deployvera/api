@@ -23,6 +23,7 @@
     "test:mobile-security": "node src/lib/mobile-signature.smoke.mjs",
     "test:trial": "node src/lib/trial.smoke.mjs",
     "test:db-admin": "node src/lib/database-connections.smoke.mjs",
+    "test:db-tools": "node src/lib/database-admin-tools.smoke.mjs && cd adminer/redis-commander && npm ci --ignore-scripts --omit=optional && node harden.mjs && node integration.mjs",
     "test:connector": "node src/lib/connector-pilot.integration.mjs",
     "test:security": "node src/lib/activity.smoke.mjs && node src/lib/tenant-isolation.smoke.mjs",
     "db:migrate": "sh scripts/migrate.sh",

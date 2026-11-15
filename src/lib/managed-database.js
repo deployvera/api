@@ -63,6 +63,67 @@ export function managedDatabaseUri({ row, password, providedUri }) {
 }
 
 /**
+ * `POST /managed-databases/:id/session` için seçilebilen tarayıcı araçları ve
+ * her birinin açabileceği motorlar. Liste dışındaki her değer reddedilir;
+ * alan hiç gönderilmezse eski davranış (Adminer) korunur.
+ */
+export const DATABASE_SESSION_TOOLS = Object.freeze({
+  adminer: Object.freeze(["POSTGRESQL", "MYSQL"]),
+  phpmyadmin: Object.freeze(["MYSQL"]),
+});
+
+export function databaseSessionTool(value) {
+  if (value === undefined || value === null || value === "") return "adminer";
+  return typeof value === "string" && Object.hasOwn(DATABASE_SESSION_TOOLS, value) ? value : null;
+}
+
+/**
+ * Tarayıcıdan yönetim bileti üretmeden önceki ortak kapı: hizmet etkin ve
+ * ödemesi gecikmemiş, motor bu araçla uyumlu, veritabanı çalışıyor olmalı.
+ * Sahiplik bu fonksiyondan ÖNCE RLS'li `findOwn` ile doğrulanır.
+ */
+export function managedAdminAccessProblem(row, engines) {
+  if (row?.service_status !== "ACTIVE" || row?.service_payment_overdue) {
+    return { code: "SERVICE_INACTIVE", message: "Hizmet etkin değil" };
+  }
+  if (!engines.includes(row.engine)) {
+    return { code: "DATABASE_ADMIN_UNSUPPORTED", message: "Bu yönetim aracı bu veritabanı türü için kullanılamaz" };
+  }
+  if (!row.coolify_uuid || row.status !== "RUNNING") {
+    return { code: "DATABASE_CONNECTION_PENDING", message: "Veritabanı henüz hazır değil" };
+  }
+  return null;
+}
+
+/**
+ * Coolify Redis yanıtından Redis Commander bağlantısını çıkarır. Yalnız
+ * `standalone-redis` ve parola taşıyan `redis:` adresi kabul edilir; aksi
+ * halde null döner ve çağıran bizim sakladığımız kimlik bilgisini kullanır.
+ */
+export function redisConnectionFromCoolify(database) {
+  if (String(database?.database_type || "").toLowerCase() !== "standalone-redis") return null;
+  const raw = String(database?.internal_db_url || "");
+  if (!raw || raw.length > MAX_PROVIDER_URI_LENGTH || /[\r\n]/.test(raw)) return null;
+  let internal;
+  try { internal = new URL(raw); } catch { return null; }
+  const port = Number(internal.port || MANAGED_ENGINES.REDIS.port);
+  const password = decodeURIComponent(internal.password);
+  if (internal.protocol !== "redis:" || !internal.hostname || !password || port !== MANAGED_ENGINES.REDIS.port) {
+    return null;
+  }
+  return {
+    host: internal.hostname,
+    port,
+    username: decodeURIComponent(internal.username) || REDIS_DEFAULT_USER,
+    password,
+    db: Number(REDIS_DATABASE_INDEX),
+  };
+}
+
+/**
+ * Coolify veritabanı yanıtından Adminer/phpMyAdmin'in ihtiyaç duyduğu SQL
+ * bağlantısını çıkarır. Diğer motorlar için null döner (Redis için bkz.
+ * redisConnectionFromCoolify).
  */
 export function adminerConnectionFromCoolify(database) {
   const type = String(database?.database_type || "").toLowerCase();

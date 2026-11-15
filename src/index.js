@@ -168,12 +168,14 @@ import {
   browseManagedMongoDatabase,
   issueManagedDatabaseSession,
   issueManagedMongoSession,
+  issueManagedRedisSession,
   controlManagedDatabase,
   removeManagedDatabase,
   removeAllManagedDatabasesForService,
   stopAllManagedDatabasesForService,
   ManagedDatabaseError,
 } from "./lib/managed-databases.js";
+import { databaseSessionTool } from "./lib/managed-database.js";
 
 dotenv.config();
 
@@ -1500,6 +1502,7 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
   try {
     await mfa.verify(req.user.id, req.body.code);
     await mfa.disable(req.user.id);
+    res.json({ status: "Two-factor disabled" });
   } catch (error) {
     if (error instanceof mfa.MfaError) {
       return res.status(400).json({ status: error.message, code: error.code });
@@ -1551,77 +1554,271 @@ const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 
 
   try {
     const { userId, credential } = await consumeChangeChallenge(req.body.changeToken);
-    }
+    await forceSetPassword(userId, req.body.password, credential);
 
-  } catch (error) {
+    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
+
+    if (account.status !== "ACTIVE") {
+      return res.status(400).json({ status: "User is not active", code: account.status });
     }
+    return completeLogin(req, res, account, req.body.remember);
+  } catch (error) {
+    if (error instanceof ResetError) {
+      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
+    }
+    console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
+    res.status(500).json({ status: "Error" });
   }
 });
 
+/** Oturum içinden şifre değiştirme — mevcut şifre isteniyor. */
+router.post("/change-password", requireAuth, reqBody(["currentPassword", "password"]), async (req, res) => {
   try {
+    await changePassword(req.user.id, req.body.currentPassword, req.body.password);
+    // Bu oturum da düştü; panel yeniden giriş isteyecek.
+    clearRefreshCookie(res);
+    res.json({ status: "Password changed" });
   } catch (error) {
+    if (error instanceof ResetError) {
+      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+// Veritabanı parolası/oturumu gibi sır erişimleri, kısa ömürlü access tokena
+// ek olarak yakın zamanda girilmiş hesap parolasını (ve açıksa MFA'yı) ister.
+const accountReauthLimiter = rateLimit({
+  // Admins frequently authorize several independent secret/environment
+  // changes in one session. Keep a finite ceiling while leaving customer
+  // brute-force limits unchanged.
+  name: "account-reauth", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 900,
+  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
 
+function canonicalSensitiveReadScope(method, path) {
+  if (String(method).toUpperCase() !== "GET") return null;
+  if (/^\/managed-databases\/[^/?#]+\/logs$/.test(String(path))) return String(path);
+  return match ? `/deployments/${match[1]}/sensitive-logs` : null;
+}
+
+function normalizeRequestedScope(body, { adminAction = false } = {}) {
+  const method = String(body?.method || "").toUpperCase();
+  const path = String(body?.path || "");
+  const methods = adminAction
+    ? new Set(["POST", "PUT", "PATCH", "DELETE"])
+    : new Set(["GET", "POST", "PATCH", "DELETE"]);
+  const allowedPath = adminAction
+    ? path.startsWith("/admin/") && path !== "/admin/reauth"
+    : ACCOUNT_REAUTH_PATH.test(path);
+  if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
+    throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
+  }
+  const sensitiveReadPath = canonicalSensitiveReadScope(method, path);
+  return { method, path: sensitiveReadPath || path, reusable: Boolean(sensitiveReadPath) };
+}
 
 router.post(
+  "/account/reauth",
+  requireAuth,
+  accountReauthLimiter,
+  reqBody(["password", "method", "path"]),
   async (req, res) => {
     try {
+      if (!await verifyCurrentPassword(req.user.id, req.body.password)) {
+        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
+      const state = await mfa.getState(req.user.id);
+      const mfaVerified = !internalMode() && state.enabled;
+      let mfaResult = null;
+      if (mfaVerified) {
+        if (!req.body.code) {
+          return res.status(400).json({ status: "Authenticator code required", code: "MFA_INVALID" });
+        }
+        mfaResult = await mfa.verify(req.user.id, req.body.code);
+      }
+
+      const scope = normalizeRequestedScope(req.body);
+      const grant = scope.reusable
+        ? await mfa.grantAccountReadReauth(req.user.id, scope.method, scope.path)
+        : await mfa.grantAccountReauth(req.user.id, scope.method, scope.path);
+      const adminUnlock = await unlockAfterAccountReauth(req.user.id, {
+        mfaVerified, requested: req.body.unlockAdmin === true,
+      }, {
+        roleOf: async (userId) => (await sql`SELECT auth_user_role(${userId})`)[0]?.auth_user_role,
+        internalMode,
+        grantUnlock: (userId) => mfa.grantUnlock(userId),
+        revokeUnlock: (userId) => mfa.revokeUnlock(userId),
+        audit: () => {
+          req.admin = { id: req.user.id };
+          return admin.logAdmin(req, "ADMIN_UNLOCK", { detail: { method: mfaResult?.method, via: "ACCOUNT_REAUTH" } });
+        },
+      });
+      res.json({
+        status: "ok", mfaRequired: state.enabled, reusable: scope.reusable, ...grant,
+        ...(adminUnlock ? { adminUnlock } : {}),
       });
     } catch (error) {
+      if (error instanceof mfa.MfaError || error instanceof ResetError) {
+        return res.status(400).json({ status: error.message, code: error.code });
       }
+      console.error("[auth] hesap yeniden doğrulaması başarısız:", error);
+      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
     }
   },
 );
 
+async function requireAccountReauth(req, res, next) {
+  // Kişisel erişim anahtarı (PAT) etkileşimsizdir: kapsamı, oturum açıkken kullanıcı
+  // tarafından bilinçli verilmiştir ve izin listesiyle sınırlıdır. Yeniden doğrulama
+  // (parola/MFA) başlığı ajanlar için üretilemez; yönetici hesapları zaten
+  // requirePrivilegedAccountUnlock ile ayrıca kilitlidir.
+  if (req.pat) return next();
   try {
+    const scope = admin.actionScope(req);
+    const sensitiveReadPath = canonicalSensitiveReadScope(scope.method, scope.path);
+    const accepted = sensitiveReadPath
+      ? await mfa.checkAccountReadReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          sensitiveReadPath,
+        )
+      : await mfa.consumeAccountReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          scope.path,
+        );
+    if (accepted) return next();
+    return res.status(401).json({
+      status: "Recent account verification required",
+      code: "ACCOUNT_REAUTH_REQUIRED",
+    });
   } catch (error) {
+    console.error("[auth] hesap onayı doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
   }
+}
 
+/** Şifre politikası durumu ve kullanıcı tercihi. */
+router.get("/password-policy", requireAuth, async (req, res) => {
   try {
+    const policy = await passwordPolicy(req.user.id);
+    res.json({
+      status: "ok",
+      ...policy,
+      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
+      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
+      permanent: internalMode(),
+      minLength: await minLengthForUser(req.user.id),
     });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+router.post("/password-policy", requireAuth, async (req, res) => {
   try {
+    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
+    res.json({ status: "ok" });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-
-
-  }
-}
-
-}
-
+router.get("/security-notices", requireAuth, rateLimit({
+  name: "customer-security-notices", max: 30, windowSeconds: 60, keyFrom: req => req.user.id,
+}), async (req, res) => {
+  res.set("Cache-Control", "no-store");
   try {
-  } catch (error) {
+    const notices = await withUser(req.user.id, tx => tx`
+      SELECT d.id AS "deploymentId", d.name AS "deploymentName", n.state,
+             n.detected_at AS "detectedAt", n.updated_at AS "updatedAt",
+             CASE WHEN n.advisory_reviewed_at >= n.detected_at THEN
+               jsonb_build_object('cve', n.advisory_cve, 'component', n.advisory_component,
+                                  'fixedVersion', n.advisory_fixed_version)
+             END AS advisory
+      FROM deployment_security_notices n
+      JOIN deployments d ON d.id = n.deployment_id
+      WHERE d.user_id = ${req.user.id}
+        AND (n.state <> 'RESOLVED' OR n.updated_at > now() - interval '7 days')
+      ORDER BY (n.state = 'RESOLVED'), n.updated_at DESC, d.id
+      LIMIT 20`);
+  } catch {
+    res.status(503).json({ code: "SECURITY_NOTICES_UNAVAILABLE" });
   }
 });
 
+router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
+  res.set("Cache-Control","no-store");
+  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
+});
+
+  }
+
+});
+});
+
+/** Public campaign capacity; contains no customer identity. */
+router.get("/design-partner-pilot", async (_req, res) => {
   try {
-    });
+    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
   } catch (error) {
+    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
+  }
+});
+
+router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
+  try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
+    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
+      projectName: String(req.body.projectName || "").trim(),
+      repoUrl: String(req.body.repoUrl || "").trim(),
+      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
+      targetLaunchDate: req.body.targetLaunchDate || null,
+    });
+    res.status(201).json({ status: "Design partner pilot started", ...result });
+  } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
     }
+    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
+    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
+    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
 
 
+});
 
+  try {
+});
 
+  try {
+});
 
+  try {
+});
 
+/** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
+// Herkese açık abonelikten çıkış: imzalı bağlantı (HMAC) olmadan işlem yapılmaz.
+// RFC 8058 tek tık için POST; e/t sorgu dizgesinde gelir.
+const newsletterUnsubscribeLimiter = rateLimit({ name: "newsletter-unsubscribe", max: 30, windowSeconds: 3600, keyFrom: clientIp });
+router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req, res) => {
+  const email = normalizeNewsletterEmail(req.query.e ?? req.body?.email);
+  const token = String(req.query.t ?? req.body?.token ?? "");
+  if (!email || !verifyUnsubscribeToken(email, token, process.env.SESSION_SECRET)) {
+    return res.status(400).json({ status: "Invalid unsubscribe link", code: "UNSUBSCRIBE_INVALID" });
+  }
+  await newsletter.unsubscribe(email);
+  return res.json({ status: "Unsubscribed" });
+});
 
+const uuidParam = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -2272,10 +2469,6 @@ router.post(
   },
 );
 
-router.get("/managed-databases/:id/logs", requireAuth, requirePrivilegedAccountUnlock,
-  requireAccountReauth, rateLimit({ name: "database-log-read", max: 60, windowSeconds: 600, keyFrom: (req) => req.user.id }), async (req, res) => {
-    res.set("Cache-Control", "no-store");
-    try { res.json({ status: "ok", ...(await managedDatabaseLogs(resourceUserId(req), req.params.id, req.query.lines)) }); }
     catch (error) { managedDatabaseErrorResponse(res, error); }
   });
 
@@ -2326,10 +2519,32 @@ for (const [method, action] of [["post", "open"], ["delete", "close"], ["get", "
 router.post(
   "/managed-databases/:id/mongo-session",
   requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try {
+      const { ticket, expiresInSeconds } = await issueManagedMongoSession(resourceUserId(req), req.params.id);
+      if (!base) return res.status(503).json({ status: "Mongo admin panel not configured", code: "ADMINER_NOT_CONFIGURED" });
+      res.json({ status: "ok", url: `${base}/mongo/?ticket=${encodeURIComponent(ticket)}`, expiresInSeconds });
     } catch (error) { managedDatabaseErrorResponse(res, error); }
   },
 );
 
+router.post(
+  "/managed-databases/:id/redis-session",
+  requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, managedDatabaseMutationLimiter,
+  async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const { ticket, expiresInSeconds } = await issueManagedRedisSession(resourceUserId(req), req.params.id);
+      if (!base) return res.status(503).json({ status: "Redis admin panel not configured", code: "ADMINER_NOT_CONFIGURED" });
+      res.json({ status: "ok", url: `${base}/redis/?ticket=${encodeURIComponent(ticket)}`, expiresInSeconds });
+    } catch (error) { managedDatabaseErrorResponse(res, error); }
+  },
+);
+
+/**
+ * PostgreSQL/MySQL için tarayıcı aracı. `tool` allowlist'tir: "adminer"
+ * (varsayılan) ya da yalnız MySQL için "phpmyadmin". Yanıtta yalnız URL döner.
+ */
 router.post(
   "/managed-databases/:id/session",
   requireAuth,
@@ -2337,15 +2552,24 @@ router.post(
   requireAccountReauth,
   managedDatabaseMutationLimiter,
   async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const tool = databaseSessionTool(req.body?.tool);
+    if (!tool) {
+      return res.status(400).json({ status: "Unsupported database admin tool", code: "DATABASE_ADMIN_TOOL_INVALID" });
+    }
     try {
+      const { ticket, expiresInSeconds } = await issueManagedDatabaseSession(resourceUserId(req), req.params.id, tool);
       if (!base) {
         return res.status(503).json({
           status: "Database admin panel not configured",
           code: "ADMINER_NOT_CONFIGURED",
         });
       }
+      const entry = tool === "phpmyadmin" ? "pma-launch.php" : "launch.php";
       res.json({
         status: "ok",
+        tool,
+        url: `${base}/${entry}?ticket=${encodeURIComponent(ticket)}`,
         expiresInSeconds,
       });
     } catch (error) {
