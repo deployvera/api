@@ -111,6 +111,7 @@ export async function completeReset(token, newPassword) {
     throw new ResetError("RESET_INVALID", "Bağlantı geçersiz ya da süresi dolmuş");
   }
 
+  await sql`SELECT auth_set_password(${claimed.user_id}, ${await bcrypt.hash(newPassword, 10)})`;
 
   const revoked = await revokePasswordSessions(claimed.user_id);
   console.log(`[auth] şifre sıfırlandı (${claimed.email}); ${revoked} oturum düşürüldü`);
@@ -232,10 +233,12 @@ export async function forceSetPassword(userId, newPassword, credential) {
   assertLength(newPassword, await minLengthForUser(userId));
 
   const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
+  if (hash && await bcrypt.compare(newPassword, hash)) {
     throw new ResetError("PASSWORD_SAME", "Yeni şifre eskisiyle aynı olamaz");
   }
 
   const [{ changed }] = await sql`
+    SELECT auth_set_password_if_current(${userId}, ${await bcrypt.hash(newPassword, 10)}, ${credential}) AS changed
   `;
   if (!changed) throw new ResetError("CHALLENGE_INVALID", "Süre doldu, tekrar giriş yapın");
   await revokePasswordSessions(userId);
@@ -248,18 +251,22 @@ export async function verifyCurrentPassword(userId, password) {
 
 export async function verifyCurrentCredential(userId, password) {
   const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
+  return hash && await bcrypt.compare(String(password || ""), hash) ? credentialProof(hash) : null;
 }
 
 export async function changePassword(userId, currentPassword, newPassword) {
   assertLength(newPassword, await minLengthForUser(userId));
 
   const [{ auth_password_hash: hash }] = await sql`SELECT auth_password_hash(${userId})`;
+  if (!hash || !await bcrypt.compare(String(currentPassword || ""), hash)) {
     throw new ResetError("CURRENT_PASSWORD_WRONG", "Mevcut şifre hatalı");
   }
 
+  if (await bcrypt.compare(newPassword, hash)) {
     throw new ResetError("PASSWORD_SAME", "Yeni şifre eskisiyle aynı olamaz");
   }
 
+  await sql`SELECT auth_set_password(${userId}, ${await bcrypt.hash(newPassword, 10)})`;
 
   // Diğer cihazlardaki oturumlar düşsün: şifre değiştirmenin yaygın sebebi
   // "başkası girmiş olabilir" endişesi.
@@ -288,6 +295,7 @@ export async function assignTempPassword(userId) {
   // bir dize atayıp ardından "en az 16" demek kendi kuralımızla çelişirdi.
   const min = await minLengthForUser(userId);
   const temp = crypto.randomBytes(Math.ceil((min + 8) * 3 / 4)).toString("base64url");
+  await sql`SELECT auth_set_temp_password(${userId}, ${await bcrypt.hash(temp, 10)})`;
 
   // Eski oturumlar da düşsün: sıfırlamanın amacı erişimi kesmek.
   await revokePasswordSessions(userId);

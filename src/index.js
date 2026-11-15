@@ -276,6 +276,7 @@ function isAllowedOrigin(origin) {
   }
 }
 
+
 app.use((req, res, next) => {
   const origin = req.headers.origin;
 
@@ -303,6 +304,7 @@ app.use((req, res, next) => {
   );
 
   if (req.method === "OPTIONS") {
+    // Tarayıcı preflight sonucunu 10 dk önbelleğe alsın; her istekte ikinci tur gerekmesin.
     return res.sendStatus(204);
   }
 
@@ -772,6 +774,7 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
   try {
     const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
 
+    if (!user || !await bcrypt.compare(password, user.password)) {
       // Kayıt hatası girişi engellemesin diye ayrık .catch; sonucu beklemiyoruz.
       void logLogin(user?.id, email, { success: false, reason: "INVALID_CREDENTIALS", ...deviceInfoFrom(req) })
         .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
@@ -1006,6 +1009,7 @@ router.post(
       });
     }
 
+    const hashedPassword = await bcrypt.hash(password, 10);
 
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
     // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
@@ -1414,6 +1418,7 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+  try {
     const grant = await mfa.consumeChallenge(req.body.challengeToken);
     const { userId } = grant;
     await mfa.verify(userId, req.body.code);
@@ -1526,119 +1531,40 @@ const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max:
   res.json({ status: "If the address is registered, a reset link has been sent." });
 });
 
-/** Bağlantıdaki jetonla yeni parolayı yazar. */
   try {
-    await completeReset(req.body.token, req.body.password);
-    res.json({ status: "Password updated" });
   } catch (error) {
-    if (error instanceof ResetError) {
-      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
-    }
-    console.error("[auth] şifre sıfırlanamadı:", error);
-    res.status(500).json({ status: "Error resetting password" });
   }
 });
 
-/** Girişte zorunlu şifre değişikliği; bitince oturum açılıyor. */
-const changePasswordIpLimiter = rateLimit({ name: "login-change-ip", max: 20, windowSeconds: 3600, keyFrom: clientIp });
-const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("changeToken") });
 
   try {
-    const { userId, credential } = await consumeChangeChallenge(req.body.changeToken);
-    await forceSetPassword(userId, req.body.password, credential);
 
-    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
-    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
 
-    if (account.status !== "ACTIVE") {
-      return res.status(400).json({ status: "User is not active", code: account.status });
     }
-    return completeLogin(req, res, account, req.body.remember);
   } catch (error) {
-    if (error instanceof ResetError) {
-      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
-    }
-    console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
-    res.status(500).json({ status: "Error" });
   }
 });
 
-/** Oturum içinden şifre değiştirme — mevcut şifre isteniyor. */
-router.post("/change-password", requireAuth, reqBody(["currentPassword", "password"]), async (req, res) => {
   try {
-    await changePassword(req.user.id, req.body.currentPassword, req.body.password);
-    // Bu oturum da düştü; panel yeniden giriş isteyecek.
-    clearRefreshCookie(res);
-    res.json({ status: "Password changed" });
   } catch (error) {
-    if (error instanceof ResetError) {
-      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
-    }
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-// Veritabanı parolası/oturumu gibi sır erişimleri, kısa ömürlü access tokena
-// ek olarak yakın zamanda girilmiş hesap parolasını (ve açıksa MFA'yı) ister.
-const accountReauthLimiter = rateLimit({
-  // Admins frequently authorize several independent secret/environment
-  // changes in one session. Keep a finite ceiling while leaving customer
-  // brute-force limits unchanged.
-  name: "account-reauth", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 900,
-  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
-});
+
 
 router.post(
   async (req, res) => {
     try {
       }
 
+
       });
     } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
       }
     }
   },
 );
-
-  try {
-  } catch (error) {
-  }
-
-  try {
-    });
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-  try {
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-  }
-
-  }
-}
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-
-
-
-
 
 
 
@@ -1806,6 +1732,13 @@ const serviceOrderLimiter = rateLimit({
  */
 async function requirePrivilegedAccountUnlock(req, res, next) {
   try {
+    // Rol yalnız bu istek için bellekte tutulur; zincirde birden çok kez
+    // çağrılırsa tek sorgu yeter. İstekler arası önbellek yok.
+    if (req.privilegedRole === undefined) {
+      const [{ auth_user_role: found }] = await sql`SELECT auth_user_role(${req.user.id})`;
+      req.privilegedRole = found ?? null;
+    }
+    const role = req.privilegedRole;
     if (role !== "admin") return next();
     if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
     return res.status(403).json({

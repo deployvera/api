@@ -33,6 +33,22 @@ await requireAuth(request, {}, () => {
 assert.equal(nextCalled, true);
 assert.deepEqual(request.user, account);
 
+// Aynı istekte ikinci requireAuth çağrısı iptal denetimini tekrarlamamalı;
+// ama yeni bir istek (yeni req nesnesi) her seferinde yeniden doğrulanmalı.
+let revocationChecks = 0;
+setAccessTokenRevocationLookup(async () => { revocationChecks += 1; return false; });
+const chained = { headers: { authorization: `Bearer ${token}` } };
+let chainedNext = 0;
+await requireAuth(chained, {}, async () => {
+  chainedNext += 1;
+  await requireAuth(chained, {}, () => { chainedNext += 1; });
+});
+assert.equal(chainedNext, 2);
+assert.equal(revocationChecks, 1);
+await requireAuth({ headers: { authorization: `Bearer ${token}` } }, {}, () => {});
+assert.equal(revocationChecks, 2);
+setAccessTokenRevocationLookup(null);
+
 // Çıkışta Redis kara listesine alınan erişim jetonu, imzası ve süresi
 // geçerli olsa bile middleware tarafından anında reddedilmeli.
 const issuedPayload = verifyToken(token);
