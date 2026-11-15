@@ -110,7 +110,13 @@ async function migrate() {
     ssl: process.env.DB_SSL === "false" ? false : "require",
   });
 
+  // Birden çok replika aynı anda açılırsa migration'lar sırayla çalışsın:
+  // oturum seviyesinde advisory kilit, AYNI ayrılmış bağlantıda tutulur ve
+  // sonda (ya da bağlantı düşünce) serbest kalır. Kilit alınana dek bekler.
+  const lock = await sql.reserve();
   try {
+    await lock`SELECT pg_advisory_lock(hashtextextended('deployvera:migrate', 0))`;
+
     await sql`
       CREATE TABLE IF NOT EXISTS schema_migrations (
           filename TEXT PRIMARY KEY,
@@ -121,12 +127,18 @@ async function migrate() {
 
     const files = readdirSync(dbDir).filter((f) => f.endsWith(".sql")).sort();
 
+    // Uygulanmış kayıtlar dosya başına değil, tek sorguda okunur.
+    const appliedRows = await sql`SELECT filename, checksum FROM schema_migrations`;
+    const applied = new Map(appliedRows.map((row) => [row.filename, row.checksum]));
+
     for (const file of files) {
       const path = join(dbDir, file);
       const contents = readFileSync(path, "utf8");
       const hash = checksum(contents);
 
+      const existingChecksum = applied.get(file);
 
+      if (existingChecksum !== undefined) {
           console.error(`✗ ${file} daha önce farklı içerikle uygulanmış; mevcut migration dosyasını değiştirmeyin`);
           process.exit(1);
         }
@@ -143,6 +155,8 @@ async function migrate() {
 
     console.log("✓ migration tamam");
   } finally {
+    await lock`SELECT pg_advisory_unlock(hashtextextended('deployvera:migrate', 0))`.catch(() => {});
+    lock.release();
     await sql.end();
   }
 }
