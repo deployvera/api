@@ -1,5 +1,6 @@
 import assert from'node:assert/strict';import{readFileSync}from'node:fs';import{runInNewContext}from'node:vm';
 import{managedDatabaseUri}from'./managed-database.js';
+const source=readFileSync(new URL('./managed-databases.js',import.meta.url),'utf8').match(/export (async function managedDatabaseConnection[\s\S]*?)\n\/\*\* Yönetilen MongoDB/)[1];
 const row={engine:'POSTGRESQL',service_status:'ACTIVE',coolify_uuid:'fixture-pg',username:'app@user',database_name:'app database',password_encrypted:'fixture-only'};
 for(const uri of ['http://wrong:5432','postgresql://wrong:5432/db','postgres://provider:p%40ss%3Aword@old-host:9999/wrong-db','postgresql://provider@host/db',null]){
  let decrypts=0;const fn=runInNewContext(`(${source})`,{URL,console,managedDatabaseUri,ManagedDatabaseError:Error,findOwn:async()=>row,coolify:{getManagedDatabase:async()=>({internal_db_url:uri})},decrypt:()=>{decrypts++;return'fallback:p@ss/#'}});

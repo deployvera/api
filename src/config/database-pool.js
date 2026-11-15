@@ -1,4 +1,8 @@
 const DEFAULT_POOL_MAX = 10;
+const DEFAULT_STATEMENT_TIMEOUT_MS = 60_000;
+// Bazı işlemler (ör. connector-pilot) işlem içinde Coolify çağırıyor;
+// Coolify isteği 30 sn sürebildiği için pay bırakılır.
+const DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS = 120_000;
 
 // Boş/geçersiz değerde varsayılan; 0 geçerli ve "zaman aşımı yok" demektir.
 function nonNegativeInteger(value, fallback) {

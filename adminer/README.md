@@ -1,5 +1,12 @@
 # Paylaşımlı Adminer — veritabanı yönetimi
 
+Bu konteyner (`db.deployvera.com`) dört araç sunar: Adminer (PostgreSQL/MySQL),
+phpMyAdmin (yalnız MySQL — müşteri MySQL kartında Adminer ile phpMyAdmin
+arasında seçer), Mongo Express ve Redis Commander. Hepsi aynı modelle açılır:
+host-api sahiplik + etkin hizmet + hesap onayından sonra Redis'e araç başına
+önekli, kısa ömürlü, tek kullanımlık bilet yazar; panele yalnız URL döner;
+konteyner bileti GETDEL ile tüketir ve yalnız o biletteki hedefe bağlanır.
+
 Panelde "Veritabanını yönet" dendiğinde açılan, tüm müşteriler arasında
 PAYLAŞILAN tek Adminer kurulumu. Tasarım kararı ve gerekçesi
 `../DATA_ADDONS_DESIGN.md` → "Veritabanı yönetim erişimi" bölümünde;
@@ -54,6 +61,7 @@ Ayrıca host-api tarafında (`.env`):
 | --- | --- |
 | `ADMINER_URL` | Bu konteynerin herkese açık adresi (ör. `https://db.deployvera.com`). Boşsa `POST /database-connections/:id/session` 503 `ADMINER_NOT_CONFIGURED` döner. |
 | `DB_ADMIN_TICKET_TTL_SECONDS` | Biletin Redis'te ne kadar süre geçerli kalacağı (sn). Varsayılan 45 — kullanıcı tıkladıktan hemen sonra tüketilir, uzun tutmaya gerek yok. |
+| `PHPMYADMIN_URL`, `REDIS_ADMIN_URL` | İsteğe bağlı; boşsa `ADMINER_URL` kullanılır (aynı konteyner). |
 
 ## Ağ/Coolify yerleşimi
 
@@ -96,6 +104,50 @@ yeniden indirip üzerine yazmak yeterli — `enforce-prepend.php`/`launch.php`
 Adminer'ın iç koduna dokunmuyor, yalnızca `auto_prepend_file` ile dışarıdan
 davranışını sınırlıyor; bu yüzden sürüm güncellemesi bu güvenlik katmanını
 bozmaz.
+
+## phpMyAdmin (yalnız MySQL)
+
+`POST /managed-databases/:id/session` gövdesinde `{"tool":"phpmyadmin"}`
+(allowlist; alan yoksa Adminer) → `/pma-launch.php?ticket=…`. `pma-launch.php`
+`pmaadmin:ticket:` biletini GETDEL ile tüketir, phpMyAdmin'in `signon`
+oturumuna (`DVPMASESSID`) TEK hedefi yazar ve o oturum kimliğine HMAC ile
+bağlı, süreli `dv_pma_gate` çerezini bırakır. `enforce-prepend.php`
+`/phpmyadmin/` altındaki her PHP isteğinde bu çerezi doğrular; yoksa
+phpMyAdmin hiç çalışmaz (giriş formu yok). `phpmyadmin/config.inc.php`: tek
+sunucu, `auth_type = 'signon'`, `AllowArbitraryServer = false`,
+`AllowUserDropDatabase = false`, `UploadDir`/`SaveDir` boş, `ShowPhpInfo`,
+sürüm kontrolü ve şifre değiştirme kapalı, `only_db` biletteki veritabanı.
+LOAD DATA LOCAL (ldi) içe aktarımı reddedilir; `mysqli.allow_local_infile=Off`.
+Çıkış `/pma-logout.php` signon oturumunu siler. phpMyAdmin oturumları Adminer'dan ayrı `/var/lib/phpmyadmin/sessions` deposunda. Anahtarlar (`/run/dbadmin`)
+her konteyner açılışında yeniden üretilir; yeniden başlatma açık phpMyAdmin
+oturumlarını kapatır.
+
+Güncelleme: `Dockerfile`'daki `PHPMYADMIN_VERSION`/`PHPMYADMIN_SHA256`
+değerlerini phpmyadmin.net'teki `.tar.xz.sha256` dosyasından alın; `setup/`,
+`examples/` (herkese hedef seçtiren `signon.php` örneği içerir),
+`show_config_errors.php` kopyalanmaz. Sabitleme kontrolleri
+`src/lib/database-admin-tools.smoke.mjs` içinde. PHP akışının otomatik çalışma
+testi yok (yerelde PHP/Docker yok); ilk dağıtımdan sonra elle doğrulayın:
+bilet ikinci kez açılmaz, `/phpmyadmin/` çerezsiz 403, giriş formu görünmez.
+
+## Redis Commander
+
+`POST /managed-databases/:id/redis-session` → `/redis/?ticket=…`. Apache
+`/redis/` yolunu loopback `redis-commander/gateway.mjs`'e (8082) iletir.
+Gateway `redisadmin:ticket:` biletini GETDEL ile tüketir, hedefi doğrular
+(host yalnız konteyner adı, port, parola, db 0-15) ve her oturum için
+ayrıcalıksız kullanıcıyla (root ise uid 65534) ayrı bir worker açar. Worker
+yalnız o bağlantıyla, `noSave` ile, 127.0.0.1'de çalışır; bağlantı
+ekleme/kaldırma uçları (`/login`, `/login/detectDb`, `/logout`) 403 döner,
+"Add Server" menüsü `harden.mjs` ile kaldırılır. Opak `/redis/s/<id>/` yolu
+ayrıca HttpOnly/Secure/SameSite=Strict `dv_redis` çerezi ister; GET dışı
+istekler `Origin: https://db.deployvera.com` ister. Oturum en fazla
+`DB_ADMIN_SESSION_TTL_SECONDS` (≤1800 sn), en fazla 10 eş zamanlı (hesap başına 3; yeni oturum aynı hesabın en eskisini kapatır); süre
+dolunca worker ve Redis bağlantısı kapanır. Bağımlılıklar `package-lock.json`
+ile sabit (express/body-parser/qs/path-to-regexp güvenlik override'ları,
+isteğe bağlı `bcrypt` kurulmaz). Test (Docker gerekmez, RESP taklidiyle):
+`cd adminer/redis-commander && npm ci --ignore-scripts --omit=optional && node harden.mjs && node integration.mjs`
+(ya da kökte `npm run test:db-tools`).
 
 ## Mongo Express
 

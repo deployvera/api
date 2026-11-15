@@ -9,6 +9,21 @@ import { withUser } from "./db-context.js";
 import { findService } from "./services.js";
 import * as coolify from "./coolify.js";
 import {
+  adminerConnectionFromCoolify,
+  DATABASE_SESSION_TOOLS,
+  managedAdminAccessProblem,
+  managedDatabaseProviderStatus,
+  managedDatabaseUri,
+  MANAGED_ENGINES,
+  redisConnectionFromCoolify,
+} from "./managed-database.js";
+import {
+  issueDatabaseAdminTicket,
+  issueMongoAdminTicket,
+  issuePhpMyAdminTicket,
+  issueRedisAdminTicket,
+} from "./database-admin-session.js";
+import {
   deploymentResourceShare,
   serviceResourcePoolMutationsBlocked,
 } from "./deployment-resources.js";
@@ -361,6 +376,7 @@ export async function managedDatabaseConnection(userId, id) {
   }
 }
 
+/** Yönetilen MongoDB'yi bağlantı sırrını tarayıcıya vermeden Mongo Express'te açar. */
 export async function managedMongoTarget(userId, id) {
   const row = await findOwn(userId, id);
   if ((row.service_status !== "ACTIVE" || row.service_payment_overdue)) throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
@@ -375,7 +391,23 @@ export async function issueManagedMongoSession(userId, id) {
   return issueMongoAdminTicket(await managedMongoTarget(userId, id));
 }
 
+/** Sahiplik (RLS) + etkin hizmet + motor/araç uyumu + çalışıyor kapısı. */
+async function findOwnForAdminTool(userId, id, engines) {
   const row = await findOwn(userId, id);
+  const problem = managedAdminAccessProblem(row, engines);
+  if (problem) throw new ManagedDatabaseError(problem.code, problem.message);
+  return row;
+}
+
+/**
+ * Yönetilen PostgreSQL/MySQL'i bağlantı sırrını tarayıcıya vermeden Adminer'da
+ * ya da (yalnız MySQL) phpMyAdmin'de açar. `tool` çağıran tarafından allowlist
+ * ile doğrulanmış olmalıdır (bkz. databaseSessionTool).
+ */
+export async function issueManagedDatabaseSession(userId, id, tool = "adminer") {
+  const engines = DATABASE_SESSION_TOOLS[tool];
+  if (!engines) throw new ManagedDatabaseError("DATABASE_ADMIN_TOOL_INVALID", "Geçersiz yönetim aracı");
+  const row = await findOwnForAdminTool(userId, id, engines);
 
   const provider = await coolify.getManagedDatabase(row.coolify_uuid);
   const parsed = adminerConnectionFromCoolify(provider);
@@ -387,6 +419,25 @@ export async function issueManagedMongoSession(userId, id) {
     username: row.username,
     password: decrypt(row.password_encrypted, "managed_databases.password"),
   };
+  return tool === "phpmyadmin" ? issuePhpMyAdminTicket(target) : issueDatabaseAdminTicket(target);
+}
+
+/** Yönetilen Redis'i Redis Commander'da açmak için tek bağlantılık hedef. */
+export async function managedRedisTarget(userId, id) {
+  const row = await findOwnForAdminTool(userId, id, ["REDIS"]);
+  const provider = await coolify.getManagedDatabase(row.coolify_uuid);
+  const parsed = redisConnectionFromCoolify(provider);
+  if (parsed) return parsed;
+  const password = decrypt(row.password_encrypted, "managed_databases.password");
+  if (!password) throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Bağlantı bilgisi hazırlanamadı");
+  return { host: row.coolify_uuid, port: MANAGED_ENGINES.REDIS.port, username: "default", password, db: 0 };
+}
+
+/** Gateway bir hesabın eş zamanlı oturumlarını sınırlar; kimliği yalnız özet olarak görür. */
+const redisSessionOwner = (userId) => crypto.createHash("sha256").update(`redis-admin:${userId}`).digest("hex").slice(0, 32);
+
+export async function issueManagedRedisSession(userId, id) {
+  return issueRedisAdminTicket({ ...(await managedRedisTarget(userId, id)), owner: redisSessionOwner(userId) });
 }
 
 export async function controlManagedDatabase(userId, id, action) {

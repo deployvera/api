@@ -3379,6 +3379,7 @@ export async function getBuild(userId, deploymentId, buildId) {
       WHERE id = ${eventId} AND deployment_id = ${deploymentId}
     `);
     if (!event) throw new DeployError("BUILD_NOT_FOUND", "İşlem kaydı bulunamadı");
+    return serviceEventBuild(event, buildId);
   }
 
   if (!COOLIFY_BUILD_ID.test(String(buildId || ""))) {
@@ -3536,4 +3537,24 @@ export async function setEnvBulk(userId, deploymentId, vars) {
   }
 
   return { saved: saved.length, skipped, applyMode:deployment.coolify_resource_kind==="SERVICE"?"REBUILD":applyMode };
+}
+
+/** SERVICE (compose) türündeki işlem kaydını derleme biçimine çevirir; başarısızsa nedeni de teşhis edilir. */
+export function serviceEventBuild(event, buildId) {
+  const finished = event.finished_at ?? event.created_at;
+  const status = event.status === "FAILED" ? "failed" : event.status === "QUEUED" ? "queued" : "finished";
+  return {
+    id: buildId,
+    status,
+    startupWarning: null,
+    failureDiagnosis: status === "failed" ? buildFailureDiagnosis(event.detail) : null,
+    commit: null,
+    commitMessage: event.action,
+    startedAt: event.created_at?.toISOString?.() ?? event.created_at,
+    finishedAt: finished?.toISOString?.() ?? finished,
+    durationSeconds: Math.max(0, Math.round((new Date(finished) - new Date(event.created_at)) / 1000)),
+    trigger: "MANUAL",
+    forceRebuild: false,
+    log: event.detail || `DeployVera işlemi: ${event.action}`,
+  };
 }
