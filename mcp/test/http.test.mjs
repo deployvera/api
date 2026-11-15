@@ -100,6 +100,7 @@ test("logs carry only the 12-char token prefix", async () => {
 });
 
 test("HTTP config: no token needed, https-only API, PORT validation", () => {
+  assert.deepEqual(loadHttpConfig({}), { baseUrl: "https://api.deployvera.com/api", port: 3000, host: "0.0.0.0", resource: "https://mcp.deployvera.com/mcp", authServer: "https://api.deployvera.com" });
   assert.throws(() => loadHttpConfig({ DEPLOYVERA_API_URL: "http://evil.example/api" }));
   assert.throws(() => loadHttpConfig({ PORT: "abc" }));
 });

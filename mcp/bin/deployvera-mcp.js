@@ -13,9 +13,13 @@ Usage: deployvera-mcp [--http] [--help] [--version]
 Modes:
   (default)  stdio, one token from DEPLOYVERA_TOKEN.
   --http     Streamable HTTP (stateless), also DEPLOYVERA_MCP_MODE=http.
+             POST /mcp with "Authorization: Bearer dvp_..." or an OAuth dvo_ token per request;
              listens on PORT (default 3000). DEPLOYVERA_TOKEN is not used.
 
 Environment:
+  DEPLOYVERA_MCP_RESOURCE / DEPLOYVERA_AUTH_SERVER (http) OAuth metadata: resource URL
+                       (default https://mcp.deployvera.com/mcp) and authorization server
+                       (default https://api.deployvera.com).
   DEPLOYVERA_TOKEN     Personal access token (dvp_...), required.
                        Create one in DeployVera panel > Settings > API tokens.
   DEPLOYVERA_API_URL   API base URL (default https://api.deployvera.com/api).
@@ -30,6 +34,8 @@ if (arg === "--version" || arg === "-v") {
   console.log(HELP);
 } else if (httpMode) {
   try {
+    const { port, host, baseUrl, resource, authServer } = loadHttpConfig();
+    const server = await startHttp({ port, host, baseUrl, resource, authServer });
     console.log(`deployvera-mcp ${VERSION} http listening on ${host}:${server.address().port} (api ${new URL(baseUrl).origin})`);
     const stop = () => shutdown(server).then(() => process.exit(0));
     process.once("SIGTERM", stop);

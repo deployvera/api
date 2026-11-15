@@ -1,4 +1,5 @@
 {
+  "name": "deployvera-mcp",
   "license": "MIT",
   "type": "module",
   "bin": {

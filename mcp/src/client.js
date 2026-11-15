@@ -3,8 +3,11 @@ import { VERSION } from "./config.js";
 
 /** API failure already translated into a message that is safe to show an LLM. */
 export class ApiError extends Error {
+  constructor(message, { status = 0, code = null, retryAfter = null, approval = null } = {}) {
     super(message);
     this.name = "ApiError";
+    /** Set on APPROVAL_REQUIRED: { approvalId, approvalUrl, expiresAt, action }. */
+    this.approval = approval;
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
@@ -18,7 +21,23 @@ export function describeApiError(status, body, retryAfterHeader) {
   const retry = Number(retryAfterHeader ?? body?.retryAfterSeconds);
   const retryAfter = Number.isFinite(retry) && retry > 0 ? Math.ceil(retry) : null;
 
+  if (code === "APPROVAL_REQUIRED") {
+    return { code, retryAfter, message: "This action needs the user's approval in the DeployVera panel, but the API did not return an approval link. Ask the user to do it in the panel." };
+  }
+  if (code === "APPROVAL_PENDING") {
+    return { code, retryAfter, message: "Approval is still pending: the user has not approved it yet. Show the user the approval link again, wait for them to confirm, then retry with the same approval_id (check_approval shows the status)." };
+  }
+  if (code === "APPROVAL_DENIED") {
+    return { code, retryAfter, message: "The user denied this action. Do not retry it; ask the user how to proceed." };
+  }
+  if (code === "APPROVAL_EXPIRED") {
+    return { code, retryAfter, message: "The approval expired (approvals last 10 minutes). Call the tool again without approval_id to get a new approval link." };
+  }
+  if (code === "APPROVAL_INVALID") {
+    return { code, retryAfter, message: "This approval_id does not match the request (different project, build, key or token, or it was already used). Call the tool again without approval_id to get a new approval link." };
+  }
   if (code === "PAT_INVALID" || (status === 401 && !code)) {
+    return { code: code || "PAT_INVALID", retryAfter, message: `The DeployVera token is invalid, expired or revoked. Sign in again (OAuth clients do this automatically) or create a new one in ${PANEL_TOKENS} and update DEPLOYVERA_TOKEN.` };
   }
   if (code === "PAT_DISABLED") {
     return { code, retryAfter, message: "Agent access tokens are currently disabled on this DeployVera server." };
@@ -64,6 +83,7 @@ export function describeApiError(status, body, retryAfterHeader) {
 export function createClient({ baseUrl, token, fetch: fetchImpl = globalThis.fetch, timeoutMs = 30_000 }) {
   const origin = new URL(baseUrl).origin;
 
+  async function request(method, path, { query, body, headers } = {}) {
     const url = new URL(baseUrl + path);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined) url.searchParams.set(k, String(v));
     let response;
@@ -77,6 +97,7 @@ export function createClient({ baseUrl, token, fetch: fetchImpl = globalThis.fet
           Accept: "application/json",
           "User-Agent": `deployvera-mcp/${VERSION}`,
           ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(headers || {}),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
@@ -96,11 +117,17 @@ export function createClient({ baseUrl, token, fetch: fetchImpl = globalThis.fet
     }
     if (!response.ok) {
       const info = describeApiError(response.status, parsed, response.headers?.get?.("retry-after"));
+      const a = info.code === "APPROVAL_REQUIRED" && typeof parsed?.approvalId === "string" && typeof parsed?.approvalUrl === "string"
+        ? { approvalId: parsed.approvalId, approvalUrl: parsed.approvalUrl, expiresAt: parsed.expiresAt ?? null, action: parsed.action ?? null }
+        : null;
+      throw new ApiError(info.message, { status: response.status, code: info.code, retryAfter: info.retryAfter, approval: a });
     }
     return parsed ?? {};
   }
 
   return {
     get: (path, query) => request("GET", path, { query }),
+    post: (path, body = {}, headers) => request("POST", path, { body, headers }),
+    delete: (path, headers) => request("DELETE", path, { headers }),
   };
 }

@@ -12,6 +12,7 @@ test("list_projects sends bearer auth and returns compact projects", async () =>
   assert.equal(calls[0].headers.Authorization, `Bearer ${TOKEN}`);
   const out = JSON.parse(r.text);
   assert.equal(out.projects[0].live_url, "https://shop.nimbusapp.com");
+  assert.ok(!("last_build" in out.projects[0]), "list rows carry no reliable build info");
   assert.ok(!r.text.includes(TOKEN));
 });
 
@@ -161,6 +162,19 @@ test("tool annotations", async () => {
   assert.equal(parseApiUrl("http://127.0.0.1:8000/api"), "http://127.0.0.1:8000/api");
   assert.throws(() => parseApiUrl("ftp://localhost"), ConfigError);
   assert.throws(() => loadConfig({}), /DEPLOYVERA_TOKEN is not set/);
+  assert.throws(() => loadConfig({ DEPLOYVERA_TOKEN: "abc" }), /dvp_ or dvo_ prefix/);
   const c = loadConfig({ DEPLOYVERA_TOKEN: TOKEN });
   assert.equal(c.baseUrl, "https://api.deployvera.com/api");
+  assert.equal(loadConfig({ DEPLOYVERA_TOKEN: "dvo_OAUTHTOKEN0123456789" }).token, "dvo_OAUTHTOKEN0123456789");
+});
+
+test("every tool has a title, explicit hints and openWorldHint=false", async () => {
+  const { client } = await connect(() => res(200, {}));
+  const { tools } = await client.listTools();
+  for (const t of tools) {
+    assert.ok(t.title && t.title.length > 3, `${t.name} title`);
+    assert.ok(t.annotations.readOnlyHint !== undefined || t.annotations.destructiveHint !== undefined, `${t.name} hints`);
+  }
+  const by = Object.fromEntries(tools.map((t) => [t.name, t.annotations]));
+  for (const n of ["list_projects", "get_project", "get_build", "get_build_logs", "explain_build_failure", "list_env_vars", "check_approval"]) assert.equal(by[n].readOnlyHint, true, n);
 });

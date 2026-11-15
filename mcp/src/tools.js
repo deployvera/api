@@ -11,6 +11,10 @@ const SHA = /^[0-9a-f]{7,64}$/i;
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const enc = encodeURIComponent;
 
+const approvalId = z
+  .string()
+  .regex(/^apr_[A-Za-z0-9_-]{4,128}$/, "Approval id like apr_...")
+  .optional()
 
 /** Removes anything that looks like a DeployVera token from text. */
 export function redact(text, secrets = []) {
@@ -35,6 +39,23 @@ const fail = (error, secrets = []) => ({
     ),
   }],
 });
+
+const approvalHeaders = (id) => (id ? { "X-DeployVera-Approval": id } : undefined);
+
+/** Tool result (not an error) telling the model to show the approval link and retry with approval_id. */
+function approvalPrompt(approval) {
+  const a = approval.action && typeof approval.action === "object" ? approval.action : null;
+  const what = a ? [a.kind, a.projectName, a.detail].filter((v) => typeof v === "string" && v).join(" / ") : "";
+  const lines = [
+    "Bu işlem için kullanıcı onayı gerekiyor. / This action needs the user's approval.",
+    ...(what ? [`İşlem / Action: ${what}`] : []),
+    `Kullanıcıya şu bağlantıyı göster ve tarayıcıda onaylamasını iste / Show the user this link and ask them to approve in the browser: ${approval.approvalUrl}`,
+    `Son geçerlilik / Expires: ${approval.expiresAt ?? "10 minutes"}`,
+    `Onaylandıktan sonra aynı aracı aynı parametrelerle ve approval_id="${approval.approvalId}" ile tekrar çağır. / After approval, call the same tool again with the same arguments plus approval_id="${approval.approvalId}".`,
+    "Kullanıcı adına kendin onaylamaya çalışma. / Never try to approve on the user's behalf. check_approval shows the status.",
+  ];
+  return { content: [{ type: "text", text: lines.join("\n") }] };
+}
 
 const pick = (row, ...keys) => {
   for (const key of keys) if (row?.[key] !== undefined && row?.[key] !== null) return row[key];
@@ -104,6 +125,7 @@ function tailLines(text, n) {
     title: "List DeployVera projects",
     description:
     inputSchema: {},
+    annotations: { readOnlyHint: true, openWorldHint: false },
   }, async () => {
     const { deployments } = await client.get("/deployments");
     const projects = (Array.isArray(deployments) ? deployments : []).map(compactProject);
@@ -114,6 +136,7 @@ function tailLines(text, n) {
     title: "Get project details",
     description:
     inputSchema: { project_id: projectId },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ project_id }) => {
     const id = enc(project_id);
     const [dep, builds, commit] = await Promise.allSettled([
@@ -141,6 +164,7 @@ function tailLines(text, n) {
       build_id: buildId.optional().describe("Defaults to the latest build."),
       wait_seconds: z.number().int().min(0).max(120).default(0).describe("Poll every 5 s until a terminal state or this many seconds pass (0 = single check)."),
     },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ project_id, build_id, wait_seconds = 0 }) => {
     let build = await fetchBuild(project_id, build_id);
     let waited = 0;
@@ -168,6 +192,7 @@ function tailLines(text, n) {
       tail: z.number().int().min(1).max(1000).default(200).describe("Number of last lines (max 1000)."),
       source: z.enum(["build", "runtime"]).default("build"),
     },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ project_id, build_id, tail = 200, source = "build" }) => {
     if (source === "runtime") {
       const res = await client.get(`/deployments/${enc(project_id)}/logs`, { lines: tail });
@@ -182,6 +207,7 @@ function tailLines(text, n) {
     title: "Explain a failed build",
     description:
     inputSchema: { project_id: projectId, build_id: buildId.optional() },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ project_id, build_id }) => {
     const build = await fetchBuild(project_id, build_id);
     if (!FAILED.has(build.status) && !build.startupWarning) {
@@ -207,6 +233,7 @@ function tailLines(text, n) {
     title: "List environment variable keys",
     description:
     inputSchema: { project_id: projectId },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ project_id }) => {
     const { envs } = await client.get(`/deployments/${enc(project_id)}/envs`);
     const vars = (Array.isArray(envs) ? envs : []).map((e) => ({
@@ -226,10 +253,14 @@ function tailLines(text, n) {
     inputSchema: {
       project_id: projectId,
       commit_sha: z.string().regex(SHA, "Hex commit sha, 7-64 chars").optional().describe("Deploy this commit instead of the branch head."),
+      approval_id: approvalId,
     },
+  }, async ({ project_id, commit_sha, approval_id }) => {
     const id = enc(project_id);
     const before = await latestBuildId(client, project_id).catch(() => null);
     const res = commit_sha
+      ? await client.post(`/deployments/${id}/repository-commits/${enc(commit_sha)}/deploy`, {}, approvalHeaders(approval_id))
+      : await client.post(`/deployments/${id}/deploy`, {}, approvalHeaders(approval_id));
     // The deploy route returns the project row, not the build id: find the new build.
     let newBuild = null;
     for (let attempt = 0; attempt < 4 && !newBuild; attempt++) {
@@ -288,16 +319,40 @@ function tailLines(text, n) {
   tool("delete_env_var", {
     title: "Delete an environment variable",
     description:
+    inputSchema: { project_id: projectId, key: z.string().min(1).describe("Variable name, e.g. DATABASE_URL."), approval_id: approvalId },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, async ({ project_id, key, approval_id }) => {
     const id = enc(project_id);
     const { envs } = await client.get(`/deployments/${id}/envs`);
     const match = (Array.isArray(envs) ? envs : []).find((e) => e.key === key);
     if (!match?.uuid) throw new ApiError(`No environment variable named "${key}". Call list_env_vars to see the keys.`, { status: 404, code: "ENV_NOT_FOUND" });
+    await client.delete(`/deployments/${id}/envs/${enc(match.uuid)}`, approvalHeaders(approval_id));
     return ok({ deleted: key, note: "Redeploy or restart for the removal to take effect." });
   });
 
   tool("rollback", {
     description:
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, async ({ project_id, build_id, approval_id }) => {
     return ok({ triggered: true, project_status: res.deployment?.status ?? null, next: "Call get_build with wait_seconds=120 (no build_id) to follow the rollback." });
+  });
+
+  tool("check_approval", {
+    title: "Check an approval request",
+    description:
+    inputSchema: { approval_id: z.string().regex(/^apr_[A-Za-z0-9_-]{4,128}$/, "Approval id like apr_...").describe("The approval id from the approval link result.") },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ approval_id }) => {
+    const res = await client.get(`/approvals/${enc(approval_id)}/status`);
+    const status = typeof res.status === "string" ? res.status : "unknown";
+    const next = {
+      pending: "Not approved yet. Ask the user to open the approval link, then check again.",
+      approved: "Approved. Call the original tool again with the same arguments and this approval_id.",
+      denied: "The user denied it. Do not retry.",
+      expired: "Expired. Call the original tool again without approval_id for a new link.",
+      used: "Already used by an earlier call.",
+    }[status] ?? "Unknown status. Call the original tool again without approval_id for a new link.";
+    return ok({ approval_id, status, next });
   });
 
   tool("cancel_build", {
