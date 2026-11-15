@@ -117,6 +117,7 @@ import {
   IdempotencyError,
 } from "./lib/idempotency.js";
 import { startFirstBuild } from "./lib/first-build.js";
+import { unlockAfterAccountReauth } from "./lib/account-reauth-unlock.js";
 import { inspectRepository, repositoryBranches } from "./lib/repository-inspection.js";
 import { composeDeploymentsEnabled, ComposeRejectedError } from "./lib/compose-guard.js";
 import { COMPOSE_LIMITS } from "./lib/compose-validator.js";
@@ -1414,7 +1415,6 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
-  try {
     const grant = await mfa.consumeChallenge(req.body.challengeToken);
     const { userId } = grant;
     await mfa.verify(userId, req.body.code);
