@@ -139,6 +139,8 @@ import {
   mirrorAsset as connectorMirrorAsset,
 } from "./lib/connector-pilot.js";
 import {
+  configuredInfrastructureTargetsForPush,
+  pushChangedFiles,
   configuredInfrastructureTargets,
   deploymentHistoryContainsCommit,
   pushCoordinates,
@@ -671,8 +673,23 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
   }
 
   try {
+    const infrastructureTargets = result.matched === 0
+      ? configuredInfrastructureTargetsForPush(push, pushChangedFiles(payload))
+      : [];
+    for (const infrastructureTarget of infrastructureTargets) {
       const key = `github:deploy-delivery:${deliveryId}:infrastructure:${infrastructureTarget}`;
       const accepted = await redisClient.set(key, "processing", { NX: true, EX: 300 });
+      if (accepted !== "OK") { result.duplicates += 1; continue; }
+      try {
+        const queued = await triggerCoolifyDeploy(infrastructureTarget, { source: "PUSH", branch: push.branch });
+        if (queued.ignored) { await redisClient.del(key); continue; }
+        result.queued += 1;
+        await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
+          console.warn(`[github-webhook] altyapı teslimat kaydı uzatılamadı: ${error.message}`);
+        });
+      } catch (error) {
+        await redisClient.del(key).catch(() => {});
+        throw error;
       }
     }
     if (result.failed > 0) {
@@ -1714,27 +1731,18 @@ async function requireAccountReauth(req, res, next) {
   }
 }
 
-/** Şifre politikası durumu ve kullanıcı tercihi. */
-router.get("/password-policy", requireAuth, async (req, res) => {
+
+
   try {
-    const policy = await passwordPolicy(req.user.id);
     res.json({
       status: "ok",
-      ...policy,
-      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
-      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
-      permanent: internalMode(),
-      minLength: await minLengthForUser(req.user.id),
     });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-router.post("/password-policy", requireAuth, async (req, res) => {
   try {
-    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
-    res.json({ status: "ok" });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
@@ -1803,13 +1811,9 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   }
 });
 
-
-});
-
   try {
 });
 
-  try {
 });
 
   try {
@@ -3969,6 +3973,9 @@ const INFRASTRUCTURE_RECOVERY_INTERVAL_MS = boundedInterval(
 
 async function recoverInfrastructurePushes() {
   for (const target of configuredInfrastructureTargets()) {
+    // Yol filtreli yan uygulamalar yalnız ilgili push ile deploy edilir;
+    // her ana dal commit'inde yeniden derlenmesinler.
+    if (target.paths.length > 0) continue;
     try {
       const ownerLogin = target.fullName.split("/", 1)[0];
       const [identity] = await sql`
