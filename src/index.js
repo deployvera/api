@@ -153,6 +153,10 @@ import {
   ProfileError,
 } from "./lib/profile.js";
 import {
+  scanTicketAttachment,
+  validateTicketAttachment,
+  TicketAttachmentError,
+} from "./lib/ticket-attachments.js";
 import {
   createTrialService,
   hasClaimedTrial,
@@ -314,6 +318,7 @@ app.use((req, res, next) => {
   res.header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.header(
     "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, X-Admin-Unlock, X-Admin-Reauth, X-Account-Reauth, Idempotency-Key, X-Upload-Filename",
   );
 
   if (req.method === "OPTIONS") {
@@ -1573,73 +1578,258 @@ const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 
     if (error instanceof ResetError) {
       return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
+    console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
+    res.status(500).json({ status: "Error" });
   }
 });
 
+/** Oturum içinden şifre değiştirme — mevcut şifre isteniyor. */
+router.post("/change-password", requireAuth, reqBody(["currentPassword", "password"]), async (req, res) => {
   try {
+    await changePassword(req.user.id, req.body.currentPassword, req.body.password);
+    // Bu oturum da düştü; panel yeniden giriş isteyecek.
+    clearRefreshCookie(res);
+    res.json({ status: "Password changed" });
   } catch (error) {
+    if (error instanceof ResetError) {
+      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+// Veritabanı parolası/oturumu gibi sır erişimleri, kısa ömürlü access tokena
+// ek olarak yakın zamanda girilmiş hesap parolasını (ve açıksa MFA'yı) ister.
+const accountReauthLimiter = rateLimit({
+  // Admins frequently authorize several independent secret/environment
+  // changes in one session. Keep a finite ceiling while leaving customer
+  // brute-force limits unchanged.
+  name: "account-reauth", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 900,
+  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
 
+function canonicalSensitiveReadScope(method, path) {
+  if (String(method).toUpperCase() !== "GET") return null;
+  if (/^\/managed-databases\/[^/?#]+\/logs$/.test(String(path))) return String(path);
+  return match ? `/deployments/${match[1]}/sensitive-logs` : null;
+}
+
+function normalizeRequestedScope(body, { adminAction = false } = {}) {
+  const method = String(body?.method || "").toUpperCase();
+  const path = String(body?.path || "");
+  const methods = adminAction
+    ? new Set(["POST", "PUT", "PATCH", "DELETE"])
+    : new Set(["GET", "POST", "PATCH", "DELETE"]);
+  const allowedPath = adminAction
+    ? path.startsWith("/admin/") && path !== "/admin/reauth"
+    : ACCOUNT_REAUTH_PATH.test(path);
+  if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
+    throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
+  }
+  const sensitiveReadPath = canonicalSensitiveReadScope(method, path);
+  return { method, path: sensitiveReadPath || path, reusable: Boolean(sensitiveReadPath) };
+}
 
 router.post(
+  "/account/reauth",
+  requireAuth,
+  accountReauthLimiter,
+  reqBody(["password", "method", "path"]),
   async (req, res) => {
     try {
+      if (!await verifyCurrentPassword(req.user.id, req.body.password)) {
+        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
+      const state = await mfa.getState(req.user.id);
+      const mfaVerified = !internalMode() && state.enabled;
+      let mfaResult = null;
+      if (mfaVerified) {
+        if (!req.body.code) {
+          return res.status(400).json({ status: "Authenticator code required", code: "MFA_INVALID" });
+        }
+        mfaResult = await mfa.verify(req.user.id, req.body.code);
+      }
+
+      const scope = normalizeRequestedScope(req.body);
+      const grant = scope.reusable
+        ? await mfa.grantAccountReadReauth(req.user.id, scope.method, scope.path)
+        : await mfa.grantAccountReauth(req.user.id, scope.method, scope.path);
+      const adminUnlock = await unlockAfterAccountReauth(req.user.id, {
+        mfaVerified, requested: req.body.unlockAdmin === true,
+      }, {
+        roleOf: async (userId) => (await sql`SELECT auth_user_role(${userId})`)[0]?.auth_user_role,
+        internalMode,
+        grantUnlock: (userId) => mfa.grantUnlock(userId),
+        revokeUnlock: (userId) => mfa.revokeUnlock(userId),
+        audit: () => {
+          req.admin = { id: req.user.id };
+          return admin.logAdmin(req, "ADMIN_UNLOCK", { detail: { method: mfaResult?.method, via: "ACCOUNT_REAUTH" } });
+        },
+      });
+      res.json({
+        status: "ok", mfaRequired: state.enabled, reusable: scope.reusable, ...grant,
+        ...(adminUnlock ? { adminUnlock } : {}),
       });
     } catch (error) {
+      if (error instanceof mfa.MfaError || error instanceof ResetError) {
+        return res.status(400).json({ status: error.message, code: error.code });
       }
+      console.error("[auth] hesap yeniden doğrulaması başarısız:", error);
+      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
     }
   },
 );
 
+async function requireAccountReauth(req, res, next) {
+  // Kişisel erişim anahtarı (PAT) etkileşimsizdir: kapsamı, oturum açıkken kullanıcı
+  // tarafından bilinçli verilmiştir ve izin listesiyle sınırlıdır. Yeniden doğrulama
+  // (parola/MFA) başlığı ajanlar için üretilemez; yönetici hesapları zaten
+  // requirePrivilegedAccountUnlock ile ayrıca kilitlidir.
+  if (req.pat) return next();
   try {
+    const scope = admin.actionScope(req);
+    const sensitiveReadPath = canonicalSensitiveReadScope(scope.method, scope.path);
+    const accepted = sensitiveReadPath
+      ? await mfa.checkAccountReadReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          sensitiveReadPath,
+        )
+      : await mfa.consumeAccountReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          scope.path,
+        );
+    if (accepted) return next();
+    return res.status(401).json({
+      status: "Recent account verification required",
+      code: "ACCOUNT_REAUTH_REQUIRED",
+    });
   } catch (error) {
+    console.error("[auth] hesap onayı doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
   }
+}
 
+/** Şifre politikası durumu ve kullanıcı tercihi. */
+router.get("/password-policy", requireAuth, async (req, res) => {
   try {
+    const policy = await passwordPolicy(req.user.id);
+    res.json({
+      status: "ok",
+      ...policy,
+      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
+      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
+      permanent: internalMode(),
+      minLength: await minLengthForUser(req.user.id),
     });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+router.post("/password-policy", requireAuth, async (req, res) => {
   try {
+    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
+    res.json({ status: "ok" });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-
-
-  }
-}
-
-}
-
+router.get("/security-notices", requireAuth, rateLimit({
+  name: "customer-security-notices", max: 30, windowSeconds: 60, keyFrom: req => req.user.id,
+}), async (req, res) => {
+  res.set("Cache-Control", "no-store");
   try {
-  } catch (error) {
+    const notices = await withUser(req.user.id, tx => tx`
+      SELECT d.id AS "deploymentId", d.name AS "deploymentName", n.state,
+             n.detected_at AS "detectedAt", n.updated_at AS "updatedAt",
+             CASE WHEN n.advisory_reviewed_at >= n.detected_at THEN
+               jsonb_build_object('cve', n.advisory_cve, 'component', n.advisory_component,
+                                  'fixedVersion', n.advisory_fixed_version)
+             END AS advisory
+      FROM deployment_security_notices n
+      JOIN deployments d ON d.id = n.deployment_id
+      WHERE d.user_id = ${req.user.id}
+        AND (n.state <> 'RESOLVED' OR n.updated_at > now() - interval '7 days')
+      ORDER BY (n.state = 'RESOLVED'), n.updated_at DESC, d.id
+      LIMIT 20`);
+  } catch {
+    res.status(503).json({ code: "SECURITY_NOTICES_UNAVAILABLE" });
   }
 });
 
+router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
+  res.set("Cache-Control","no-store");
+  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
+});
+
+  }
+
+});
+});
+
+/** Public campaign capacity; contains no customer identity. */
+router.get("/design-partner-pilot", async (_req, res) => {
   try {
-    });
+    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
   } catch (error) {
+    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
+  }
+});
+
+router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
+  try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
+    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
+      projectName: String(req.body.projectName || "").trim(),
+      repoUrl: String(req.body.repoUrl || "").trim(),
+      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
+      targetLaunchDate: req.body.targetLaunchDate || null,
+    });
+    res.status(201).json({ status: "Design partner pilot started", ...result });
+  } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
     }
+    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
+    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
+    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
 
 
+});
 
+  try {
+});
 
+  try {
+});
 
+  try {
+});
 
+/** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
+// Herkese açık abonelikten çıkış: imzalı bağlantı (HMAC) olmadan işlem yapılmaz.
+// RFC 8058 tek tık için POST; e/t sorgu dizgesinde gelir.
+const newsletterUnsubscribeLimiter = rateLimit({ name: "newsletter-unsubscribe", max: 30, windowSeconds: 3600, keyFrom: clientIp });
+router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req, res) => {
+  const email = normalizeNewsletterEmail(req.query.e ?? req.body?.email);
+  const token = String(req.query.t ?? req.body?.token ?? "");
+  if (!email || !verifyUnsubscribeToken(email, token, process.env.SESSION_SECRET)) {
+    return res.status(400).json({ status: "Invalid unsubscribe link", code: "UNSUBSCRIBE_INVALID" });
+  }
+  await newsletter.unsubscribe(email);
+  return res.json({ status: "Unsubscribed" });
+});
 
+const uuidParam = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -2184,12 +2374,8 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
   try {
     await completeIyzicoCheckout(body.token, {});
   } catch (error) {
-    console.error("[iyzico] webhook işlenemedi:", error.message);
-    // Geçici sağlayıcı/veritabanı arızasında 5xx dönmeliyiz ki iyzico
-    // bildirimi tekrar denesin. İmzasız/bilinmeyen olaylar yukarıda 200'dür.
     return res.status(503).json({ status: "Webhook processing deferred", code: "WEBHOOK_RETRY" });
   }
-  return res.sendStatus(200);
 });
 
 /** Ayrı Veritabanları ekranındaki bütün harici bağlantılar. */
@@ -2273,8 +2459,27 @@ router.get("/services/:id/managed-databases", requireAuth, async (req, res) => {
     managedDatabaseErrorResponse(res, error);
   }
 });
-    try {
 
+router.post(
+  "/services/:id/managed-databases",
+  requireAuth,
+  requirePrivilegedAccountUnlock,
+  managedDatabaseCreateLimiter,
+  reqBody(["name", "engine"]),
+  async (req, res) => {
+    try {
+      const database = await createManagedDatabase(resourceUserId(req), req.params.id, req.body);
+      res.status(201).json({ status: "Database provisioning started", database });
+    } catch (error) {
+      managedDatabaseErrorResponse(res, error);
+    }
+  },
+);
+
+router.get("/managed-databases/:id/logs", requireAuth, requirePrivilegedAccountUnlock,
+  requireAccountReauth, rateLimit({ name: "database-log-read", max: 60, windowSeconds: 600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try { res.json({ status: "ok", ...(await managedDatabaseLogs(resourceUserId(req), req.params.id, req.query.lines)) }); }
     catch (error) { managedDatabaseErrorResponse(res, error); }
   });
 
@@ -3421,6 +3626,10 @@ const ticketReplyLimiter = rateLimit({
   name: "ticket-reply", max: 30, windowSeconds: 600,
   keyFrom: (req) => `${req.user.id}:${req.params.id}`,
 });
+const ticketAttachmentLimiter = rateLimit({
+  name: "ticket-attachment", max: 20, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${req.params.id}`,
+});
 
 router.get("/tickets", requireAuth, async (req, res) => {
   try {
@@ -3460,6 +3669,56 @@ router.get("/tickets/:id", requireAuth, async (req, res) => {
     res.status(500).json({ status: "Error", code: "TICKET_UNAVAILABLE" });
   }
 });
+
+router.get("/tickets/:id/attachments/:attachmentId", requireAuth, async (req, res) => {
+  try {
+    const attachment = await findCustomerAttachment(req.user.id, req.params.id, req.params.attachmentId);
+    if (!attachment) return res.status(404).json({ status: "Attachment not found", code: "ATTACHMENT_NOT_FOUND" });
+    res.set("Cache-Control", "private, no-store");
+    res.set("X-Content-Type-Options", "nosniff");
+    res.attachment(attachment.filename);
+    res.type(attachment.mime_type);
+    res.send(attachment.content);
+  } catch (error) {
+    console.error("[tickets] ek okunamadı", error);
+    res.status(500).json({ status: "Error", code: "ATTACHMENT_UNAVAILABLE" });
+  }
+});
+
+router.post(
+  "/tickets/:id/messages/:messageId/attachments",
+  requireAuth,
+  ticketAttachmentLimiter,
+  express.raw({ type: "application/octet-stream", limit: "5mb" }),
+  async (req, res) => {
+    try {
+      let filename;
+      try {
+        filename = decodeURIComponent(req.get("X-Upload-Filename") || "");
+      } catch {
+        throw new TicketAttachmentError("ATTACHMENT_NAME_INVALID", "Dosya adı geçersiz");
+      }
+      const metadata = validateTicketAttachment({
+        filename,
+        buffer: req.body,
+      });
+      const scan = await scanTicketAttachment(req.body);
+      const attachment = await addCustomerAttachment(
+        req.user.id,
+        req.params.id,
+        req.params.messageId,
+        { ...metadata, scanEngine: scan.engine, buffer: req.body },
+      );
+      res.status(201).json({ status: "Attachment uploaded", attachment });
+    } catch (error) {
+      if (error instanceof TicketAttachmentError) {
+        return res.status(error.status).json({ status: error.message, code: error.code });
+      }
+      console.error("[tickets] ek yüklenemedi", error);
+      res.status(500).json({ status: "Error", code: "ATTACHMENT_UPLOAD_FAILED" });
+    }
+  },
+);
 
 router.post(
   "/tickets/:id/replies",
@@ -3794,6 +4053,13 @@ function scheduleAutoDeployRecovery() {
   setInterval(() => void recoverCustomers(), AUTO_DEPLOY_RECOVERY_INTERVAL_MS);
   setInterval(() => void recoverInfrastructure(), INFRASTRUCTURE_RECOVERY_INTERVAL_MS);
 }
+
+app.use((error, _req, res, next) => {
+  if (error?.type === "entity.too.large") {
+    return res.status(413).json({ status: "Dosya 5 MB sınırını aşıyor", code: "ATTACHMENT_TOO_LARGE" });
+  }
+  return next(error);
+});
 
 // Tüm arayüzlerde dinliyoruz ki panele başka bir cihazdan (Tailscale, yerel
 // ağ) bakılabilsin. Dışarı açılma kararı ağ katmanının işi, uygulamanın değil.
