@@ -1,4 +1,5 @@
 import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
+import { shouldMailAdmin } from "./lib/admin-mail-policy.js";
 import { reserveAuthMail, recordAuthMailFailure, reserveNewsletterConfirmMail } from "./lib/auth-mail-guard.js";
 import { checkEmailDomain } from "./lib/email-domain.js";
 import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
@@ -454,11 +455,14 @@ app.get(/^\/api\/connector\/git\/repo\.git\/(.+)$/, async (req, res) => {
 app.use(/^\/api\/deployments\/[^/]+\/workspace$/, requireAuth, express.json({limit:"8mb"}));
 app.use(express.json({ limit: "64kb" }));
 app.use(userActivityMiddleware);
+// Sunucu/sağlayıcı hata kodlarını (5xx) kullanıcıya yanıt verilirken yöneticiye de gönder. Bildirim
 // aynı isteğin hata yanıtından tetiklenir; tekrar deneme zamanlayıcısına bağlı
 // değildir ve e-postaya ham sağlayıcı metni/secret eklenmez.
 app.use((req, res, next) => {
   const sendJson = res.json.bind(res);
   res.json = (body) => {
+    // Yalnızca sunucu/sağlayıcı arızaları (5xx) yöneticiye bildirilir; 4xx beklenen sonuçtur (bkz. admin-mail-policy.js).
+    if (body && shouldMailAdmin(res.statusCode, body.code)) {
     }
     return sendJson(body);
   };
@@ -1736,18 +1740,27 @@ async function requireAccountReauth(req, res, next) {
   }
 }
 
-
-
+/** Şifre politikası durumu ve kullanıcı tercihi. */
+router.get("/password-policy", requireAuth, async (req, res) => {
   try {
+    const policy = await passwordPolicy(req.user.id);
     res.json({
       status: "ok",
+      ...policy,
+      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
+      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
+      permanent: internalMode(),
+      minLength: await minLengthForUser(req.user.id),
     });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+router.post("/password-policy", requireAuth, async (req, res) => {
   try {
+    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
+    res.json({ status: "ok" });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
@@ -1816,18 +1829,9 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   }
 });
 
-
-
-
-});
-
   try {
 });
 
-  try {
-});
-
-  try {
 });
 
 /** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */

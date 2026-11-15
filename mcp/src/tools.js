@@ -261,6 +261,7 @@ function tailLines(text, n) {
   tool("deploy", {
     title: "Deploy a project",
     description:
+      "Starts a deployment of the project's configured branch (latest commit), or of a specific commit when commit_sha is given. Only code already pushed to Git is deployed. commit_sha requires a connected Git provider (GitHub/GitLab/Gitea app). Fails with BUILD_IN_PROGRESS while a build is running. If the user's connection requires approval for deploys, it returns an approval link and approval_id instead of deploying; passing an approved approval_id performs the deploy.",
     inputSchema: {
       project_id: projectId,
       commit_sha: z.string().regex(SHA, "Hex commit sha, 7-64 chars").optional().describe("Deploy this commit instead of the branch head."),

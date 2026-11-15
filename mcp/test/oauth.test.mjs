@@ -106,6 +106,12 @@ test("approval error codes map to clear messages", async () => {
   }
 });
 
+test("COMMIT_DEPLOY_UNSUPPORTED maps to a clear message", async () => {
+  const { call } = await connect(() => res(409, { code: "COMMIT_DEPLOY_UNSUPPORTED" }));
+  assert.ok(r.isError);
+  assert.match(r.text, /public repository source.*without commit_sha/);
+});
+
 test("check_approval reads /approvals/:id/status", async () => {
   const { call, calls } = await connect(() => res(200, { status: "approved" }));
   const r = await call("check_approval", { approval_id: "apr_abc123" });

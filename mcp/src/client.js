@@ -66,6 +66,9 @@ export function describeApiError(status, body, retryAfterHeader) {
   if (status === 404) {
     return { code: code || "NOT_FOUND", retryAfter, message: `Not found${detail ? ` (${detail})` : ""}. Check the project_id / build_id; call list_projects to see valid project ids.` };
   }
+  if (code === "COMMIT_DEPLOY_UNSUPPORTED") {
+    return { code, retryAfter, message: "This project cannot deploy a specific commit (public repository source); deploy without commit_sha to build the branch head." };
+  }
   if (code === "BUILD_IN_PROGRESS") {
     return { code, retryAfter, message: "A build is already in progress for this project. Call get_build with wait_seconds to follow it instead of starting another." };
   }
