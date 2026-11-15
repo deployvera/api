@@ -22,6 +22,9 @@
       "registryType": "npm",
       "identifier": "deployvera-mcp",
       "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
       "environmentVariables": [
         {
           "name": "DEPLOYVERA_TOKEN",
@@ -31,4 +34,3 @@
         }
       ]
     }
-}

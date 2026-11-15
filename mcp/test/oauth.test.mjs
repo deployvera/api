@@ -25,6 +25,7 @@ test("PRM served at both well-known paths", async () => {
         resource: "https://mcp.deployvera.com/mcp",
         authorization_servers: ["https://api.deployvera.com"],
         bearer_methods_supported: ["header"],
+        resource_documentation: "https://github.com/deployvera/deployvera-mcp",
       });
     }
   } finally { await h.close(); }

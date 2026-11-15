@@ -3,6 +3,7 @@
   "license": "MIT",
   "type": "module",
   "bin": {
+    "deployvera-mcp": "bin/deployvera-mcp.js"
   },
   "main": "./src/server.js",
   "files": [
