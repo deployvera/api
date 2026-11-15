@@ -5,8 +5,29 @@ import { encrypt, decrypt } from "../config/crypto.js";
 import { withUser } from "./db-context.js";
 import { findAuthorizedRepository, grantRevocationRequest } from "./github-authorization.js";
 import { installationAuthorizationUrl } from "./github-installation.js";
+import {
+  GitHubError, githubRequest, assertPublicRepository, publicRepositoryCommits, toCommit,
+  networkFailure, httpFailure, configureGitHubRuntime, githubRuntimeConfig, forgetGitHubScope,
+  runInBackground,
+} from "./github-api.js";
+
+export { GitHubError, assertPublicRepository, runInBackground };
 
 dotenv.config();
+// Kendi GitHub bütçemiz Redis'te sayılır; Redis yoksa süreç içi sayaca düşer.
+configureGitHubRuntime({ redis: redisClient });
+
+const userScope = (userId) => `user:${userId}`;
+/** Kullanıcıya ait istek: bütçe/eşzamanlılık/soğuma kullanıcı kapsamında uygulanır. */
+async function gh(userId, path, token, options = {}) {
+  try {
+    return await githubRequest(path, token, { ...options, scope: token ? userScope(userId) : "anon" });
+  } catch (error) {
+    // Belirteç geçersizse eski yetki listesi de geçersizdir.
+    if (error instanceof GitHubError && error.code === "GITHUB_RECONNECT_REQUIRED") invalidateRepositories(userId);
+    throw error;
+  }
+}
 
 const CLIENT_ID = process.env.GITHUB_CLIENT_ID || "";
 const CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || "";
@@ -21,17 +42,31 @@ export const isConfigured = () => Boolean(CLIENT_ID && CLIENT_SECRET && CALLBACK
 export const installUrl = () => APP_SLUG ? `https://github.com/apps/${encodeURIComponent(APP_SLUG)}/installations/new` : null;
 
 async function exchange(params) {
+  const path = "/login/oauth/access_token";
   let response;
   try {
+    response = await fetch(`https://github.com${path}`, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, ...params }),
       signal: AbortSignal.timeout(15_000),
     });
   } catch (error) {
+    throw networkFailure(path, error);
   }
   const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const failure = httpFailure({ path, response, payload, authenticated: false });
+    if (failure.code === "GITHUB_RATE_LIMITED" || response.status >= 500) throw failure;
+  }
   if (!response.ok || payload.error || !payload.access_token) {
+    // Yenileme belirteci geçersiz/iptal/süresi dolmuşsa kullanıcı yeniden bağlanmalıdır.
+    const refreshRejected = params.grant_type === "refresh_token" && payload.error === "bad_refresh_token";
+    throw new GitHubError(
+      refreshRejected ? "GITHUB_RECONNECT_REQUIRED" : "GITHUB_OAUTH_FAILED",
+      payload.error_description || payload.error || "OAuth exchange failed",
+      response.status,
+    );
   }
   return payload;
 }
@@ -92,7 +127,9 @@ export async function completeOAuth(code, state, expectedUserId) {
     throw new GitHubError("GITHUB_STATE_INVALID");
   }
   const tokens = await exchange({ code, redirect_uri: CALLBACK_URL });
+  const account = await gh(userId, "/user", tokens.access_token);
   await saveConnection(userId, tokens, account);
+  invalidateRepositories(userId); // yeni bağlantı/kurulum değişikliği hemen görünsün
   return userId;
 }
 
@@ -123,9 +160,31 @@ export async function status(userId) {
   };
 }
 
+const MIN_REFRESH_MS = 15_000;
+const REPO_CACHE_MAX_USERS = 2000;
+const repoCache = new Map(); // userId -> { value, expires, loadedAt }
+const repoInflight = new Map(); // userId -> Promise (aynı anda tek listeleme)
+const repoGeneration = new Map(); // userId -> iptal sayacı (yarım kalmış yüklemenin yazmasını engeller)
+let generationCounter = 0;
+const copyRepositories = (list) => list.map((repo) => ({ ...repo }));
+
+/** Bağlantı/kurulum değiştiğinde ya da yetki hatasında kullanıcının önbelleğini siler. */
+export function invalidateRepositories(userId) {
+  const key = String(userId);
+  repoCache.delete(key);
+  repoInflight.delete(key);
+  if (repoGeneration.size >= REPO_CACHE_MAX_USERS * 2) repoGeneration.delete(repoGeneration.keys().next().value);
+  generationCounter += 1; // genel artan sayaç: silinen kayıt eski bir değere geri dönemez
+  repoGeneration.set(key, generationCounter);
+  forgetGitHubScope(userScope(userId));
+}
+
+async function fetchRepositories(userId) {
   const { token } = await validToken(userId);
   const installations = [];
   for (let page = 1; page <= 10; page += 1) {
+    const installationResult = await gh(
+      userId,
       `/user/installations?per_page=100&page=${page}`,
       token,
     );
@@ -137,6 +196,8 @@ export async function status(userId) {
   const groups = await Promise.all(installations.map(async (installation) => {
     const repositories = [];
     for (let page = 1; page <= 10; page += 1) {
+      const result = await gh(
+        userId,
         `/user/installations/${installation.id}/repositories?per_page=100&page=${page}`,
         token,
       );
@@ -158,7 +219,50 @@ export async function status(userId) {
   return groups.flat().sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
 
+/**
+ * Yetkili depo listesi KULLANICI BAŞINA kısa süre (varsayılan 120 sn) önbelleğe alınır;
+ * eşzamanlı çağıranlar tek listelemeyi paylaşır. İptal/yetki kaybı en geç TTL içinde
+ * etkili olur; bağlantı kesme, yeniden bağlanma ve 401 hemen önbelleği siler.
+ */
+export async function listRepositories(userId, { fresh = false } = {}) {
+  const key = String(userId);
+  const hit = repoCache.get(key);
+  if (!fresh && hit && hit.expires > Date.now()) return copyRepositories(hit.value);
+  // `fresh` önbelleği atlar ama sürmekte olan taramaya katılır: eşzamanlı çağrılar tek tarama paylaşır.
+  let flight = repoInflight.get(key);
+  if (!flight) {
+    const generation = repoGeneration.get(key) ?? 0;
+    const load = (async () => {
+      try {
+        const value = await fetchRepositories(userId);
+        if ((repoGeneration.get(key) ?? 0) === generation) {
+          if (repoCache.size >= REPO_CACHE_MAX_USERS) repoCache.delete(repoCache.keys().next().value);
+          const loadedAt = Date.now();
+          repoCache.set(key, { value, loadedAt, expires: loadedAt + githubRuntimeConfig().repoCacheTtlSeconds * 1000 });
+        }
+        return value;
+      } catch (error) {
+        if (error instanceof GitHubError && ["GITHUB_RECONNECT_REQUIRED", "GITHUB_NOT_CONNECTED"].includes(error.code)) {
+          invalidateRepositories(userId);
+        }
+        throw error;
+      } finally {
+        if (repoInflight.get(key) === load) repoInflight.delete(key);
+      }
+    })();
+    flight = load;
+    repoInflight.set(key, load);
+  }
+  return copyRepositories(await flight);
+}
+
 export async function assertRepositoryAccess(userId, repoUrl) {
+  let repo = findAuthorizedRepository(await listRepositories(userId), repoUrl);
+  const loadedAt = repoCache.get(String(userId))?.loadedAt ?? 0;
+  // Depo yeni eklenmiş olabilir: önbellek 15 sn'den eskiyse bir kez tazele (kullanıcı başına sınırlı).
+  if (!repo && Date.now() - loadedAt >= MIN_REFRESH_MS) {
+    repo = findAuthorizedRepository(await listRepositories(userId, { fresh: true }), repoUrl);
+  }
   if (!repo) {
     throw new GitHubError(
       "GITHUB_REPO_FORBIDDEN",
@@ -168,12 +272,73 @@ export async function assertRepositoryAccess(userId, repoUrl) {
   return repo;
 }
 
+/** Bağlı hesap varsa belirteci, yoksa null döndürür (herkese açık depolarda hız sınırını yükseltmek için). */
+async function optionalToken(userId) {
   try {
-  }
-  }
+    return (await validToken(userId)).token;
+  } catch (error) {
+    if (!(error instanceof GitHubError)) throw error;
+    return null;
   }
 }
 
+/** Read only package.json for a repository the caller can deploy. */
+export async function readPackageManifest(userId, repoUrl, branch, publicRepository = false) {
+  let repository;
+  let token = null;
+  if (publicRepository) {
+    token = await optionalToken(userId);
+  } else {
+    ({ token } = await validToken(userId));
+    repository = await assertRepositoryAccess(userId, repoUrl);
+  }
+  const path = String(repository.full_name || repository.fullName || "").split("/").map(encodeURIComponent).join("/");
+  if (!path) throw new GitHubError("GITHUB_REPO_FORBIDDEN");
+  let file;
+  try {
+    file = await gh(userId, `/repos/${path}/contents/package.json?ref=${encodeURIComponent(String(branch || repository.default_branch || "main"))}`, token, { notFoundCode: "GITHUB_FILE_NOT_FOUND" });
+  } catch (error) {
+    if (error instanceof GitHubError && error.code === "GITHUB_FILE_NOT_FOUND") return null;
+    throw error;
+  }
+  const encoded = String(file?.content || "").replace(/\s/g, "");
+  if (file?.encoding !== "base64" || encoded.length > 180_000) return null;
+  try { return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")); }
+  catch { throw new GitHubError("GITHUB_MANIFEST_INVALID", "package.json geçerli JSON değil"); }
+}
+
+/**
+ * Bounded root listing + single-file reads (raw contents payloads; decoded in repository-inspection.js) for deployment detection. Authorization is identical to
+ * readPackageManifest; the returned reader only ever requests regular files in the repository root.
+ */
+export async function readRepositoryRoot(userId, repoUrl, branch, publicRepository = false) {
+  let repository;
+  let token = null;
+  if (publicRepository) {
+    token = await optionalToken(userId);
+  } else {
+    ({ token } = await validToken(userId));
+    repository = await assertRepositoryAccess(userId, repoUrl);
+  }
+  const path = String(repository.full_name || repository.fullName || "").split("/").map(encodeURIComponent).join("/");
+  if (!path) throw new GitHubError("GITHUB_REPO_FORBIDDEN");
+  const ref = encodeURIComponent(String(branch || repository.default_branch || "main"));
+  const optional = async (suffix) => {
+    try { return await gh(userId, `/repos/${path}/contents${suffix}?ref=${ref}`, token, { notFoundCode: "GITHUB_FILE_NOT_FOUND" }); }
+    catch (error) {
+      if (error instanceof GitHubError && error.code === "GITHUB_FILE_NOT_FOUND") return null;
+      throw error;
+    }
+  };
+  const listing = await optional("");
+  const entries = (Array.isArray(listing) ? listing : []).slice(0, 1000)
+    .map((item) => ({ name: String(item?.name ?? ""), type: String(item?.type ?? ""), size: item?.size }));
+  const readFile = async (name) => {
+    const file = await optional(`/${encodeURIComponent(name)}`);
+    return Array.isArray(file) || file?.type !== "file" ? null : file;
+  };
+  return { entries, readFile };
+}
 
 /** Bağlı GitHub deposunun dal geçmişindeki son commit'leri döndürür. */
 export async function listRepositoryCommits(userId, repoUrl, branch, limit = 50) {
@@ -184,13 +349,34 @@ export async function listRepositoryCommits(userId, repoUrl, branch, limit = 50)
     sha: String(branch || repo.defaultBranch || "main"),
     per_page: String(Math.min(100, Math.max(1, Number(limit) || 50))),
   });
+  const payload = await gh(
+    userId,
     `/repos/${repoPath}/commits?${query}`,
     token,
   );
   return (Array.isArray(payload) ? payload : []).map(toCommit).filter((entry) => entry.sha);
 }
 
+/**
+ * Herkese açık GitHub deposunun commit'leri. Kullanıcının bağlı GitHub hesabı
+ * varsa yalnız hız sınırı için (5000/saat) kullanılır; yoksa anonim (60/saat).
+ */
+export async function listPublicRepositoryCommits(userId, repoUrl, branch, limit = 50) {
+  let token = null;
+  try {
+    ({ token } = await validToken(userId));
+  } catch (error) {
+    if (!(error instanceof GitHubError)) throw error;
+  }
+  return publicRepositoryCommits(repoUrl, branch, limit, token, token ? { scope: userScope(userId) } : {});
+}
+
 /** Bağlı GitHub deposundaki dalları native seçim alanı için listeler. */
+export async function listRepositoryBranches(userId, repoUrl, publicRepository = false) {
+  const token = publicRepository ? await optionalToken(userId) : (await validToken(userId)).token;
+  const repo = publicRepository
+    : await assertRepositoryAccess(userId, repoUrl);
+  const repoPath = (repo.fullName || repo.full_name).split("/").map(encodeURIComponent).join("/");
   const branches = [];
   for (let page = 1; page <= 10; page += 1) {
     const batch = Array.isArray(payload) ? payload : [];
@@ -206,13 +392,27 @@ export async function repositoryCommit(userId, repoUrl, ref) {
   const { token } = await validToken(userId);
   const repo = await assertRepositoryAccess(userId, repoUrl);
   const repoPath = repo.fullName.split("/").map(encodeURIComponent).join("/");
+  const payload = await gh(
+    userId,
     `/repos/${repoPath}/commits/${encodeURIComponent(ref)}`,
     token,
   );
   return toCommit(payload);
 }
 
-  const { token } = await validToken(userId);
+/** Otomatik deploy uzlaştırıcısı (arka plan payı) için dalın güncel commit'ini tek API çağrısıyla okur. */
+export function branchHeadCommit(userId, repoUrl, branch) {
+  return runInBackground(async () => {
+    const repository = await assertRepositoryAccess(userId, repoUrl);
+    const { token } = await validToken(userId);
+    const repoPath = repository.fullName.split("/").map(encodeURIComponent).join("/");
+    const payload = await gh(
+      userId,
+      `/repos/${repoPath}/commits/${encodeURIComponent(String(branch || "main"))}`,
+      token,
+    );
+    return toCommit(payload);
+  });
 }
 
 async function revokeAuthorization(accessToken) {
@@ -234,6 +434,7 @@ async function revokeAuthorization(accessToken) {
 }
 
 export async function disconnect(userId) {
+  invalidateRepositories(userId);
   const row = await connection(userId);
   if (!row) return;
   const accessToken = decrypt(row.access_token, "github_connections.access_token");
@@ -246,4 +447,5 @@ export async function disconnect(userId) {
     WHERE source_provider = 'GITHUB'
   `);
   await withUser(userId, (tx) => tx`DELETE FROM github_connections`);
+  invalidateRepositories(userId);
 }

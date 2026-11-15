@@ -1,0 +1,127 @@
+{
+  "contexts": {
+    "REGISTER": [
+      "terms-of-service",
+      "privacy-policy",
+      "kvkk-notice"
+    ],
+    "SERVICE_FREE": [
+      "terms-of-service",
+      "acceptable-use"
+    ],
+    "SERVICE_PAID": [
+      "terms-of-service",
+      "acceptable-use",
+      "distance-sales-agreement",
+      "pre-information-form"
+    ]
+  },
+  "documents": [
+    {
+      "slug": "terms-of-service",
+      "title": "Kullanıcı Sözleşmesi",
+      "updated": "15 Eylül 2026",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    },
+    {
+      "slug": "privacy-policy",
+      "title": "Gizlilik Politikası",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    },
+    {
+      "slug": "kvkk-notice",
+      "title": "KVKK Aydınlatma Metni",
+      "updated": "15 Eylül 2026",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    },
+    {
+      "slug": "distance-sales-agreement",
+      "title": "Mesafeli Satış Sözleşmesi",
+      "updated": "1 Eylül 2026",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    },
+    {
+      "slug": "refund-policy",
+      "title": "İptal ve İade Koşulları",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    },
+    {
+      "slug": "delivery-and-provisioning",
+      "title": "Dijital Teslimat ve Kurulum Koşulları",
+      "updated": "10 Eylül 2026",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    },
+    {
+      "slug": "pre-information-form",
+      "title": "Mesafeli Satış Ön Bilgilendirme Formu",
+      "updated": "10 Eylül 2026",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    },
+    {
+      "slug": "cookie-policy",
+      "title": "Çerez Politikası",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    },
+    {
+      "slug": "sla",
+      "title": "Hizmet Seviyesi Hedefleri",
+      "updated": "1 Eylül 2026",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    },
+    {
+      "slug": "acceptable-use",
+      "title": "Kabul Edilebilir Kullanım Politikası",
+      "sections": [
+        {
+          "body": [
+          ]
+        }
+      ],
+    }
+  ]
+}

@@ -1,15 +1,75 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from './source-location.js';
 const source=fs.readFileSync(new URL('./deployments.js',import.meta.url),'utf8');
 class DeployError extends Error {constructor(code,message){super(message);this.code=code;}}
+const creationSource = source.slice(source.indexOf('export function normalizeCreationBuildPack'), source.indexOf('\nasync function internalGiteaAllowed')).replace('export ', '');
+const creation = runInNewContext(creationSource + '\nnormalizeCreationBuildPack', { DeployError, BUILD_PACKS: new Set(['nixpacks','railpack','static','dockerfile']) });
+for (const pack of ['dockercompose', 'unknown', '', null, {}]) assert.throws(() => creation(pack), { code: 'BUILD_SETTINGS_UNSUPPORTED' });
 const normalizers=source.slice(source.indexOf('export function normalizePublishDirectory'),source.indexOf('const SERVICE_MUTATION_LOCK_TTL_SECONDS')).replaceAll('export ','');
 const section=source.slice(source.indexOf('function settingsFromProvider'),source.indexOf('/** Stop the old public container')).replaceAll('export ','');
+const sourceEnv={SOURCE_LOCATION_ENABLED:'true'};
 const normalize=runInNewContext(normalizers+'\n'+section+'\nnormalizeBuildSettings',baseContext);
+const input={isStatic:false,port:3000,nodeVersion:'22',phpVersion:'auto',pythonVersion:'3.12',installCommand:'npm ci',buildCommand:'npm run build',startCommand:'npm run start'};
 assert.equal(normalize(input,'nixpacks').nodeVersion,'22');
+assert.equal(normalize(input,'nixpacks').pythonVersion,'3.12');
 assert.equal(normalize({...input,isStatic:true,publishDirectory:'/dist'},'nixpacks').port,80);
 assert.equal(normalize({...input,nodeVersion:'keep'},'nixpacks').nodeVersion,'keep');
+for(const change of [{port:3.5},{port:0},{port:65536},{isStatic:'true'},{nodeVersion:'22;env'},{phpVersion:'8.1'},{pythonVersion:'3.12;env'},{startCommand:'npm start\nwhoami'},{installCommand:[]},{isStatic:true,publishDirectory:'/../private'},{isStatic:true,phpVersion:'8.4'}]) assert.throws(()=>normalize({...input,...change},'nixpacks'));
+// Monorepo support: base directory and Dockerfile path are normalised, optional and validated.
+const monoInput={...input,nodeVersion:'auto',phpVersion:'auto',pythonVersion:'auto'};
+assert.equal('baseDirectory' in normalize(monoInput,'nixpacks'),false,'omitted fields stay omitted so old clients never reset them');
+assert.equal(normalize({...monoInput,baseDirectory:'apps/api/'},'nixpacks').baseDirectory,'/apps/api');
+const monoDocker=normalize({...monoInput,baseDirectory:'services/web',dockerfileLocation:'docker/Dockerfile.prod'},'dockerfile');
+assert.equal(monoDocker.baseDirectory,'/services/web');assert.equal(monoDocker.dockerfileLocation,'/docker/Dockerfile.prod');
+assert.throws(()=>normalize({...monoInput,baseDirectory:'../secrets'},'nixpacks'),{code:'BASE_DIRECTORY_INVALID'});
+assert.throws(()=>normalize({...monoInput,baseDirectory:'a;whoami'},'dockerfile'),{code:'BASE_DIRECTORY_INVALID'});
+assert.throws(()=>normalize({...monoInput,dockerfileLocation:'docker/Dockerfile'},'nixpacks'),{code:'DOCKERFILE_LOCATION_UNSUPPORTED'});
+assert.throws(()=>normalize({...monoInput,dockerfileLocation:'/'},'dockerfile'),{code:'DOCKERFILE_LOCATION_INVALID'});
+// Safe by default: non-default locations need SOURCE_LOCATION_ENABLED=true (symlinked directories are unverified on the build host).
+const helpers=runInNewContext(normalizers+'\n'+section+'\n({withoutUnchangedSourceLocation})',baseContext);
+sourceEnv.SOURCE_LOCATION_ENABLED='false';
+assert.throws(()=>normalize({...monoInput,baseDirectory:'apps/api'},'nixpacks'),{code:'SOURCE_LOCATION_DISABLED'});
+assert.throws(()=>normalize({...monoInput,dockerfileLocation:'docker/Dockerfile'},'dockerfile'),{code:'SOURCE_LOCATION_DISABLED'});
+assert.equal(normalize({...monoInput,baseDirectory:'/',dockerfileLocation:'/Dockerfile'},'dockerfile').baseDirectory,'/','defaults stay allowed so the panel can echo them back');
+assert.throws(()=>normalize({...monoInput,baseDirectory:'../x'},'nixpacks'),{code:'BASE_DIRECTORY_INVALID'},'invalid paths are still reported as invalid');
+delete sourceEnv.SOURCE_LOCATION_ENABLED;
+assert.throws(()=>normalize({...monoInput,baseDirectory:'apps/api'},'nixpacks'),{code:'SOURCE_LOCATION_DISABLED'},'unset means disabled');
+sourceEnv.SOURCE_LOCATION_ENABLED='true';
+assert.equal(normalize({...monoInput,baseDirectory:'apps/api'},'nixpacks').baseDirectory,'/apps/api');
+// Unrelated edits never fail on a location the provider already holds (for example one set in the Coolify dashboard).
+const before={baseDirectory:'/.legacy dir',dockerfileLocation:'/docker/Dockerfile.old',port:3000};
+const echoed=helpers.withoutUnchangedSourceLocation({...monoInput,port:4000,baseDirectory:'/.legacy dir',dockerfileLocation:'/docker/Dockerfile.old'},before);
+assert.equal('baseDirectory' in echoed,false);assert.equal('dockerfileLocation' in echoed,false);assert.equal(echoed.port,4000);
+const changed=helpers.withoutUnchangedSourceLocation({...monoInput,baseDirectory:'apps/new',dockerfileLocation:'/docker/Dockerfile.old'},before);
+assert.equal(changed.baseDirectory,'apps/new');assert.equal('dockerfileLocation' in changed,false);
+const original={...monoInput,baseDirectory:'/.legacy dir'};helpers.withoutUnchangedSourceLocation(original,before);assert.equal(original.baseDirectory,'/.legacy dir','input is never mutated');
+for(const value of [null,undefined,'x',[1]])assert.equal(helpers.withoutUnchangedSourceLocation(value,before),value);
 assert.throws(()=>normalize(input,'dockerfile'));
+// Plain-HTML repos: the repository root must never become the Nginx web root.
+const publishDirectory=runInNewContext(normalizers+'\nnormalizePublishDirectory',baseContext);
+assert.equal(publishDirectory(undefined),'/dist');
+assert.equal(publishDirectory('public'),'/public');
+assert.equal(publishDirectory('/public/'),'/public','trailing slash names the same folder');
+assert.equal(publishDirectory('/.output/public'),'/.output/public','dot-prefixed build folders stay valid');
+for(const root of ['/','//','.','/.','./','/./','/public/.','/public/./site','/..','/a/../b','/public dir','/public;rm']) assert.throws(()=>publishDirectory(root),{code:'PUBLISH_DIRECTORY_INVALID'},`must reject ${root}`);
+assert.match((()=>{try{publishDirectory('/');}catch(error){return error.message;}})(),/\/public/,'error must point plain-HTML users at /public');
+const dockerSettings = normalize({...input,nodeVersion:'auto',phpVersion:'auto',pythonVersion:'auto'},'dockerfile');
+assert.equal(dockerSettings.buildPack,'dockerfile', 'Dockerfile must never fall back to Nixpacks');
+assert.throws(()=>normalize(input,'dockercompose'), {code:'BUILD_SETTINGS_UNSUPPORTED'}, 'generic form must not overwrite Compose');
+const readSettings = runInNewContext(normalizers+'\n'+section+'\ngetDeploymentBuildSettings', {
+ ...baseContext,
+ findDeployment: async()=>({coolify_app_uuid:'provider'}),
+ coolify: {
+  getApplication:async()=>({build_pack:'dockercompose',docker_compose_location:'/docker-compose.yml'}),
+  listEnvs:async()=>[],
+  applicationBuildSettings:a=>({buildPack:a.build_pack}),
+ },
+});
+const composeSettings = await readSettings('owner','app');
+assert.equal(composeSettings.buildPack,'dockercompose');
+assert.equal(composeSettings.composeFile,'/docker-compose.yml');
 assert.throws(()=>normalize(null,'nixpacks'));
 async function scenario({wrongOwner=false,activeBuild=false,failVersion=false}={}){
  let port=3000;const calls=[];

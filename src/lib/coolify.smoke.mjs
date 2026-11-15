@@ -217,6 +217,27 @@ if (invalidMetadata.domain !== undefined || invalidMetadata.autoDeploy !== undef
   process.exit(1);
 }
 
+// Source location: sent only when provided, Dockerfile path only for the Dockerfile build method.
+assert.deepEqual(client.buildApplicationMode({ buildPack: "nixpacks", port: 3000 }), { ports_exposes: "3000" });
+assert.deepEqual(
+  client.buildApplicationMode({ buildPack: "nixpacks", port: 3000, baseDirectory: "/apps/api", dockerfileLocation: "/Dockerfile.x" }),
+  { ports_exposes: "3000", base_directory: "/apps/api" },
+  "Dockerfile path is not sent for non-Dockerfile build methods",
+);
+assert.deepEqual(
+  client.buildApplicationMode({ buildPack: "dockerfile", port: 8080, baseDirectory: "/services/web", dockerfileLocation: "/docker/Dockerfile" }),
+  { ports_exposes: "8080", base_directory: "/services/web", dockerfile_location: "/docker/Dockerfile" },
+);
+assert.deepEqual(
+  client.buildApplicationMode({ buildPack: "nixpacks", port: 3000, isStatic: true, publishDirectory: "/dist", baseDirectory: "/site" }).base_directory,
+  "/site", "static sites keep the base directory",
+);
+const readBack = client.applicationBuildSettings({ build_pack: "dockerfile", ports_exposes: "8080", base_directory: "/services/web", dockerfile_location: "/docker/Dockerfile" });
+assert.equal(readBack.baseDirectory, "/services/web");
+assert.equal(readBack.dockerfileLocation, "/docker/Dockerfile");
+const readDefaults = client.applicationBuildSettings({ build_pack: "nixpacks", ports_exposes: "3000" });
+assert.equal(readDefaults.baseDirectory, "/");
+assert.equal(readDefaults.dockerfileLocation, "/Dockerfile");
 const postgres = client.buildManagedDatabasePayload({
   projectUuid: "project", name: "db-app", databaseName: "app",
   username: "deployvera", password: "secret", engine: "POSTGRESQL",
@@ -238,6 +259,37 @@ if (
   mongodb.mongo_initdb_root_password !== undefined || mongodb.postgres_db !== undefined
 ) {
   console.error("✗ MongoDB oluşturma yükü güvenli biçimde üretilemedi");
+  process.exit(1);
+}
+const redis = client.buildManagedDatabasePayload({
+  projectUuid: "project", name: "cache-app", databaseName: "cache",
+  username: "default", password: "secret", engine: "REDIS",
+});
+if (
+  redis.project_uuid !== "project" || redis.is_public !== false || redis.instant_deploy !== false ||
+  redis.redis_password !== "secret" || redis.limits_memory === undefined ||
+  redis.postgres_password !== undefined || redis.mysql_password !== undefined ||
+  redis.mongo_initdb_root_username !== undefined
+) {
+  console.error("✗ Redis oluşturma yükü güvenli biçimde üretilemedi");
+  process.exit(1);
+}
+const databasePaths = { POSTGRESQL: "postgresql", MONGODB: "mongodb", MYSQL: "mysql", REDIS: "redis" };
+for (const [engine, path] of Object.entries(databasePaths)) {
+  if (client.managedDatabaseApiPath(engine) !== path) {
+    console.error(`✗ ${engine} için Coolify veritabanı yolu yanlış`);
+    process.exit(1);
+  }
+}
+let unknownEnginePath = false;
+try { client.managedDatabaseApiPath("MARIADB"); } catch { unknownEnginePath = true; }
+if (!unknownEnginePath) {
+  console.error("✗ desteklenmeyen veritabanı motoru için yol üretildi");
+  process.exit(1);
+}
+const redisPatch = client.managedDatabaseCredentialsPatch({ engine: "REDIS", databaseName: "cache", username: "default", password: "secret" });
+if (JSON.stringify(redisPatch) !== JSON.stringify({ redis_password: "secret" })) {
+  console.error("✗ Redis parola güncellemesi yalnız redis_password göndermeli");
   process.exit(1);
 }
 const pooledPostgres = client.buildManagedDatabasePayload({
@@ -333,6 +385,7 @@ for (const scenario of [
   const writes = [];
   let dbWrites = 0;
   const update = runInNewContext(`(${updateSource})`, {
+    authenticatedResourceActor: () => "actual-actor",
     URL,
     findDeployment: async () => deployment,
     normalizeDeploymentName: value => value,
@@ -375,3 +428,17 @@ for (const scenario of [
 console.log(`✓ ${new Set(used).size} çağrı yerinin tamamı ve depo güncelleme akışı karşılanıyor`);
 
 assert.equal(client.applicationBuildSettings({settings:{is_static:true,is_spa:true},ports_exposes:"80",publish_directory:"/dist"}).isStatic,true);
+
+// Rollback için yalnız bir önceki sürümün imajı saklanır; daha eskileri
+// Coolify'ın gece temizliği siler. Her uygulama oluşturma çağrısı bunu gönderir.
+assert.equal(client.ROLLBACK_IMAGES_TO_KEEP, 1);
+{
+  const coolifySource = readFileSync(join(here, "coolify.js"), "utf8");
+  for (const path of ["/applications/public", "/applications/private-github-app", "/applications/private-deploy-key"]) {
+    const start = coolifySource.indexOf(`request("${path}"`);
+    assert.ok(start > 0, `${path} create call missing`);
+    const body = coolifySource.slice(start, coolifySource.indexOf("\n  });", start));
+    assert.match(body, /docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP/, `${path} must send docker_images_to_keep`);
+  }
+}
+console.log("✓ yeni uygulamalar yalnız bir önceki sürümün imajını saklar");

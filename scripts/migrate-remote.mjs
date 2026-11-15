@@ -45,6 +45,9 @@ for (const [name, value] of Object.entries({
 
 const checksum = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 
+// 026 was corrected after the original release; old installations have
+// already run that SQL, so accept its original checksum without replaying it.
+
 async function bootstrap() {
   // `postgres` sistem veritabanına bağlanıp hedef DB'yi ve uygulama
   // rolünü hazırlıyoruz — DB_NAME henüz yokken ona bağlanamayız.

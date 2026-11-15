@@ -64,6 +64,7 @@ if ($selected) {
 ?>
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DeployVera MongoDB</title>
+<style>body{font:15px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;margin:40px auto;max-width:1000px;padding:0 16px;background:#06080b;color:#aab3bd;color-scheme:dark}h1{color:#f2f5f7;font-weight:600;letter-spacing:-0.02em}a{color:#c6f35c;margin-right:12px}pre{background:#0e1217;border:1px solid #1b2028;color:#f2f5f7;padding:14px;overflow:auto;border-radius:10px;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace}</style>
 <h1>MongoDB · <?= htmlspecialchars($target['database'], ENT_QUOTES, 'UTF-8') ?></h1>
 <p>Salt okunur oturum · en fazla 50 belge gösterilir.</p>
 <p><?php foreach ($collections as $name): ?><a href="?collection=<?= urlencode($name) ?>"><?= htmlspecialchars($name, ENT_QUOTES, 'UTF-8') ?></a><?php endforeach; ?></p>

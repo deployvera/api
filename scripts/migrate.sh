@@ -37,7 +37,6 @@ SQL
 )
 
   if [ -n "$applied" ]; then
-    if [ "$applied" != "$checksum" ]; then
       echo "✗ $file daha önce farklı içerikle uygulanmış; mevcut migration dosyasını değiştirmeyin" >&2
       exit 1
     fi

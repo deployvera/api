@@ -1,24 +1,41 @@
+import { cachedCommitStatus } from "./commit-status-cache.js";
+import { snapshotLinkedResourceMoves, moveLinkedResources, linkedResourceMovesVerified } from "./linked-resource-move.js";
+import { environmentScope, validateDatabaseProtocol } from "./environment-scope.js";
+import {previewCredentials,PreviewAuthError} from "./preview-auth.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
+import { validateInitialEnv } from "./initial-env.js";
 import { runtimeFailureConfirmed } from "./runtime-failure-confirmation.js";
 import { buildTrigger } from "./build-trigger.js";
 import { buildTriggerSources } from "./build-trigger-store.js";
 import crypto from "crypto";
 import { withUser } from "./db-context.js";
 import { findService, listDeployments } from "./services.js";
+import { releaseEvidence } from "./release-evidence.js";
+import {
+} from "./log-archive-capture.js";
+import { commitRelation } from "./commit-relation.js";
+import { commitSourceError } from "./commit-status-error.js";
 import * as coolify from "./coolify.js";
+import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from "./source-location.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
 import * as gitea from "./gitea.js";
+import * as giteaOAuth from "./gitea-oauth.js";
 import { sanitizeBuildLog } from "./build-log-sanitizer.js";
 import redisClient from "../config/redis.js";
 import sql from "../config/db.js";
 import {
   CustomDomainError,
+  buildCustomDomainRecords,
+  checkCustomDomainRouting,
   customDomainUrls,
+  isLikelyApex,
   normalizeCustomDomain,
   verifyCustomDomainDns,
   verifyCustomDomainOwnership,
 } from "./custom-domains.js";
+import { findInheritedAccountDomain, listVerifiedAccountDomains } from "./account-domain-store.js";
+import { defaultSubdomainLabel, deploymentLabelSource } from "./account-domain-core.js";
 import { recordMarketingEvent } from "./marketing.js";
 import { recordServerJourney } from "./product-journey.js";
 import { lifecycleTargets } from "./deployment-lifecycle.js";
@@ -35,6 +52,8 @@ import {
   normalizeRepositoryUrl,
   repositoryCloneUrl,
 } from "./repository-url.js";
+import { internalMode } from "./internal-mode.js";
+import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
 
 /**
  * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
@@ -48,7 +67,12 @@ import {
 
 // Kullanıcının sağladığı Compose dosyası host network, privileged veya host
 // bind mount tanımlayabilir. Bu çok kiracılı düğümde güvenli bir sınır değil;
+// bu yüzden dockercompose YALNIZ COMPOSE_DEPLOYMENTS_ENABLED=true iken ve her
+// deploy'dan önce izin listeli doğrulayıcıdan geçerek açılır (compose-guard.js).
+// Varsayılan KAPALI.
+const BUILD_PACKS = new Set(["nixpacks", "dockerfile", "static", "railpack", ...(composeDeploymentsEnabled() ? ["dockercompose"] : [])]);
 const STATIC_BUILD_PACKS = new Set(["nixpacks", "railpack"]);
+const TRANSITIONAL = new Set(["QUEUED", "BUILDING", "STARTING"]);
 const BUILD_SLOT_TTL_SECONDS = 2 * 60 * 60;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // Coolify deployment_uuid değerleri nanoid benzeri güvenli kimliklerdir.
@@ -99,17 +123,45 @@ async function releaseBuildSlot(userId, deploymentId) {
   }).catch((error) => console.warn(`[deploy] build kilidi bırakılamadı: ${error.message}`));
 }
 
+const rateLimitDetails = (error) => error?.code === "GITHUB_RATE_LIMITED" && Number.isFinite(error.retryAfterSeconds)
+  ? { retryAfterSeconds: error.retryAfterSeconds, reason: error.reason ?? "github" } : undefined;
+
 export class DeployError extends Error {
+  /** details: yalnız GITHUB_RATE_LIMITED için { retryAfterSeconds, reason } (panel "X dakika sonra" der). */
+  constructor(code, message, details) {
     super(message);
     this.code = code;
+    if (Array.isArray(details?.issues)) this.issues = details.issues;
+    if (details?.retryAfterSeconds) {
+      this.retryAfterSeconds = details.retryAfterSeconds;
+      this.reason = details.reason ?? null;
+    }
   }
 }
 
 export { repositoryCloneUrl };
 
+// Coolify katmanındaki Compose kapısı sahip/kaynak bilgisini buradan alır (tetikleyiciler
+// kullanıcı bağlamı olmadan çalışır; dar SECURITY DEFINER işlevi, bkz. db/141).
+coolify.setComposeContextResolver(async (appUuid) => {
+  const [row] = await sql`SELECT * FROM compose_deployment_context(${appUuid})`;
+  return row ? { id: row.deployment_id, user_id: row.user_id, source_provider: row.source_provider, repo_url: row.repo_url, branch: row.branch } : null;
+});
+
+  if (!BUILD_PACKS.has(value)) {
+    throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Seçilen derleme yöntemi desteklenmiyor; başka bir yönteme otomatik çevrilmedi");
+  }
+  return value;
+}
+
 async function internalGiteaAllowed(userId) {
+  if (internalMode()) return true;
   const [result] = await sql`SELECT internal_gitea_user_allowed(${userId}::uuid) AS allowed`;
   return result?.allowed === true;
+}
+
+export async function internalGiteaConnectorAllowed(userId) {
+  return internalGiteaAllowed(userId);
 }
 
 /**
@@ -160,16 +212,61 @@ export function buildSlug(name) {
   return `${base}-${crypto.randomBytes(3).toString("hex")}`;
 }
 
+/**
+ * Coolify publish directory: depo kökünden başlayan dar, göreli bir yol.
+ *
+ */
   const value = String(input || "/dist").trim();
+  // "/public/" ile "/public" aynı klasördür; sondaki eğik çizgiyi at.
+  const normalized = `/${value.replace(/^\/+/, "").replace(/\/+$/, "")}`;
   if (
     normalized.length > 200 ||
     normalized.includes("..") ||
+    !/^\/(?:[a-z0-9._-]+\/)*[a-z0-9._-]+$/i.test(normalized) ||
+    normalized.split("/").slice(1).some((segment) => /^\.+$/.test(segment))
   ) {
     throw new DeployError(
       "PUBLISH_DIRECTORY_INVALID",
+      "Yayın klasörü /dist veya /public gibi depo kökünden başlayan bir alt klasör olmalı; depo kökü (/) yayınlanamaz. Derleme adımı olmayan HTML sitesi için dosyaları /public klasörüne taşıyın veya Dockerfile kullanın",
     );
   }
   return normalized;
+}
+
+/**
+ * Derleme dizini ve Dockerfile yolu: yalnız verilen alanlar döner (source-location.js).
+ * Varsayılan dışı bir konum, SOURCE_LOCATION_ENABLED=true olmadan kabul edilmez:
+ * deponun içindeki sembolik bağlantılı bir dizinin derleme ana makinesinde nereye
+ * çözüldüğü canlıda doğrulanana kadar özellik kapalı gelir.
+ */
+function sourceLocationFor(input, buildPack) {
+  let location;
+  try {
+    location = normalizeSourceLocation(input, buildPack);
+  } catch (error) {
+    if (error instanceof SourceLocationError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+  const custom = (location.baseDirectory !== undefined && location.baseDirectory !== DEFAULT_BASE_DIRECTORY) ||
+    (location.dockerfileLocation !== undefined && location.dockerfileLocation !== DEFAULT_DOCKERFILE_LOCATION);
+  if (custom && process.env.SOURCE_LOCATION_ENABLED !== "true") {
+    throw new DeployError("SOURCE_LOCATION_DISABLED", "Derleme dizini ve Dockerfile yolu bu sunucuda henüz etkin değil");
+  }
+  return location;
+}
+
+/**
+ * Panel ayar nesnesinin tamamını geri gönderir. Sağlayıcıda zaten kayıtlı olan
+ * konum (örneğin Coolify panelinden girilmiş) değişmediyse doğrulama dışı bırakılır;
+ * böylece ilgisiz bir ayar (port gibi) o yüzden reddedilmez.
+ */
+function withoutUnchangedSourceLocation(input, before) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return input;
+  const next = { ...input };
+  for (const key of ["baseDirectory", "dockerfileLocation"]) {
+    if (next[key] !== undefined && next[key] === before?.[key]) delete next[key];
+  }
+  return next;
 }
 
 function normalizeNodeVersion(input) {
@@ -189,9 +286,27 @@ function normalizePhpVersion(input) {
   return input;
 }
 
+function normalizePythonVersion(input) {
+  if (input === undefined || input === null || input === "auto") return null;
+  const version = String(input).trim();
+  if (!["3.10", "3.11", "3.12", "3.13"].includes(version)) {
+    throw new DeployError("PYTHON_VERSION_INVALID", "Python sürümü otomatik, 3.10, 3.11, 3.12 veya 3.13 olmalı");
+  }
+  return version;
+}
+
+function normalizeBuildCommand(input, field) {
+  if (input === undefined || input === null || input === "") return null;
+  if (typeof input !== "string" || input.length > 2000 || /[\u0000-\u001f\u007f]/.test(input)) {
+    throw new DeployError("BUILD_COMMAND_INVALID", "Build komutları tek satırda ve en fazla 2000 karakter olmalı");
+  }
+  return input.trim() || null;
+}
+
 const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
 const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
 
+async function acquireServiceMutationLocks(serviceIds, exceptMoveId = null) {
   const token = crypto.randomBytes(24).toString("base64url");
   const acquired = [];
   try {
@@ -208,6 +323,8 @@ const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`
       }
       acquired.push(serviceId);
     }
+    const [pending] = await sql`SELECT deployment_resource_move_busy(${serviceIds}::uuid[], ${exceptMoveId}::uuid) AS busy`;
+    if (pending?.busy) throw new DeployError("SERVICE_BUSY", "Hizmet taşıması doğrulanıyor; lütfen tamamlanmasını bekleyin");
   } catch (error) {
     await releaseServiceMutationLocks(acquired, token);
     if (error instanceof DeployError) throw error;
@@ -309,9 +426,34 @@ async function applyServiceResourceShare(userId, service, deploymentCount) {
   return share;
 }
 
+function scheduleServiceResourceReconciliation(userId, serviceId) {
+  const timer = setTimeout(async () => {
+    let lock = null;
+    for (let attempt = 0; attempt < 10 && !lock; attempt += 1) {
+      lock = await acquireServiceMutationLocks([serviceId]).catch((error) => {
+        if (error.code !== "SERVICE_BUSY") {
+          console.warn(`[deploy] kaynak hizmet uzlaştırma kilidi alınamadı (${serviceId}): ${error.message}`);
+        }
+        return null;
+      });
+      if (!lock && attempt < 9) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (!lock) return;
+    try {
+      await reconcileServiceResources(userId, serviceId);
+    } catch (error) {
+      console.warn(`[deploy] kaynak hizmet payı arka planda uzlaştırılamadı (${serviceId}): ${error.message}`);
+    } finally {
+      await releaseServiceMutationLocks(lock.serviceIds, lock.token);
+    }
+  }, 0);
+  timer.unref?.();
+}
+
 export async function reconcileServiceResources(userId, serviceId) {
   const service = await findService(userId, serviceId);
   if (!service || service.plan_kind !== "CONTAINER") return 0;
+  if (serviceResourcePoolMutationsBlocked(service)) return 0;
   const [{ count }] = await withUser(userId, (tx) => tx`
   `);
   if (!count) return 0;
@@ -366,8 +508,34 @@ const installationId = (value) => {
  */
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   try {
+    if (provider !== "GITEA" && internalGiteaCloneUrl(deployment.repo_url)) {
       if (!(await internalGiteaAllowed(userId))) {
         throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
+      }
+      if (repairLegacy && (await giteaOAuth.status(userId)).connected) {
+        const repository = await giteaOAuth.assertRepositoryAccess(userId, deployment.repo_url);
+        await coolify.setApplicationSource(deployment.coolify_app_uuid, {
+          repoUrl: await giteaOAuth.repositoryCloneUrl(userId, repository.id), branch: deployment.branch,
+        });
+        await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, false);
+        // Otomatik dağıtım açıkken geçiş yapılıyorsa imzalı push webhook'u kurulur;
+        // kurulamazsa sessizce kapanır ve kullanıcı ayarı yeniden açabilir.
+        const webhookId = deployment.auto_deploy === true
+          ? await createGiteaPushWebhook(userId, repository.id, `DeployVera ${deployment.name}`).catch((error) => {
+            console.warn(`[gitea] legacy otomatik dağıtım webhook'u kurulamadı: ${error.message}`);
+            return null;
+          })
+          : null;
+        await withUser(userId, tx => tx`
+          UPDATE deployments SET source_provider = 'GITEA', source_project_id = ${repository.id},
+            source_webhook_id = ${webhookId}, auto_deploy = ${webhookId !== null}, updated_at = NOW()
+          WHERE id = ${deployment.id}
+        `);
+        deployment.source_provider = "GITEA";
+        deployment.source_project_id = repository.id;
+        deployment.source_webhook_id = webhookId;
+        deployment.auto_deploy = webhookId !== null;
+        return repository;
       }
       return null;
     }
@@ -430,14 +598,69 @@ const installationId = (value) => {
       }
       return repository;
     }
+    if (provider === "GITEA") {
+      if (!(await internalGiteaConnectorAllowed(userId))) throw new DeployError("INTERNAL_GITEA_CONNECTOR_FORBIDDEN");
+      const repository = await giteaOAuth.assertRepositoryAccess(userId, deployment.repo_url);
+      if (Number(repository.id) !== Number(deployment.source_project_id)) {
+        throw new DeployError("GITEA_REPO_FORBIDDEN", "Dağıtım bu Gitea hesabının bağlı olduğu depoya ait değil");
+      }
+      if (repairLegacy) {
+        const cloneUrl = await giteaOAuth.repositoryCloneUrl(userId, repository.id);
+        const application = await coolify.getApplication(deployment.coolify_app_uuid);
+        if (application.git_repository !== cloneUrl) await coolify.setApplicationSource(deployment.coolify_app_uuid, { repoUrl: cloneUrl, branch: deployment.branch });
+      }
+      return repository;
+    }
   } catch (error) {
     if (error instanceof DeployError) throw error;
+    if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof giteaOAuth.GiteaOAuthError) {
+      throw new DeployError(error.code, error.message, rateLimitDetails(error));
     }
     throw error;
   }
   return null;
 }
 
+
+/**
+ * Compose oluşturma ön koşulları: yalnız herkese açık (PUBLIC exposure), tek
+ * depo-kök dosyası, statik/Dockerfile ayarı yok. Dosya Coolify'a gitmeden önce
+ * sağlayıcıdan okunup doğrulanır; ilk deploy'da kapı bunu yeniden yapar.
+ */
+async function planComposeCreation({ userId, input, sourceLocation, branch, repoUrl, sourceProvider }) {
+  const invalid = (code, extra = {}) => new DeployError("COMPOSE_INVALID", "Compose yapılandırması reddedildi", { issues: [{ severity: "blocker", code, ...extra }] });
+  if (input.isStatic === true) throw invalid("compose_option_unsupported", { params: { option: "isStatic" } });
+  if ((input.exposure ?? "PUBLIC") !== "PUBLIC") throw invalid("compose_option_unsupported", { params: { option: "exposure" } });
+  if (sourceLocation.baseDirectory !== undefined && sourceLocation.baseDirectory !== DEFAULT_BASE_DIRECTORY) throw invalid("compose_location");
+  const file = composeFileFromLocation(input.composeFile);
+  if (!file) throw invalid("compose_location");
+  let checked;
+  try { checked = await validateComposeSource({ userId, sourceProvider, repoUrl, branch }, { composeFile: file }); }
+  catch (error) {
+    if (error instanceof ComposeRejectedError) throw new DeployError("COMPOSE_INVALID", "Compose yapılandırması reddedildi", { issues: error.issues });
+    throw error;
+  }
+  const exposed = checked.validation.summary.publicPorts;
+  const candidates = [...new Set(exposed.map((entry) => entry.service))];
+  const wanted = typeof input.composeService === "string" && input.composeService ? input.composeService : null;
+  if (wanted && !candidates.includes(wanted)) throw invalid("compose_service_unknown", { service: wanted });
+  if (!wanted && candidates.length > 1) throw invalid("compose_service_required", { params: { services: candidates.join(", ") } });
+  const service = wanted ?? candidates[0] ?? null;
+  const ports = service ? exposed.filter((entry) => entry.service === service).map((entry) => entry.port) : [];
+  if (ports.length > 1 && !(Number(input.port) && ports.includes(Number(input.port)))) throw invalid("multiple_ports", { service, params: { ports: ports.join(", ") } });
+  return { location: composeLocationFor(file), service, port: service ? (ports.length === 1 ? ports[0] : Number(input.port)) : null, sha: checked.sha };
+}
+
+  const sourceLocation = sourceLocationFor(input, buildPack);
+  let initialEnv;
+  try { initialEnv = validateInitialEnv(input.envVars); }
+  catch (error) { throw new DeployError(error.message, "Geçersiz başlangıç ortam değişkenleri"); }
+  let initialPreviewAuth = null;
+  if (input.previewAuth !== undefined) {
+    try { initialPreviewAuth = previewCredentials(input.previewAuth); }
+    catch(error) { if (error instanceof PreviewAuthError) throw new DeployError(error.code, "Proje şifresi koşulları karşılanmıyor"); throw error; }
+    if (input.previewAuth.enabled && ((input.exposure ?? "PUBLIC") !== "PUBLIC" || buildPack === "dockercompose")) throw new DeployError("PREVIEW_AUTH_UNAVAILABLE", "Şifre koruması internete açık tek uygulamalarda kullanılabilir");
+  }
   const service = await findService(userId, serviceId);
   if (!service) throw new DeployError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
   if (service.plan_kind !== "CONTAINER") {
@@ -457,17 +680,25 @@ const installationId = (value) => {
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
+  let source = String(input.source || "public").toLowerCase();
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
   const githubSource = source === "github";
   const gitlabSource = source === "gitlab";
+  const giteaSource = source === "gitea";
+  if (giteaSource && !giteaOAuth.isConfigured()) {
+    throw new DeployError("GITEA_NOT_CONFIGURED", "Gitea bağlantısı sunucuda yapılandırılmamış");
+  }
   const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
+  if (internalGiteaSource && !giteaSource && source !== "public") {
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Kurum içi depo normal depo alanından eklenmeli");
   }
+  if (internalGiteaSource && !giteaSource && !(await internalGiteaAllowed(userId))) {
     throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
   }
   let githubInstallationId = null;
   let gitlabRepository = null;
+  let giteaRepository = null;
   if (githubSource) {
     if (!coolify.isGitHubConfigured()) {
       throw new DeployError("GITHUB_NOT_CONFIGURED", "Coolify GitHub App kaynağı yapılandırılmamış");
@@ -477,6 +708,7 @@ const installationId = (value) => {
       githubInstallationId = repository.installationId;
     } catch (error) {
       if (error instanceof DeployError) throw error;
+      if (error instanceof github.GitHubError) throw new DeployError(error.code, error.message, rateLimitDetails(error));
       throw error;
     }
   }
@@ -492,16 +724,37 @@ const installationId = (value) => {
       throw error;
     }
   }
+  if (giteaSource) {
+    // PAT connections on older Gitea versions need only the instance origin;
+    // OAuth client credentials are required only for the OAuth flow itself.
+    if (!giteaOAuth.origin()) throw new DeployError("GITEA_NOT_CONFIGURED", "Gitea sunucu adresi yapılandırılmamış");
+    if (new URL(repoUrl).origin !== giteaOAuth.origin()) {
+      throw new DeployError("GITEA_REPO_FORBIDDEN", "Depo bağlı Gitea sunucusuna ait değil");
+    }
+    try {
+      giteaRepository = await giteaOAuth.assertRepositoryAccess(userId, repoUrl);
+    } catch (error) {
+      if (error instanceof giteaOAuth.GiteaOAuthError) throw new DeployError(error.code, error.message);
+      throw error;
+    }
+  }
     try {
       const host = new URL(repoUrl).hostname.toLowerCase();
       if (host === "github.com") await github.assertPublicRepository(repoUrl);
       else await gitlab.assertPublicRepository(repoUrl);
     } catch (error) {
       if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError) {
+        throw new DeployError(error.code, error.message, rateLimitDetails(error));
       }
       throw error;
     }
   }
+  const composePlan = buildPack === "dockercompose"
+    ? await planComposeCreation({
+      userId, input, sourceLocation, branch, repoUrl,
+      sourceProvider: gitlabSource ? "GITLAB" : giteaSource ? "GITEA" : githubSource ? "GITHUB" : "PUBLIC",
+    })
+    : null;
   const phpVersion = buildPack === "nixpacks" ? normalizePhpVersion(input.phpVersion) : null;
   const isStatic = input.isStatic === true;
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP için statik site modunu kapatın");
@@ -521,6 +774,7 @@ const installationId = (value) => {
   let deployKeyId = null;
   let webhookId = null;
   let webhookSecret = null;
+  let giteaWebhookId = null;
   try {
     reservation = await reserveCapacity(userId, service);
     const resourceShare = await applyServiceResourceShare(
@@ -536,6 +790,9 @@ const installationId = (value) => {
       : null;
 
     const slug = buildSlug(input.name || repoUrl.split("/").pop());
+    const composeFields = composePlan
+      ? { composeLocation: composePlan.location, composeDomains: composePlan.service ? [{ name: composePlan.service, domain: `https://${domain}:${composePlan.port}` }] : [] }
+      : {};
 
     let created;
     if (gitlabSource) {
@@ -552,6 +809,19 @@ const installationId = (value) => {
 
       created = await coolify.createPrivateDeployKeyApplication({
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
+        ...sourceLocation, ...composeFields, ...resourceShare,
+      });
+    } else if (giteaSource) {
+        if (!giteaOAuth.autoDeployConfigured()) {
+          throw new DeployError("GITEA_AUTODEPLOY_UNAVAILABLE", "Gitea push webhook sunucu tarafında yapılandırılmamış");
+        }
+        const hook = await giteaOAuth.addPushWebhook(userId, giteaRepository.id, `DeployVera ${slug}`);
+        giteaWebhookId = hook?.id ?? null;
+        if (!giteaWebhookId) throw new DeployError("GITEA_SETUP_FAILED", "Gitea push webhook oluşturulamadı");
+      }
+      created = await coolify.createPublicApplication({
+        branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
+        ...sourceLocation, ...composeFields, ...resourceShare,
       });
     } else {
       const createApplication = githubSource
@@ -562,16 +832,32 @@ const installationId = (value) => {
         ...(githubAppUuid ? { githubAppUuid } : {}),
         name: slug, repoUrl: repositoryCloneUrl(repoUrl), branch, buildPack, port, isStatic, isSpa: isStatic,
         publishDirectory, domain, exposure,
+        ...sourceLocation, ...composeFields, ...resourceShare,
       });
     }
 
     appUuid = created?.uuid;
+    // Fail closed: never publish/create a first build if initial protection fails.
+    if (initialPreviewAuth) {
+      try { await coolify.setApplicationPreviewAuth(appUuid, initialPreviewAuth); }
+      catch { throw new DeployError("PREVIEW_AUTH_UNAVAILABLE", "Proje şifre koruması kurulamadı; dağıtım başlatılmadı"); }
+    }
     // Gitea push'ları yalnız imzalı, allowlist denetimli kendi webhook
     // yolumuzdan geçer. Coolify'ın public-repo native tetikleyicisi bu
     // denetimleri atlayabileceği için ilk build'den önce kapatılır.
     // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
     if (phpVersion) await coolify.setEnv(appUuid, "DEPLOYVERA_PHP_VERSION", phpVersion);
+    for (const entry of initialEnv) {
+      try { await coolify.setEnv(appUuid, entry.key, entry.value, { ...environmentScope(entry.key, entry.buildTime).options, is_multiline: entry.value.includes("\n") }); }
+      catch { throw new DeployError("ENV_WRITE_FAILED", "Başlangıç ortam değişkenleri kaydedilemedi"); }
+    }
+    if (installCommand || buildCommand || startCommand) {
+      await coolify.setApplicationBuildSettings(appUuid, {
+        buildPack, port, isStatic, isSpa: isStatic, publishDirectory: publishDirectory || "/dist", ...sourceLocation,
+        installCommand: installCommand || "", buildCommand: buildCommand || "", startCommand: startCommand || "",
+      }, exposure === "PRIVATE" ? "" : domain || "");
+    }
 
     const rows = await withUser(userId, async (tx) => {
       await consumeCapacity(tx, reservation.id);
@@ -581,9 +867,13 @@ const installationId = (value) => {
           source_installation_id,
           source_deploy_key_id, source_webhook_id, source_webhook_secret_hash,
           coolify_private_key_uuid, assigned_cpu, assigned_memory_mb, assigned_disk_gb,
+          resource_limits_applied_at, auto_deploy
         )
         VALUES (
+          ${service.id}, ${userId}, ${slug}, ${repoUrl}, ${branch}, ${buildPack}, ${composePlan?.port ?? port},
           ${domain}, ${exposure}, ${"QUEUED"}, ${appUuid},
+          ${gitlabRepository?.id ?? giteaRepository?.id ?? null}, ${githubInstallationId}, ${gitlabSource ? deployKeyId : null}, ${gitlabSource ? webhookId : giteaWebhookId},
+          ${gitlabSource && webhookSecret ? gitlab.webhookSecretHash(webhookSecret) : null}, ${privateKeyUuid},
         )
         RETURNING *
       `;
@@ -597,12 +887,18 @@ const installationId = (value) => {
         projectId: gitlabRepository.id, deployKeyId, webhookId,
       }).catch(() => {});
     }
+    if (giteaSource && giteaWebhookId) {
+      await giteaOAuth.cleanupRepositoryAccess(userId, {
+        repositoryId: giteaRepository.id, webhookId: giteaWebhookId,
+      }).catch((cleanupError) => console.warn(`[gitea] webhook temizlenemedi: ${cleanupError.message}`));
+    }
     if (privateKeyUuid) await coolify.deletePrivateKey(privateKeyUuid).catch(() => {});
     await releaseCapacity(userId, reservation?.id);
     reservation = null;
     await reconcileServiceResources(userId, service.id).catch((rollbackError) => {
       console.error(`[deploy] kaynak payı geri alınamadı: ${rollbackError.message}`);
     });
+    if (error instanceof gitlab.GitLabError || error instanceof giteaOAuth.GiteaOAuthError) throw new DeployError(error.code, error.message);
     throw error;
   } finally {
     await releaseCapacity(userId, reservation?.id);
@@ -628,6 +924,7 @@ export async function findDeployment(userId, deploymentId) {
   return deployment && {
     ...deploymentNetworkMetadata(deployment),
     commit_deploy_supported:
+      ["GITHUB", "GITLAB", "GITEA"].includes(String(deployment.source_provider || "").toUpperCase()) ||
       Boolean(internalGiteaCloneUrl(deployment.repo_url)),
   };
 }
@@ -653,8 +950,10 @@ export async function updateDeployment(userId, deploymentId, input) {
   }
 
   const internalGiteaSource = Boolean(internalGiteaCloneUrl(repoUrl));
+  if (internalGiteaSource && provider !== "PUBLIC" && provider !== "GITEA") {
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Kurum içi depo normal depo alanından eklenmeli");
   }
+  if (internalGiteaSource && provider !== "GITEA" && !(await internalGiteaAllowed(userId))) {
     throw new DeployError("INTERNAL_GIT_ACCESS_FORBIDDEN", "Bu kurum içi depoyu kullanma yetkiniz yok");
   }
   let coolifyRepo = repositoryCloneUrl(repoUrl);
@@ -665,7 +964,6 @@ export async function updateDeployment(userId, deploymentId, input) {
         throw new DeployError("GITHUB_REPO_FORBIDDEN", "GitHub projesi yalnız GitHub deposu kullanabilir");
       }
       try {
-        const repository = await github.assertRepositoryAccess(userId, repoUrl);
         githubInstallationId = repository.installationId;
         // Coolify's application PATCH cannot change its GitHub App binding.
         // Keep the existing installation and reject a switch before any write.
@@ -680,6 +978,7 @@ export async function updateDeployment(userId, deploymentId, input) {
         coolifyRepo = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
       } catch (error) {
         if (error instanceof DeployError) throw error;
+        if (error instanceof github.GitHubError) throw new DeployError(error.code, error.message, rateLimitDetails(error));
         throw error;
       }
     }
@@ -691,6 +990,10 @@ export async function updateDeployment(userId, deploymentId, input) {
         "REPOSITORY_CHANGE_UNSUPPORTED",
         "Özel GitLab projesinde farklı repo için yeni dağıtım oluşturun",
       );
+    }
+  } else if (provider === "GITEA") {
+    if (repoChanged) {
+      throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Özel Gitea deposunda farklı repo için yeni dağıtım oluşturun");
     }
   } else if (provider !== "PUBLIC") {
     throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu kaynak türünde depo değiştirilemiyor");
@@ -759,6 +1062,7 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
       else await gitlab.assertPublicRepository(repoUrl);
     } catch (error) {
       if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError) {
+        throw new DeployError(error.code, error.message, rateLimitDetails(error));
       }
       throw error;
     }
@@ -852,6 +1156,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
       throw new DeployError("SOURCE_MIGRATION_DOMAIN_MISSING", "Geçirilecek alan adı bulunamadı");
     }
     const resourcePool = serviceResourcePoolActive(service);
+    if (deployment.build_pack === "dockercompose") throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Compose dağıtımı için kaynak aktarımı desteklenmiyor");
     const candidate = await coolify.createPublicApplication({
       projectUuid,
       name: `${buildSlug(deployment.name)}-gitea-${crypto.randomBytes(3).toString("hex")}`,
@@ -876,6 +1181,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
       if (typeof env?.key !== "string" || typeof env?.value !== "string") {
         throw new DeployError("SOURCE_MIGRATION_ENV_COPY_FAILED", "Mevcut ortam değişkenleri güvenle kopyalanamadı");
       }
+      await coolify.setEnv(candidateUuid, env.key, env.value, {is_buildtime:env.is_buildtime===true,is_runtime:env.is_runtime!==false,is_literal:env.is_literal??true,is_multiline:env.is_multiline??env.value.includes("\n")});
     }
     const candidateApplication = await coolify.getApplication(candidateUuid);
     const candidateDomains = migrationDomains(candidateApplication, { domain: null, custom_domain: null });
@@ -890,6 +1196,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
       RETURNING *
     `);
     migrationId = migration.id;
+    await coolify.triggerDeploy(candidateUuid, { actorUserId:userId });
     return { ...migration, temporary_domain: candidateDomains[0] || null };
   } catch (error) {
     if (migrationId) {
@@ -1009,21 +1316,43 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     );
   }
 
+  const actorId=authenticatedResourceActor() ?? userId;
   const [sourceService, targetService] = await Promise.all([
+    findService(actorId, deployment.service_id),
+    findService(actorId, targetServiceId),
   ]);
   if (!sourceService || !targetService) {
     throw new DeployError("TARGET_SERVICE_INVALID", "Hedef hizmet bulunamadı");
   }
+  // Keep the project's source identity intact. Do not move it into a service
+  // its original owner cannot access; this is sharing, not an ownership transfer.
+  if (!(await findService(userId,targetService.id))) throw new DeployError("TARGET_SERVICE_SHARING_REQUIRED", "Projeyi oluşturan hesap da hedef hizmete erişebilmelidir");
+  const sourceOwnerId=sourceService.user_id ?? userId;
+  const targetOwnerId=targetService.user_id ?? userId;
   if (targetService.plan_kind !== "CONTAINER") {
     throw new DeployError("PLAN_NOT_DEPLOYABLE", "Hedef paket konteyner dağıtımını desteklemiyor");
   }
   if (targetService.status !== "ACTIVE" || targetService.payment_overdue) {
     throw new DeployError("SERVICE_INACTIVE", "Hedef hizmet etkin değil");
   }
+  const sourcePoolState = String(sourceService.resource_pool_state || "");
+  const sourceDiskPoolState = String(sourceService.disk_pool_state || "");
+  const sourceIsRecoverableError = sourcePoolState === "ERROR" &&
+    !["ATTACHING", "ERROR"].includes(sourceDiskPoolState);
+  const sourceBlocked = !sourceIsRecoverableError && serviceResourcePoolMutationsBlocked(sourceService);
+  const targetBlocked = serviceResourcePoolMutationsBlocked(targetService);
   if (
+    sourceBlocked || targetBlocked
   ) {
+    const blockedService = targetBlocked ? targetService : sourceService;
+    const error = new DeployError(
       "RESOURCE_POOL_MAINTENANCE",
+      "Kaynak veya hedef hizmet kaynak havuzu doğrulanamadı. Hedef havuz sağlamsa bu dağıtım güvenli biçimde taşınabilir; diğer işlemler havuz onarılana kadar bekletilir.",
     );
+    error.serviceId = blockedService.id;
+    error.poolState = String(blockedService.resource_pool_state || blockedService.disk_pool_state || "ERROR");
+    error.poolError = String(blockedService.resource_pool_error || blockedService.disk_pool_error || "").slice(0, 300);
+    throw error;
   }
   const serviceLock = await acquireServiceMutationLocks([sourceService.id, targetService.id]);
   let reservation = null;
@@ -1031,49 +1360,91 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   let movedInCoolify = false;
   let didMoveInCoolify = false;
   let movedInDatabase = false;
+  let moveBuildSlot = false;
 
   try {
+    await acquireBuildSlot(userId, deploymentId);
+    moveBuildSlot = true;
+    const lockedDeployment = await findDeployment(userId, deploymentId);
+    if (lockedDeployment.service_id !== sourceService.id || lockedDeployment.resource_move_source_service_id) {
+      throw new DeployError("SERVICE_BUSY", "Dağıtımın hizmeti değişti; listeyi yenileyip tekrar deneyin");
+    }
+    reservation = await reserveCapacity(targetOwnerId, targetService);
     const targetShare = await applyServiceResourceShare(
+      targetOwnerId,
       targetService,
       reservation.effectiveCount,
     );
       coolify.getApplication(deployment.coolify_app_uuid),
+      ensureProject(targetOwnerId, targetService),
     ]);
     if (!sourceEnvironmentUuid) {
     }
     const targetEnvironment = await coolify.ensureProjectEnvironment(targetProjectUuid);
+    const dependencies = await managedLifecycleResources(userId, deploymentId);
+    const dependencyMoves = await snapshotLinkedResourceMoves(coolify, dependencies, targetEnvironment.uuid);
     movedInCoolify = sourceEnvironmentUuid !== targetEnvironment.uuid;
+    // Persist source/target identities before provider mutations. A timeout or
+    // process restart must leave enough evidence for coordinated rollback.
     await withUser(userId, async (tx) => {
       await consumeCapacity(tx, reservation.id);
       await tx`
         UPDATE deployments
         SET service_id = ${targetService.id}, assigned_cpu = ${targetShare.cpus},
             assigned_memory_mb = ${targetShare.memoryMb}, assigned_disk_gb = ${targetShare.diskGb},
+            resource_move_source_service_id = ${sourceService.id},
+            resource_move_source_environment_uuid = ${sourceEnvironmentUuid},
+            resource_move_expires_at = NOW() + INTERVAL '20 minutes',
+            resource_move_verified_at = NULL, resource_move_job_uuid = NULL,
+            resource_move_requires_host_proof = ${targetShare.resourcePool},
+            resource_move_rolling_back = FALSE, status = 'STARTING',
             resource_limits_applied_at = NOW(), updated_at = NOW()
         WHERE id = ${deploymentId}
       `;
     });
     movedInDatabase = true;
     reservation = null;
+    if (movedInCoolify) {
+      await coolify.moveApplication(deployment.coolify_app_uuid, targetEnvironment.uuid);
+      didMoveInCoolify = true;
+    }
+    await moveLinkedResources(coolify, dependencyMoves);
+    await coolify.setApplicationResourceLimits(deployment.coolify_app_uuid, targetShare);
+    // The host permits the old, still limited source slice until the exact
+    // replacement job finishes and every running container has target proof.
+    const restart = await coolify.restartApplication(deployment.coolify_app_uuid);
+    await withUser(userId, tx => tx`UPDATE deployments
+      SET resource_move_job_uuid=${restart.deployment_uuid}, updated_at=NOW() WHERE id=${deploymentId}`);
     // Taşıma yeni ortamda yeniden başlatma tetikler. Eski LIVE kaydını
     // korursak liste gerçek sağlayıcı durumunu yoklamaz ve erişilemeyen
     // uygulama "Yayında" görünür. STARTING, sonraki liste yenilemelerinin
     // sağlayıcıdan durumu uzlaştırmasını garanti eder.
     await setStatus(userId, deploymentId, "STARTING");
   } catch (error) {
+    // An accepted restart can outlive an API timeout. Let the persisted move
+    // monitor settle/cancel it before rollback, never race a queued job here.
+    if (movedInDatabase) {
+      console.error(`[deploy] taşıma izleyici tarafından uzlaştırılacak (${deploymentId}): ${error.message}`);
+      throw error;
+    }
+    if (moveBuildSlot && !movedInDatabase) await releaseBuildSlot(userId, deploymentId);
     if (didMoveInCoolify) {
       await coolify.moveApplication(deployment.coolify_app_uuid, sourceEnvironmentUuid)
         .catch((rollbackError) => {
           console.error(`[deploy] Coolify ortam geri alımı başarısız: ${rollbackError.message}`);
         });
     }
+    await releaseCapacity(targetOwnerId, reservation?.id);
     reservation = null;
+    await reconcileServiceResources(sourceOwnerId, sourceService.id).catch((rollbackError) => {
       console.error(`[deploy] kaynak geri alımı başarısız: ${rollbackError.message}`);
     });
+    await reconcileServiceResources(targetOwnerId, targetService.id).catch((rollbackError) => {
       console.error(`[deploy] hedef kaynak geri alımı başarısız: ${rollbackError.message}`);
     });
     throw error;
   } finally {
+    await releaseCapacity(targetOwnerId, reservation?.id);
     await releaseServiceMutationLocks(serviceLock.serviceIds, serviceLock.token);
   }
 
@@ -1089,11 +1460,13 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
       WHERE d.id = ${deploymentId}
       FOR UPDATE OF d
     `;
+    becameLive = status === "LIVE" && before?.status !== "LIVE" && extra.published === true;
     becameBuilding = status === "BUILDING" && before?.status !== "BUILDING";
     await tx`
       UPDATE deployments
       SET status = ${status},
           last_error = ${extra.lastError ?? null},
+          latest_build = CASE WHEN ${TRANSITIONAL.has(status) && extra.preserveAttempt !== true} THEN NULL ELSE latest_build END,
           -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
           -- gerçekten yayına çıkıldığında güncellenmeli.
           last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
@@ -1120,8 +1493,17 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
       return false;
     });
   }
+  // Renew while the same runtime fault persists, not just when sending mail.
+  // Brief running/restarting flaps must not reopen the alert after one hour.
+  if (String(extra.lastError || "").startsWith("runtime_")) {
+    await redisClient.expire(`deploy:runtime-alert:${deploymentId}`, 3600).catch((error) => {
+      console.warn(`[deploy] runtime bildirim kilidi yenilenemedi: ${error.message}`);
+    });
+  }
   // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
   if (notify && notifyAllowed) {
+    const errorCode = notify.failureKind === "runtime" ? "RUNTIME_CRASH_LOOP"
+      : notify.failureKind === "health" ? "RUNTIME_HEALTHCHECK_FAILED" : "BUILD_FAILED";
     if (notify.notifyCustomer) {
       void sendDeploymentFailureMail({ to: notify.email, deployment })
         .catch((error) => console.warn(`[mail] müşteri build hata bildirimi gönderilemedi: ${error.message}`));
@@ -1142,9 +1524,12 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
 async function syncApplicationMetadata(userId, deployment, application) {
   const metadata = coolify.applicationMetadata(application);
   // A private app keeps its reserved public address without importing provider routes.
+  const providerBuildPack = ["nixpacks", "railpack", "dockerfile", "dockercompose", "static"].includes(application?.build_pack)
+    ? application.build_pack : null;
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   // Yönetilen GitHub/GitLab kaynaklarında Coolify'ın native anahtarı daima
   // kapalıdır; paneldeki auto_deploy bizim yetki kontrollü webhook'umuzu açar.
+  const authorizedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || internalGiteaCloneUrl(deployment.repo_url)
     ? undefined
     : metadata.autoDeploy;
 
@@ -1152,6 +1537,9 @@ async function syncApplicationMetadata(userId, deployment, application) {
   try {
     await withUser(userId, (tx) => tx`
       UPDATE deployments
+          build_pack = COALESCE(${providerBuildPack}::text, build_pack),
+          custom_domain_www = CASE WHEN custom_domain IS NULL AND ${discoveredCustomDomain}::text IS NOT NULL
+                                   THEN ${discoveredWww}::boolean ELSE custom_domain_www END,
           custom_domain = COALESCE(custom_domain, ${discoveredCustomDomain}::text),
           auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
           updated_at = NOW()
@@ -1164,6 +1552,7 @@ async function syncApplicationMetadata(userId, deployment, application) {
     console.warn(`[deploy] özel alan adı içe aktarılamadı (${deployment.id}): alan adı kullanımda`);
     await withUser(userId, (tx) => tx`
       UPDATE deployments
+          build_pack = COALESCE(${providerBuildPack}::text, build_pack),
           auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
           updated_at = NOW()
       WHERE id = ${deployment.id}
@@ -1182,6 +1571,10 @@ async function syncApplicationMetadata(userId, deployment, application) {
  * `deployment` parametresi `findDeployment`'ın döndürdüğü satır: hizmet
  * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
+export function assertServiceOperable(deployment) {
+  if (deployment.resource_move_source_service_id) {
+    throw new DeployError("SERVICE_BUSY", "Hizmet taşıması doğrulanıyor; lütfen tamamlanmasını bekleyin");
+  }
   if (serviceResourcePoolMutationsBlocked({
     resource_pool_state: deployment.service_resource_pool_state,
     disk_pool_state: deployment.service_disk_pool_state,
@@ -1216,6 +1609,8 @@ async function recordEvent(userId, deploymentId, action, status = "QUEUED", deta
     VALUES (${deploymentId}, ${userId}, ${action}, ${status}, ${detail}, ${status === "FINISHED" ? new Date() : null})
     RETURNING *
   `);
+  // Hukuki arşiv: olay kaydı dağıtımla birlikte silinebilir (CASCADE); kopyası arşivde kalır.
+  void captureDeploymentEvent(userId, deploymentId, event);
   return event;
 }
 
@@ -1224,10 +1619,56 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
+  if(deployment.coolify_resource_kind === "SERVICE") {
+    // Native Compose services have no application settings/cache endpoint.
+    await coolify.startResource("SERVICE",deployment.coolify_app_uuid);
+  } else {
+    await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
+    // Yeni konteyner eskinin yerine geçmeden önce son çalışma anı logları arşive.
+    void captureRuntimeSnapshot(deployment, "pre-deploy");
+  }
   await recordEvent(userId, deploymentId, "DEPLOY");
   return setStatus(userId, deploymentId, "QUEUED");
 }
 
+/** Apply runtime-only environment changes without restarting linked databases. */
+export async function applyRuntimeEnvironment(userId, deploymentId) {
+  const deployment=await findDeployment(userId,deploymentId);
+  if(!deployment)throw new DeployError("DEPLOYMENT_NOT_FOUND","Dağıtım bulunamadı");
+  assertServiceOperable(deployment);
+  if(deployment.coolify_resource_kind==="SERVICE")throw new DeployError("ENV_RUNTIME_UNSUPPORTED","Bu kaynak için yeniden dağıtımı kullanın");
+  const lock=await acquireServiceMutationLocks([deployment.service_id]);
+  try {
+    const jobs=Array.isArray(history)?history:history?.deployments??[];
+    if(jobs.some(j=>["queued","in_progress","running"].includes(j.status)))throw new DeployError("BUILD_IN_PROGRESS","Bu uygulamada işlem sürüyor");
+    const {admitManualBuild}=await import("./manual-build-admission.js");
+    await admitManualBuild(userId,async()=>{
+    });
+    await recordEvent(userId,deploymentId,"RESTART").catch(()=>{});
+    return await setStatus(userId,deploymentId,"QUEUED");
+  } finally {await releaseServiceMutationLocks(lock.serviceIds,lock.token);}
+}
+
+/**
+ * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
+ * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
+ * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
+ * kimliği alınmaz.
+ */
+  const repoUrl = `https://github.com/${fullName}`;
+  const targets = await sql`
+    SELECT * FROM github_push_deployment_targets(${repoUrl}, ${branch}, ${webhookInstallationId})
+  `;
+  const result = { matched: targets.length, queued: 0, duplicates: 0, denied: 0, failed: 0 };
+  const accessByUser = new Map();
+
+  for (const target of targets) {
+    const deliveryKey = `github:deploy-delivery:${deliveryId}:${target.deployment_id}`;
+    let accepted;
+    try {
+      accepted = await redisClient.set(deliveryKey, "processing", { NX: true, EX: 300 });
+    } catch (error) {
+      console.error(`[github-webhook] teslimat kilidi alınamadı: ${error.message}`);
       result.failed += 1;
       continue;
     }
@@ -1287,6 +1728,16 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
 }
 
 /** İmzalı Gitea push'u aynı repo+dalı kullanan yetkili dağıtımlara iletir. */
+  // Stored repo_url values use either the Internal public origin or the connector origin.
+  const origins = [...new Set([process.env.INTERNAL_GITEA_PUBLIC_ORIGIN, giteaOAuth.origin()].filter(Boolean))];
+  if (!origins.length) return { matched: 0, queued: 0, duplicates: 0, failed: 0 };
+  const targetsById = new Map();
+  for (const origin of origins) {
+    const repoUrl = new URL(`/${fullName}`, origin).toString().replace(/\/$/, "");
+      targetsById.set(target.deployment_id, target);
+    }
+  }
+  const targets = [...targetsById.values()];
   const result = { matched: targets.length, queued: 0, duplicates: 0, failed: 0 };
   for (const target of targets) {
     const key = `gitea:deploy-delivery:${deliveryId}:${target.deployment_id}`;
@@ -1296,6 +1747,9 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
         result.duplicates += 1;
         continue;
       }
+      const deployment = await findDeployment(target.user_id, target.deployment_id);
+      if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND");
+      await assertDeploymentSourceAccess(target.user_id, deployment, { repairLegacy: true });
       await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
         console.warn(`[gitea-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
       });
@@ -1378,7 +1832,39 @@ export async function recoverMissedGitHubPushes(limit = 100) {
   return result;
 }
 
+// Gitea deposuna imzalı push-only webhook kurar; OAuth/PAT hatalarını DeployError'a çevirir.
+async function createGiteaPushWebhook(userId, repositoryId, name) {
+  if (!giteaOAuth.autoDeployConfigured()) {
+    throw new DeployError("GITEA_AUTODEPLOY_UNAVAILABLE", "Gitea push webhook sunucu tarafında yapılandırılmamış");
+  }
+  try {
+    const hook = await giteaOAuth.addPushWebhook(userId, repositoryId, name);
+    if (!hook?.id) throw new DeployError("GITEA_SETUP_FAILED", "Gitea push webhook oluşturulamadı");
+    return hook.id;
+  } catch (error) {
+    if (error instanceof giteaOAuth.GiteaOAuthError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+}
+
+// Mevcut hook'u depoya özel sırla günceller; Gitea'da silinmişse yenisini kurar.
+async function refreshGiteaPushWebhook(userId, deployment) {
+  const name = `DeployVera ${deployment.name}`;
+  if (deployment.source_webhook_id) {
+    try {
+      await giteaOAuth.updatePushWebhook(userId, deployment.source_project_id, deployment.source_webhook_id);
+      return deployment.source_webhook_id;
+    } catch (error) {
+      if (!(error instanceof giteaOAuth.GiteaOAuthError) || error.status !== 404) throw error;
+    }
+  }
+  return createGiteaPushWebhook(userId, deployment.source_project_id, name);
+}
+
 /**
+ * Managed providers use our authorized webhook and keep native triggering off.
+ * Verify provider state (including ambiguous PATCH responses) before persisting
+ * the panel/webhook preference. No build is queued by changing this setting.
  */
 export async function setAutoDeploy(userId, deploymentId, enabled) {
   const deployment = await findDeployment(userId, deploymentId);
@@ -1387,6 +1873,17 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
   if (enabled) await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  if (provider === "GITEA" && enabled) {
+    // Yeniden etkinleştirme hook'u depoya özel sırla günceller; hook yoksa ya da Gitea'dan silinmişse yeniden kurar.
+    const webhookId = await refreshGiteaPushWebhook(userId, deployment);
+    if (webhookId !== deployment.source_webhook_id) {
+      await withUser(userId, (tx) => tx`
+        UPDATE deployments SET source_webhook_id = ${webhookId}, updated_at = NOW()
+        WHERE id = ${deploymentId}
+      `);
+    }
+  }
+  const managedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || (provider !== "GITEA" && Boolean(internalGiteaCloneUrl(deployment.repo_url)));
     deployment.coolify_app_uuid,
     managedAutoDeploy ? false : enabled,
   );
@@ -1482,6 +1979,25 @@ function assertCustomDomainTarget(deployment) {
   }
 }
 
+/**
+ * Özel alan adı bağlanamama nedeni (saf kural): TRIAL | PRIVATE | UNSUPPORTED |
+ * SERVICE_INACTIVE, uygunsa null. assert* fonksiyonları ve aday listesi aynı
+ * kuralı kullanır.
+ */
+export function customDomainIneligibility(deployment) {
+  if (deployment.exposure === "PRIVATE") return "PRIVATE";
+  if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() === "SERVICE") return "UNSUPPORTED";
+  if (!deployment.domain || !deployment.coolify_app_uuid) return "UNSUPPORTED";
+  if (deployment.service_is_trial === true) return "TRIAL";
+  try {
+    assertServiceOperable(deployment);
+  } catch (error) {
+    if (error instanceof DeployError) return "SERVICE_INACTIVE";
+    throw error;
+  }
+  return null;
+}
+
 function assertCustomDomainEligible(deployment) {
   assertCustomDomainTarget(deployment);
     throw new DeployError(
@@ -1492,6 +2008,16 @@ function assertCustomDomainEligible(deployment) {
   assertServiceOperable(deployment);
 }
 
+function parseIncludeWww(value) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "boolean") {
+    throw new DeployError("CUSTOM_DOMAIN_INVALID", "includeWww true ya da false olmalı");
+  }
+  return value;
+}
+
+const rowIncludeWww = (deployment) => deployment.custom_domain_www !== false;
+
 function settingsFromProvider(application, envs) {
   const version = (...keys) => {
     const raw = String(keys.map(key => envs.find(env => !env.is_preview && env.key === key)?.value).find(Boolean) || "auto");
@@ -1500,6 +2026,7 @@ function settingsFromProvider(application, envs) {
   return {
     ...coolify.applicationBuildSettings(application),
     phpVersion: version("DEPLOYVERA_PHP_VERSION", "NIXPACKS_PHP_VERSION"),
+    composeFile: application.build_pack === "dockercompose" ? application.docker_compose_location : undefined,
     installCommand: application.install_command || "",
     buildCommand: application.build_command || "",
     startCommand: application.start_command || "",
@@ -1520,7 +2047,12 @@ function assertBuildSettingsTarget(deployment) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DeployError("PORT_INVALID", "Port 1-65535 aralığında tam sayı olmalı");
   const nodeVersion = input.nodeVersion === "keep" ? "keep" : normalizeNodeVersion(input.nodeVersion);
   const phpVersion = input.phpVersion === "keep" ? "keep" : normalizePhpVersion(input.phpVersion);
+  const pythonVersion = input.pythonVersion === "keep" ? "keep" : normalizePythonVersion(input.pythonVersion);
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP uygulaması için statik site modunu kapatın");
+    ...sourceLocationFor(input, buildPack),
+    installCommand: normalizeBuildCommand(input.installCommand, "installCommand") || "",
+    buildCommand: normalizeBuildCommand(input.buildCommand, "buildCommand") || "",
+    startCommand: normalizeBuildCommand(input.startCommand, "startCommand") || "" };
 }
 
 export async function getDeploymentBuildSettings(userId, deploymentId) {
@@ -1528,6 +2060,7 @@ export async function getDeploymentBuildSettings(userId, deploymentId) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertBuildSettingsTarget(deployment);
   const [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
+  if (application.build_pack !== "dockercompose" && (!BUILD_PACKS.has(String(application.build_pack)) || application.settings?.is_container_label_readonly_enabled === false)) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel proxy yapılandırması panelden düzenlenemiyor");
   return settingsFromProvider(application, Array.isArray(envs) ? envs : []);
 }
 
@@ -1554,6 +2087,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
     const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
     const confirmed = settingsFromProvider(confirmedApplication, confirmedEnvs);
         ["installCommand", "buildCommand", "startCommand"].some(key => confirmed[key].trim() !== settings[key]) ||
+        ["baseDirectory", "dockerfileLocation"].some(key => settings[key] !== undefined && confirmed[key] !== settings[key]) ||
       throw new DeployError("BUILD_SETTINGS_NOT_APPLIED", "Sağlayıcı ayarları doğrulanamadı; ayarları yenileyip kontrol edin");
     }
     await withUser(userId, tx => tx`UPDATE deployments SET port = ${settings.port}, updated_at = NOW() WHERE id = ${deploymentId}`);
@@ -1627,6 +2161,9 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
       }
       await setStatus(userId, deploymentId, "STOPPED");
     }
+    const domains = current.custom_domain
+      ? customDomainUrls(current.custom_domain, current.domain, { includeWww: rowIncludeWww(current) })
+      : [current.domain];
     await coolify.setApplicationAccess(current.coolify_app_uuid, domains, exposure);
     const updated = await coolify.getApplication(current.coolify_app_uuid);
     if (exposure === "PRIVATE" && (updated.fqdn || updated.ports_mappings || updated.settings?.is_preview_deployments_enabled)) {
@@ -1653,6 +2190,7 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
 }
 
 /** Alan adı sahipliği için 30 dakika yaşayan benzersiz DNS TXT challenge üretir. */
+export async function prepareCustomDomainVerification(userId, deploymentId, input, { includeWww: requestedWww, resolver, reuseChallenge = false, existingChallengeOnly = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertCustomDomainEligible(deployment);
@@ -1665,30 +2203,100 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     throw error;
   }
 
+  const includeWww = parseIncludeWww(requestedWww) ?? isLikelyApex(canonical);
+  let urls;
+  try {
+    urls = customDomainUrls(canonical, deployment.domain, { includeWww });
+  } catch (error) {
+    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+  const hostnames = urls.slice(1).map((url) => new URL(url).hostname);
+  const dnsTarget = new URL(deployment.domain).hostname.toLowerCase();
+
   if (deployment.custom_domain === canonical) {
+    return { alreadyVerified: true, domain: canonical, includeWww: rowIncludeWww(deployment), hostnames, dnsTarget, records: [] };
   }
 
+  // Aynı hesabın doğrulanmış alan adı altındaki adlarda sahiplik zaten kanıtlı:
+  // TXT istenmez, yalnız yönlendirme kayıtları döner (Part C).
+  if (await findInheritedAccountDomain(userId, canonical)) {
+    return {
+      alreadyVerified: false,
+      ownershipInherited: true,
+      domain: canonical,
+      includeWww,
+      hostnames,
+      recordName: null,
+      recordType: null,
+      recordValue: null,
+      expiresInSeconds: 0,
+      dnsTarget,
+      records: await buildCustomDomainRecords({
+        domain: canonical, includeWww, token: null, managedDomain: deployment.domain, ...(resolver ? { resolver } : {}),
+      }),
+    };
+  }
+
+  // reuseChallenge (DNS otomatik kurulumu, Part D): aynı ad/www için bekleyen challenge varsa
+  // aynı TXT değeri yazılır; yoksa ya da farklıysa yeni token üretilir.
+  let token = null;
+  if (existingChallengeOnly) {
+    // Salt okunur kontrol (POST /dns/check): challenge üretilmez/yenilenmez/TTL uzatılmaz.
+    let current = null;
+    try { current = JSON.parse(await redisClient.get(customDomainChallengeKey(userId, deploymentId))); } catch { current = null; }
+    if (!current || current.domain !== canonical || current.includeWww !== includeWww || typeof current.token !== "string") {
+      throw new DeployError("DNS_CHECK_NO_CHALLENGE", "Bu alan adı için bekleyen doğrulama yok");
+    }
+    return {
+      alreadyVerified: false, domain: canonical, includeWww, hostnames, dnsTarget,
+      recordName: `_deployvera.${canonical}`, recordType: "TXT", recordValue: current.token,
+      records: await buildCustomDomainRecords({
+        domain: canonical, includeWww, token: current.token, managedDomain: deployment.domain, ...(resolver ? { resolver } : {}),
+      }),
+    };
+  }
+  if (reuseChallenge) {
+    try {
+      const current = JSON.parse(await redisClient.get(customDomainChallengeKey(userId, deploymentId)));
+      if (current?.domain === canonical && current.includeWww === includeWww && typeof current.token === "string") token = current.token;
+    } catch { token = null; }
+  }
+  token ??= `deployvera-verification=${crypto.randomBytes(24).toString("base64url")}`;
   await redisClient.set(
     customDomainChallengeKey(userId, deploymentId),
+    JSON.stringify({ domain: canonical, token, includeWww }),
     { EX: CUSTOM_DOMAIN_CHALLENGE_TTL_SECONDS },
   );
+  const records = await buildCustomDomainRecords({
+    domain: canonical, includeWww, token, managedDomain: deployment.domain, ...(resolver ? { resolver } : {}),
+  });
   return {
     alreadyVerified: false,
     domain: canonical,
+    includeWww,
+    hostnames,
     recordName: `_deployvera.${canonical}`,
     recordType: "TXT",
     recordValue: token,
     expiresInSeconds: CUSTOM_DOMAIN_CHALLENGE_TTL_SECONDS,
+    dnsTarget,
+    records,
   };
 }
 
 /** DNS sahipliğini doğrular, çıplak alan adı + www kaydını birlikte etkinleştirir. */
+// `ownershipProven` yalnızca sunucu içi çağrılar içindir (kayıt aracısından
+// alınan alan adları); HTTP gövdesinden asla okunmaz. TXT kontrolünü atlar,
+// yönlendirme DNS'i yine doğrulanır.
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertCustomDomainEligible(deployment);
+  const requested = parseIncludeWww(requestedWww);
 
   let canonical;
   let nextDomains;
+  let includeWww;
   try {
     canonical = normalizeCustomDomain(input);
     const rawChallenge = await redisClient.get(customDomainChallengeKey(userId, deploymentId));
@@ -1698,22 +2306,42 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     } catch {
       challenge = null;
     }
+    const challengeValid = challenge?.domain === canonical && typeof challenge?.token === "string";
+    // Hesap alan adından miras: yalnız AYNI kullanıcının doğrulanmış satırı (Part C).
+    const ownershipSettled = ownershipProven === true || Boolean(await findInheritedAccountDomain(userId, canonical));
+    if (!challengeValid && !ownershipSettled) {
       throw new CustomDomainError(
         "CUSTOM_DOMAIN_OWNERSHIP_REQUIRED",
         "Alan adı sahiplik doğrulaması başlatılmalı",
       );
     }
+    const challengeWww = challengeValid && typeof challenge.includeWww === "boolean" ? challenge.includeWww : undefined;
+    if (challengeWww !== undefined && requested !== undefined && requested !== challengeWww) {
+      throw new CustomDomainError(
+        "CUSTOM_DOMAIN_INVALID",
+        "includeWww değeri doğrulama başlatılırken seçilenle aynı olmalı",
+      );
+    }
+    includeWww = challengeWww ?? requested ?? isLikelyApex(canonical);
+    if (!ownershipSettled) {
+      await verifyCustomDomainOwnership(canonical, challenge.token, ...(resolver ? [resolver] : []));
+    }
+    nextDomains = customDomainUrls(canonical, deployment.domain, { includeWww });
+    await verifyCustomDomainDns(canonical, deployment.domain, resolver, { includeWww });
   } catch (error) {
     if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
     throw error;
   }
 
   const previous = deployment.custom_domain || null;
+  const previousWww = rowIncludeWww(deployment);
   const previousDomains = previous
+    ? customDomainUrls(previous, deployment.domain, { includeWww: previousWww })
     : [String(deployment.domain).replace(/\/+$/, "")];
 
   try {
     await withUser(userId, (tx) => tx`
+      UPDATE deployments SET custom_domain = ${canonical}, custom_domain_www = ${includeWww}, updated_at = NOW()
       WHERE id = ${deploymentId}
     `);
   } catch (error) {
@@ -1727,6 +2355,7 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
     await redisClient.del(customDomainChallengeKey(userId, deploymentId));
   } catch (error) {
     await withUser(userId, (tx) => tx`
+      UPDATE deployments SET custom_domain = ${previous}, custom_domain_www = ${previousWww}, updated_at = NOW()
       WHERE id = ${deploymentId} AND custom_domain = ${canonical}
     `).catch(() => {});
     throw error;
@@ -1747,13 +2376,88 @@ export async function removeCustomDomain(userId, deploymentId) {
   const managedDomains = [String(deployment.domain).replace(/\/+$/, "")];
   try {
     await withUser(userId, (tx) => tx`
+      UPDATE deployments SET custom_domain = NULL, custom_domain_www = true, updated_at = NOW()
       WHERE id = ${deploymentId}
     `);
   } catch (error) {
+      customDomainUrls(previous, deployment.domain, { includeWww: rowIncludeWww(deployment) }),
     ).catch(() => {});
     throw error;
   }
   return findDeployment(userId, deploymentId);
+}
+
+const managedHostname = (domain) => {
+  try { return new URL(domain).hostname.toLowerCase(); } catch { return null; }
+};
+
+/** Kullanıcının bağlı alan adları ve yeni alan adı bağlanabilecek dağıtımlar. */
+export async function listCustomDomainConnections(userId) {
+  const rows = await withUser(userId, (tx) => tx`
+           EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS service_payment_overdue,
+           s.resource_pool_state AS service_resource_pool_state,
+           s.disk_pool_state AS service_disk_pool_state,
+           (auth_user_role(${userId}) = 'admin') AS user_is_admin
+    FROM deployments d JOIN services s ON s.id = d.service_id
+    WHERE d.user_id = ${userId}
+    ORDER BY d.created_at DESC
+  `);
+  const accountDomains = (await listVerifiedAccountDomains(userId))
+    .map(({ id, domain, autoAssign, baseLabel }) => ({ id, domain, autoAssign, baseLabel }));
+  const connections = [];
+  const candidates = [];
+  for (const row of rows) {
+    const dnsTarget = row.domain ? managedHostname(row.domain) : null;
+    if (row.custom_domain) {
+      const includeWww = rowIncludeWww(row);
+      connections.push({
+        deploymentId: row.id,
+        deploymentName: row.name,
+        serviceId: row.service_id,
+        hostname: row.custom_domain,
+        includeWww,
+        hostnames: includeWww ? [row.custom_domain, `www.${row.custom_domain}`] : [row.custom_domain],
+        dnsTarget,
+        deploymentStatus: row.status,
+        registrationId: null,
+      });
+    }
+    const reason = customDomainIneligibility(row);
+    candidates.push({
+      deploymentId: row.id,
+      deploymentName: row.name,
+      serviceId: row.service_id,
+      dnsTarget,
+      eligible: reason === null,
+      reason,
+      customDomain: row.custom_domain || null,
+      suggestedLabel: defaultSubdomainLabel(deploymentLabelSource(row)),
+    });
+  }
+  return { connections, candidates, accountDomains };
+}
+
+/** Bağlı alan adının her adının şu an yönetilen adrese yönlenip yönlenmediğini canlı DNS ile sorar. */
+export async function checkCustomDomainConnection(userId, deploymentId, { resolver } = {}) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (!deployment.custom_domain || !deployment.domain) {
+    throw new DeployError("CUSTOM_DOMAIN_NOT_CONNECTED", "Bu dağıtıma bağlı özel alan adı yok");
+  }
+  let result;
+  try {
+    result = await checkCustomDomainRouting(
+      deployment.custom_domain, deployment.domain, resolver, { includeWww: rowIncludeWww(deployment) },
+    );
+  } catch (error) {
+    if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+  return {
+    hostname: deployment.custom_domain,
+    checks: result.checks,
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 const ACTIONS = {
@@ -1822,6 +2526,10 @@ async function runLifecycleAction(deployment, dependencies, action) {
   if (action !== "stop") await acquireBuildSlot(userId, deploymentId);
   try {
     const dependencies = await managedLifecycleResources(userId, deploymentId);
+    // Durdurma/yeniden başlatma konteyneri hemen yok eder: son satırlar önce arşive (sınırlı bekleme).
+    if (action === "stop" || action === "restart") {
+      await captureRuntimeSnapshot(deployment, `pre-${action}`, { waitMs: STOP_SNAPSHOT_WAIT });
+    }
     await runLifecycleAction(deployment, dependencies, action);
     await recordEvent(
       userId,
@@ -1889,10 +2597,103 @@ export async function stopAllForService(userId, serviceId) {
  * Bu yüzden önce son DAĞITIM kaydına bakıyoruz (sırada/sürüyor/bitti),
  * uygulama durumunu ancak dağıtım bittiğinde belirleyici sayıyoruz.
  */
+async function syncResourceMove(userId, initial) {
+  const lock = await acquireServiceMutationLocks(
+    [initial.service_id, initial.resource_move_source_service_id], initial.id,
+  ).catch(error => { if (error.code !== "SERVICE_BUSY") throw error; return null; });
+  if (!lock) return initial;
+  try {
+    const current = await findDeployment(userId, initial.id);
+    if (!current.resource_move_source_service_id) return null;
+    if (!current.resource_move_job_uuid) {
+      const history = await coolify.listApplicationDeployments(current.coolify_app_uuid);
+      const since = new Date(current.resource_move_expires_at).getTime() - 20 * 60_000;
+      const accepted = (Array.isArray(history) ? history : history?.deployments || [])
+        .find(build => new Date(build.created_at || build.started_at).getTime() >= since);
+      if (accepted?.deployment_uuid) {
+        await withUser(userId, tx => tx`UPDATE deployments SET resource_move_job_uuid=${accepted.deployment_uuid}
+          WHERE id=${current.id}`);
+        return current;
+      }
+    }
+    const job = current.resource_move_job_uuid
+      ? await coolify.getDeployment(current.resource_move_job_uuid) : null;
+    const app = await coolify.getApplication(current.coolify_app_uuid);
+    const terminal = ["finished", "failed", "error", "cancelled", "cancelled-by-user"].includes(job?.status);
+    const stopped = current.status === "STOPPED" && /^(exited|stopped)(:|$)/.test(String(app?.status || "")) && terminal;
+    const dependenciesVerified = await linkedResourceMovesVerified(
+      coolify, current.resource_move_dependencies || [], current.resource_move_rolling_back === true,
+    );
+    if (dependenciesVerified && (stopped || (job?.status === "finished" && coolify.applicationIsRunning(app) &&
+        (!current.resource_move_requires_host_proof || current.resource_move_verified_at)))) {
+      await withUser(userId, tx => tx`UPDATE deployments SET
+        resource_move_source_service_id=NULL, resource_move_source_environment_uuid=NULL,
+        resource_move_expires_at=NULL, resource_move_verified_at=NULL,
+        resource_move_job_uuid=NULL, resource_move_rolling_back=FALSE,
+        resource_move_dependencies='[]'::jsonb, updated_at=NOW()
+        WHERE id=${current.id}`);
+      scheduleServiceResourceReconciliation(userId, current.resource_move_source_service_id);
+      scheduleServiceResourceReconciliation(userId, current.service_id);
+      await releaseBuildSlot(userId, current.id);
+      return stopped ? current : null;
+    }
+    if (current.status === "STOPPED") {
+      if (job && !terminal) await coolify.cancelDeployment(current.resource_move_job_uuid);
+      return current;
+    }
+    const failed = ["failed", "error", "cancelled", "cancelled-by-user"].includes(job?.status);
+    const expired = new Date(current.resource_move_expires_at).getTime() <= Date.now() + 60_000;
+    if (!failed && !expired) return setStatus(userId, current.id, "STARTING");
+    if (current.resource_move_rolling_back) {
+      return setStatus(userId, current.id, "FAILED", { lastError: "resource_move_rollback_failed" });
+    }
+    // Cancellation is asynchronous. Do not rewrite provider settings while a
+    // queued/in-progress replacement could still start with the old settings.
+    if (job && !["finished", "failed", "error", "cancelled", "cancelled-by-user"].includes(job.status)) {
+      await coolify.cancelDeployment(current.resource_move_job_uuid);
+      return setStatus(userId, current.id, "STARTING");
+    }
+    if (!job) {
+      const builds = await coolify.listApplicationDeployments(current.coolify_app_uuid);
+      const active = (Array.isArray(builds) ? builds : builds?.deployments || [])
+        .find(build => ["queued", "in_progress", "running"].includes(build.status));
+      if (active) {
+        await coolify.cancelDeployment(active.deployment_uuid);
+        return setStatus(userId, current.id, "STARTING");
+      }
+    }
+    const source = await findService(userId, current.resource_move_source_service_id);
+    if (!source || !current.resource_move_source_environment_uuid) {
+      return setStatus(userId, current.id, "FAILED", { lastError: "resource_move_rollback_unavailable" });
+    }
+    await moveLinkedResources(coolify, current.resource_move_dependencies || [], true);
+    await coolify.moveApplication(current.coolify_app_uuid, current.resource_move_source_environment_uuid);
+    const share = deploymentResourceShare(source, count + 1);
+    await coolify.setApplicationResourceLimits(current.coolify_app_uuid, share);
+    await withUser(userId, tx => tx`UPDATE deployments SET service_id=${source.id},
+      assigned_cpu=${share.cpus}, assigned_memory_mb=${share.memoryMb}, assigned_disk_gb=${share.diskGb},
+      resource_move_source_service_id=${current.service_id}, resource_move_expires_at=NOW() + INTERVAL '20 minutes',
+      resource_move_verified_at=NULL, resource_move_job_uuid=NULL, resource_move_rolling_back=TRUE,
+      resource_move_requires_host_proof=${share.resourcePool},
+      status='STARTING', updated_at=NOW() WHERE id=${current.id}`);
+    const restart = await coolify.restartApplication(current.coolify_app_uuid);
+    await withUser(userId, tx => tx`UPDATE deployments SET resource_move_job_uuid=${restart?.deployment_uuid || null}
+      WHERE id=${current.id}`);
+    return setStatus(userId, current.id, "STARTING", { lastError: "resource_move_rolled_back" });
+  } finally {
+    await releaseServiceMutationLocks(lock.serviceIds, lock.token);
+  }
+}
+
 export async function syncStatus(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.resource_move_source_service_id) {
+    const pending = await syncResourceMove(userId, deployment);
+    if (pending) return pending;
+  }
 
+  const updateStatus = (status, extra = {}) => setStatus(userId, deploymentId, status, { ...extra, preserveAttempt: true });
   const isService = deployment.coolify_resource_kind === "SERVICE";
   const [app, builds] = await Promise.all([
     coolify.getResource(deployment.coolify_resource_kind, deployment.coolify_app_uuid),
@@ -1908,6 +2709,13 @@ export async function syncStatus(userId, deploymentId) {
   // Liste en yeniden eskiye geliyor.
   const latest = list[0];
   const build = String(latest?.status || "").toLowerCase();
+  const evidence = releaseEvidence(list);
+  // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
+  if (!isService) void captureTerminalBuilds(deployment, list);
+  if (!isService && latest) await withUser(userId, tx => tx`
+      last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
+      OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
+  `);
 
   const confirmRuntimeFailure = (reason) => runtimeFailureConfirmed(
     redisClient, deploymentId, latest, reason,
@@ -1918,9 +2726,11 @@ export async function syncStatus(userId, deploymentId) {
 
   if (build === "queued") {
     await confirmRuntimeFailure(null);
+    return updateStatus("QUEUED");
   }
   if (build === "in_progress" || build === "running") {
     await confirmRuntimeFailure(null);
+    return updateStatus("BUILDING");
   }
 
   if (build === "failed" || build === "error") {
@@ -1937,12 +2747,15 @@ export async function syncStatus(userId, deploymentId) {
       });
       if (retryAccepted === "OK") {
         try {
+          await coolify.triggerDeploy(deployment.coolify_app_uuid, { source: "MANUAL", actorUserId:userId });
           await recordEvent(userId, deploymentId, "SOURCE_RETRY", "QUEUED", buildId);
+          return updateStatus("QUEUED", { lastError: null });
         } catch (error) {
           console.warn(`[deploy] kaynak aktarımı otomatik tekrar başlatılamadı (${deploymentId}): ${error.message}`);
         }
       }
     }
+    return updateStatus("FAILED", {
       lastError: diagnosis.code === "source_transfer" ? "source_transfer" : latest?.status ?? null,
     });
   }
@@ -1955,11 +2768,14 @@ export async function syncStatus(userId, deploymentId) {
   const hasPublishedBuild = list.some((entry) => String(entry.status || "").toLowerCase() === "finished");
   if (!isService && !deployment.last_deployed_at && !hasPublishedBuild) {
     if (["cancelled", "cancelled-by-user"].includes(build)) {
+      return updateStatus("STOPPED");
     }
     if (!latest) {
       const falseRuntimeFailure = ["runtime_unhealthy", "runtime_crash_loop", "runtime_restarting"].includes(deployment.last_error);
       if (deployment.status === "STOPPED" || (deployment.status === "FAILED" && !falseRuntimeFailure)) return deployment;
+      return updateStatus("QUEUED");
     }
+    return updateStatus("STARTING");
   }
 
   // Dağıtım bitti; artık konteynerin kendi durumu belirleyici.
@@ -1970,20 +2786,25 @@ export async function syncStatus(userId, deploymentId) {
     const crashLoop = Number(app?.restart_count || 0) >= 3 || app?.restart_limit_reached === true;
     const confirmed = crashLoop && await confirmRuntimeFailure("runtime_crash_loop");
     if (!crashLoop) await confirmRuntimeFailure(null);
+    return updateStatus(confirmed ? "FAILED" : "STARTING", {
       lastError: confirmed ? "runtime_crash_loop" : "runtime_restarting",
     });
   }
   if (runtime === "starting" || (runtime === "running" && health === "starting")) {
     await confirmRuntimeFailure(null);
+    return updateStatus("STARTING");
   }
   if (runtime === "unhealthy" || health === "unhealthy") {
     await releaseBuildSlot(userId, deploymentId);
     if (!await confirmRuntimeFailure("runtime_unhealthy")) {
+      return updateStatus("STARTING");
     }
+    return updateStatus("FAILED", { lastError: "runtime_unhealthy" });
   }
   await confirmRuntimeFailure(null);
   if (coolify.applicationIsRunning(app)) {
     await releaseBuildSlot(userId, deploymentId);
+    if (isService || build === "finished") await withUser(userId, (tx) => tx`
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()
       WHERE id = (
         SELECT id FROM deployment_events
@@ -1991,11 +2812,13 @@ export async function syncStatus(userId, deploymentId) {
         ORDER BY created_at DESC LIMIT 1
       )
     `);
+    const deployedAt = isService && deployment.status !== "LIVE" ? new Date() : evidence.publishedAt;
   }
   return findDeployment(userId, deploymentId);
 }
 
 /** Liste yenilemesi için kullanıcının tüm dağıtımlarını Coolify'dan tazeler. */
+const MONITORED = new Set([...TRANSITIONAL, "LIVE", "FAILED"]);
 const MAX_PARALLEL_SYNC = 5;
 const STATUS_SYNC_LOCK_TTL_SECONDS = 60;
 const statusSyncKey = (userId) => `deploy:status-sync:${userId}`;
@@ -2038,7 +2861,6 @@ async function syncRows(userId, rows) {
 }
 
 /** Derlemeleri ve çalışan/başlangıçta hata veren uygulamaları yoklar. */
-  const rows = await listDeployments(userId);
 }
 
 /** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */
@@ -2057,6 +2879,9 @@ export async function syncAllDeployments() {
   const serviceLock = await acquireServiceMutationLocks([deployment.service_id]);
 
   try {
+    // Coolify kaynağı silinince derleme geçmişi ve konteyner logu da gider;
+    // hukuki arşiv için önce (sınırlı sürede, hata silmeyi engellemeden) kopyala.
+    await captureBeforeRemoval(deployment);
     // Önce Coolify'dan: bizim satır silinip orada konteyner kalırsa kaynak
     // sızdırırız ve bir daha kimse ona ulaşamaz.
     await coolify.deleteResource(
@@ -2079,6 +2904,13 @@ export async function syncAllDeployments() {
         webhookId: deployment.source_webhook_id,
       }).catch((error) => console.warn(`[gitlab] uzak erişim temizlenemedi: ${error.message}`));
     }
+    if (deployment.source_provider === "GITEA") {
+      await giteaOAuth.cleanupRepositoryAccess(userId, {
+        repositoryId: deployment.source_project_id,
+        deployKeyId: deployment.source_deploy_key_id,
+        webhookId: deployment.source_webhook_id,
+      }).catch((error) => console.warn(`[gitea] deploy key temizlenemedi: ${error.message}`));
+    }
     if (deployment.coolify_private_key_uuid) {
       await coolify.deletePrivateKey(deployment.coolify_private_key_uuid).catch(() => {});
     }
@@ -2091,6 +2923,19 @@ export async function syncAllDeployments() {
   } finally {
     await releaseServiceMutationLocks(serviceLock.serviceIds, serviceLock.token);
   }
+}
+
+/** Safe coarse diagnosis only; raw runtime logs remain behind account reauth. */
+export async function getRuntimeDiagnosis(userId, deploymentId) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (!["runtime_crash_loop", "runtime_unhealthy", "runtime_restarting"].includes(deployment.last_error)) return null;
+  const key = `deploy:runtime-diagnosis:${deploymentId}:${deployment.latest_build?.id || "runtime"}`;
+  const cached = await redisClient.get(key).catch(() => null);
+  if (cached) { try { const parsed=JSON.parse(cached); if (typeof parsed.code === "string" && ["detected","possible"].includes(parsed.confidence)) return {code:parsed.code,confidence:parsed.confidence}; } catch {} }
+  const diagnosis = buildFailureDiagnosis(typeof raw === "string" ? raw : raw?.logs);
+  await redisClient.set(key, JSON.stringify(diagnosis), { EX: 45 }).catch(() => {});
+  return diagnosis;
 }
 
 export async function logs(userId, deploymentId, lines = 200) {
@@ -2169,6 +3014,9 @@ function cleanBuildLog(raw) {
 }
 
 /** Bir dağıtımın derleme geçmişi. Kayıt metinleri listede taşınmıyor. */
+export async function listBuilds(userId, deploymentId, page = {}) {
+  const skip = Math.max(0, Math.min(1_000_000_000, Math.trunc(Number(page.skip) || 0)));
+  const take = Math.max(1, Math.min(100, Math.trunc(Number(page.take) || 20)));
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
@@ -2176,6 +3024,7 @@ function cleanBuildLog(raw) {
     const events = await withUser(userId, (tx) => tx`
       SELECT * FROM deployment_events
       WHERE deployment_id = ${deploymentId}
+      ORDER BY created_at DESC, id DESC LIMIT ${take} OFFSET ${skip}
     `);
     return events.map((event) => ({
       id: `event:${event.id}`,
@@ -2208,8 +3057,18 @@ export async function listRollbackOptions(userId, deploymentId) {
   ]);
 }
 
+const isGitHubUrl = (value) => {
+  try { return new URL(String(value || "")).hostname.toLowerCase() === "github.com"; }
+  catch { return false; }
+};
+
+// allowPublic yalnız salt-okunur commit karşılaştırması içindir: herkese açık
+// GitHub depoları listelenebilir ama commit'ten dağıtım/dal seçimi desteklenmez.
+function commitProvider(deployment, { allowPublic = false } = {}) {
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
+  if (provider === "GITEA" && deployment.source_project_id) return "GITEA_OAUTH";
   if (internalGiteaCloneUrl(deployment.repo_url)) return "GITEA";
+  if (allowPublic && provider === "PUBLIC" && isGitHubUrl(deployment.repo_url)) return "GITHUB_PUBLIC";
   if (provider === "GITHUB" && deployment.repo_url) return "GITHUB";
   if (provider === "GITLAB" && deployment.source_project_id) return "GITLAB";
   throw new DeployError(
@@ -2219,6 +3078,7 @@ export async function listRollbackOptions(userId, deploymentId) {
 }
 
 /** Kullanıcının bağlı sağlayıcısından dalın son commit'lerini getirir. */
+export async function listRepositoryCommits(userId, deploymentId, commitRef = null, { allowPublic = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
@@ -2229,15 +3089,69 @@ export async function listRollbackOptions(userId, deploymentId) {
   // bağlanma hatası verirken aynı kaydın deploy işlemi çalışıyordu.
   await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 
+  const provider = commitProvider(deployment, { allowPublic });
+  const ref = commitRef && /^[a-f\d]{7,40}$/i.test(commitRef) ? commitRef : deployment.branch;
   try {
+    if (provider === "GITHUB_PUBLIC") {
+      return await github.listPublicRepositoryCommits(userId, deployment.repo_url, ref, 50);
+    }
     if (provider === "GITHUB") {
+      return await github.listRepositoryCommits(userId, deployment.repo_url, ref, 50);
     }
     if (provider === "GITLAB") {
+      return await gitlab.listRepositoryCommits(userId, deployment.source_project_id, ref, 50);
     }
+    if (provider === "GITEA_OAUTH") {
+      return await giteaOAuth.listRepositoryCommits(userId, deployment.source_project_id, ref, 50);
+    }
+    return await gitea.listRepositoryCommits(deployment.repo_url, ref, 50);
   } catch (error) {
+    if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof gitea.GiteaError || error instanceof giteaOAuth.GiteaOAuthError) {
+      throw new DeployError(error.code, error.message, rateLimitDetails(error));
     }
     throw error;
   }
+}
+
+export async function deploymentCommitStatus(userId, deploymentId, { refresh = false } = {}) {
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  // Changes to the source, branch or latest attempt must never reuse old evidence.
+  const fingerprint = crypto.createHash("sha256").update(JSON.stringify([
+    deployment.last_deployed_at, deployment.branch, deployment.repo_url,
+    deployment.source_provider, deployment.source_project_id, deployment.source_installation_id,
+    deployment.coolify_app_uuid, deployment.latest_build?.id,
+    deployment.latest_build?.status, deployment.latest_build?.commit,
+  ])).digest("hex");
+  const key = `deploy:commit-status:v2:${userId}:${deploymentId}:${fingerprint}`;
+  return cachedCommitStatus(key, async () => {
+    const cached = refresh ? null : await redisClient.get(key).catch(() => null);
+    if (cached) { try { return JSON.parse(cached); } catch { /* Recover a corrupt cache entry. */ } }
+    const attempt = deployment.latest_build;
+    const recorded = attempt?.status === "finished" && /^[a-f\d]{7,40}$/i.test(attempt.commit || "") ? attempt.commit : null;
+    // Runtime sync already persisted this successful publication. A normal dashboard
+    // read needs Git only, not another Coolify history/trigger-store round trip.
+    const [source, history] = await Promise.allSettled([
+      listRepositoryCommits(userId, deploymentId, null, { allowPublic: true }),
+      recorded ? Promise.resolve([]) : listBuilds(userId, deploymentId, { take: 100 }),
+    ]);
+    const commits = source.status === "fulfilled" ? source.value : [];
+    const builds = history.status === "fulfilled" ? history.value : [];
+    const sourceError = source.status === "rejected" ? commitSourceError(source.reason?.code) : null;
+    const latest = commits[0]?.sha ?? null;
+    const deployed = recorded ?? builds.find(build => build.status === "finished" && /^[a-f\d]{7,40}$/i.test(build.commit || ""))?.commit ?? null;
+    let state = commitRelation(latest, deployed, commits);
+    if (state === "different" && deployed) {
+      const history = await listRepositoryCommits(userId, deploymentId, deployed, { allowPublic: true }).catch(() => []);
+      state = commitRelation(latest, deployed, commits, history);
+    }
+    const result = { state, latest, deployed, branch: deployment.branch, sourceError, checkedAt: new Date().toISOString() };
+    // Hız sınırında bekleme süresi kadar (10–180 sn) sakla: sınır bitene dek GitHub'a yeniden sorulmaz.
+    const retryAfter = sourceError === "GIT_RATE_LIMITED" ? Number(source.reason?.retryAfterSeconds) : 0;
+    if (retryAfter > 0) result.retryAfterSeconds = Math.ceil(retryAfter);
+    await redisClient.set(key, JSON.stringify(result), { EX: sourceError ? (retryAfter > 0 ? Math.min(180, Math.max(10, Math.ceil(retryAfter))) : 10) : 180 }).catch(() => {});
+    return result;
+  }, 180_000, refresh);
 }
 
 /** Kullanıcının yetkili kaynak sağlayıcısından gerçek dal listesini getirir. */
@@ -2255,8 +3169,13 @@ export async function listRepositoryBranches(userId, deploymentId) {
       ? await github.listRepositoryBranches(userId, deployment.repo_url)
       : provider === "GITLAB"
         ? await gitlab.listRepositoryBranches(userId, deployment.source_project_id)
+        : provider === "GITEA_OAUTH"
+          ? await giteaOAuth.listRepositoryBranches(userId, deployment.source_project_id)
+          : await gitea.listRepositoryBranches(deployment.repo_url);
     return [...new Set([deployment.branch, ...branches].filter(Boolean))];
   } catch (error) {
+    if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof gitea.GiteaError || error instanceof giteaOAuth.GiteaOAuthError) {
+      throw new DeployError(error.code, error.message, rateLimitDetails(error));
     }
     throw error;
   }
@@ -2267,8 +3186,10 @@ async function resolveRepositoryCommit(userId, deployment, ref) {
   try {
     if (provider === "GITHUB") return await github.repositoryCommit(userId, deployment.repo_url, ref);
     if (provider === "GITLAB") return await gitlab.repositoryCommit(userId, deployment.source_project_id, ref);
+    if (provider === "GITEA_OAUTH") return await giteaOAuth.repositoryCommit(userId, deployment.source_project_id, ref);
     return await gitea.repositoryCommit(deployment.repo_url, ref);
   } catch (error) {
+    if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError || error instanceof gitea.GiteaError || error instanceof giteaOAuth.GiteaOAuthError) {
       throw new DeployError(
         ["GITEA_UNAVAILABLE", "GITEA_NOT_CONFIGURED"].includes(error.code)
           ? error.code
@@ -2315,6 +3236,7 @@ export async function deployRepositoryCommit(userId, deploymentId, ref) {
     previousCommit = String(application?.git_commit_sha || "HEAD");
     await coolify.setApplicationCommit(deployment.coolify_app_uuid, target.sha);
     pinned = true;
+    await coolify.triggerDeploy(deployment.coolify_app_uuid, { force: false, source: "MANUAL", actorUserId:userId });
     queued = true;
     await recordEvent(
       userId,
@@ -2432,6 +3354,7 @@ export async function getBuild(userId, deploymentId, buildId) {
       WHERE id = ${eventId} AND deployment_id = ${deploymentId}
     `);
     if (!event) throw new DeployError("BUILD_NOT_FOUND", "İşlem kaydı bulunamadı");
+    return serviceEventBuild(event, buildId);
   }
 
   if (!COOLIFY_BUILD_ID.test(String(buildId || ""))) {
@@ -2480,14 +3403,17 @@ export async function listEnv(userId, deploymentId) {
   // (pull request) ortamı için. Panelde önizleme kavramı yok, tekrar
   // göstermek kafa karıştırır.
   return all
+    .map(({ uuid, key, value, is_literal, is_multiline, is_buildtime }) => ({
       uuid,
       key,
       value,
       is_literal,
       is_multiline,
+      is_buildtime: is_buildtime === true,
     }));
 }
 
+export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
   if (!ENV_KEY.test(String(key || ""))) {
     throw new DeployError(
       "ENV_KEY_INVALID",
@@ -2498,6 +3424,14 @@ export async function listEnv(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+    .find(env => env.key === key && !env.is_preview);
+  let scope;
+  catch { throw new DeployError("ENV_SCOPE_INVALID", "Değişkenin derleme seçimini kontrol edin"); }
+  try { validateDatabaseProtocol(key,value); } catch { throw new DeployError("ENV_DATABASE_PROTOCOL", "Veritabanı bağlantısı HTTP adresi olamaz"); }
+  const literalValue=String(value??"");
+  await coolify.setResourceEnv(deployment.coolify_resource_kind, deployment.coolify_app_uuid, key, literalValue,
+    {...scope.options, is_multiline:literalValue.includes("\n")});
+  return {applyMode:deployment.coolify_resource_kind==="SERVICE"?"REBUILD":scope.applyMode};
 }
 
 export async function removeEnvVar(userId, deploymentId, envUuid) {
@@ -2544,8 +3478,13 @@ export async function setEnvBulk(userId, deploymentId, vars) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+  for (const entry of vars) {
+    try { validateDatabaseProtocol(String(entry?.key??"").trim(),entry?.value); }
+    catch { throw new DeployError("ENV_DATABASE_PROTOCOL", "Veritabanı bağlantısı HTTP adresi olamaz"); }
+  }
   const saved = [];
   const skipped = [];
+  let applyMode = "RESTART";
 
   for (const entry of vars) {
     const key = String(entry?.key ?? "").trim();
@@ -2555,12 +3494,15 @@ export async function setEnvBulk(userId, deploymentId, vars) {
     }
 
     try {
+      const previous=previousEnvs.find(env=>env.key===key&&!env.is_preview);
+      if(scope.applyMode==="REBUILD")applyMode="REBUILD";
       // Değer sır olabilir; hata mesajına bile konmuyor.
       await coolify.setResourceEnv(
         deployment.coolify_resource_kind,
         deployment.coolify_app_uuid,
         key,
         String(entry.value ?? ""),
+        {...scope.options,is_multiline:String(entry.value??"").includes("\n")},
       );
       saved.push(key);
     } catch (error) {
@@ -2569,4 +3511,25 @@ export async function setEnvBulk(userId, deploymentId, vars) {
     }
   }
 
+  return { saved: saved.length, skipped, applyMode:deployment.coolify_resource_kind==="SERVICE"?"REBUILD":applyMode };
+}
+
+/** SERVICE (compose) türündeki işlem kaydını derleme biçimine çevirir; başarısızsa nedeni de teşhis edilir. */
+export function serviceEventBuild(event, buildId) {
+  const finished = event.finished_at ?? event.created_at;
+  const status = event.status === "FAILED" ? "failed" : event.status === "QUEUED" ? "queued" : "finished";
+  return {
+    id: buildId,
+    status,
+    startupWarning: null,
+    failureDiagnosis: status === "failed" ? buildFailureDiagnosis(event.detail) : null,
+    commit: null,
+    commitMessage: event.action,
+    startedAt: event.created_at?.toISOString?.() ?? event.created_at,
+    finishedAt: finished?.toISOString?.() ?? finished,
+    durationSeconds: Math.max(0, Math.round((new Date(finished) - new Date(event.created_at)) / 1000)),
+    trigger: "MANUAL",
+    forceRebuild: false,
+    log: event.detail || `DeployVera işlemi: ${event.action}`,
+  };
 }

@@ -1,0 +1,10 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { validateInitialEnv } from "./initial-env.js";
+assert.deepEqual(validateInitialEnv(), []);
+assert.deepEqual(validateInitialEnv([{ key: "TOKEN", value: "secret\nline" }]), [{ key: "TOKEN", value: "secret\nline" }]);
+for (const entries of [null, [{ key: "BAD KEY", value: "x" }], [{ key: "NIXPACKS_NODE_VERSION", value: "22" }], [{ key: "A", value: "\0" }], [{ key: "A", value: "x" }, { key: "A", value: "y" }], [{ key: "A", value: "x".repeat(65536) }]]) assert.throws(() => validateInitialEnv(entries));
+const source = readFileSync(new URL("./deployments.js", import.meta.url), "utf8");
+assert.ok(source.indexOf("validateInitialEnv(input.envVars)") < source.indexOf("const service = await findService", source.indexOf("export async function createDeployment")));
+assert.ok(source.indexOf("for (const entry of initialEnv)") < source.indexOf("INSERT INTO deployments ("));
+console.log("✓ Initial env is validated before resource allocation and written before deployment publication");

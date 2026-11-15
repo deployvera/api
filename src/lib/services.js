@@ -1,6 +1,9 @@
+import {recordLegalAcceptance} from "./legal-acceptance.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
+import { BILLING_CURRENCIES, currencyForCountry } from "./billing-region.js";
+import { internalMode } from "./internal-mode.js";
 
 /**
  * Ürün kataloğu ve abonelikler.
@@ -14,16 +17,25 @@ const CYCLES = new Set(["MONTHLY", "YEARLY"]);
 
 /** Katalog yıllık fiyatı aylık eşdeğer tutar; fatura dönem toplamını ister. */
 export function priceForBillingCycle(plan, cycle, currency = "TRY") {
+  if (!BILLING_CURRENCIES.has(currency)) throw new OrderError("INVALID_CURRENCY", "Unsupported currency");
+  const suffix = currency === "TRY" ? "" : "_" + currency.toLowerCase();
+  const monthly = plan["monthly_price" + suffix];
+  const yearly = plan["yearly_price" + suffix];
+  if (monthly == null || yearly == null || !Number.isFinite(Number(monthly)) || !Number.isFinite(Number(yearly))) throw new OrderError("PLAN_CURRENCY_UNAVAILABLE", "Bu para birimi için fiyat henüz belirlenmedi");
 }
 
 export function listPlans({ category = null, includeUnavailable = false, currency = "TRY" } = {}) {
+  if (!BILLING_CURRENCIES.has(currency)) throw new OrderError("INVALID_CURRENCY", "Unsupported currency");
   return sql`
     SELECT id, category, kind, name,
+           CASE WHEN ${currency}='USD' THEN monthly_price_usd WHEN ${currency}='EUR' THEN monthly_price_eur ELSE monthly_price END AS monthly_price,
+           CASE WHEN ${currency}='USD' THEN yearly_price_usd WHEN ${currency}='EUR' THEN yearly_price_eur ELSE yearly_price END AS yearly_price,
            ${currency}::text AS currency,
     FROM plans
     WHERE (${includeUnavailable} OR active = true)
       AND (${category}::text IS NULL OR category = ${category})
       AND (${currency} <> 'USD' OR (monthly_price_usd IS NOT NULL AND yearly_price_usd IS NOT NULL))
+      AND (${currency} <> 'EUR' OR (monthly_price_eur IS NOT NULL AND yearly_price_eur IS NOT NULL))
     ORDER BY sort_order
   `;
 }
@@ -43,6 +55,7 @@ export async function findPlan(planId) {
 /** Kullanıcının hizmetleri. RLS sınırladığı için `WHERE user_id` yok. */
 export function listServices(userId) {
   return withUser(userId, (tx) => tx`
+    SELECT s.*, (s.user_id <> ${userId}::uuid) AS shared_access, EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS payment_overdue, p.name AS plan_name, p.category AS plan_category, p.kind AS plan_kind,
     FROM services s
     JOIN plans p ON p.id = s.plan_id
     -- Kaynakları silinmiş/kalıcı kapatılmış abonelikler ticari ve denetim
@@ -59,6 +72,31 @@ export async function findService(userId, serviceId) {
     WHERE s.id = ${serviceId} AND s.status <> 'TERMINATED'
   `);
   return rows[0];
+}
+
+/** Şirket içi kurulumda fatura üretmeden, 10 uygulama kotasıyla proje açar. */
+export async function createInternalProject(userId, { planId, label }) {
+  if (!internalMode()) throw new OrderError("INTERNAL_PROJECTS_DISABLED", "Kurum içi proje oluşturma kapalı");
+  const projectLabel = String(label || "").trim();
+  if (projectLabel.length < 2 || projectLabel.length > 120) {
+    throw new OrderError("INVALID_PROJECT_LABEL", "Proje adı 2-120 karakter olmalı");
+  }
+  const plan = await findPlan(planId);
+  if (!plan) throw new OrderError("PLAN_NOT_FOUND", "Kaynak profili bulunamadı");
+  const [{ country }] = await withUser(userId, (tx) => tx`SELECT country FROM users`);
+  const currency = currencyForCountry(country);
+  const [project] = await withUser(userId, (tx) => tx`
+    INSERT INTO services (
+      user_id, plan_id, label, status, billing_cycle, unit_price, currency,
+      cpu_limit, memory_mb, disk_gb, app_quota, discount_percent,
+      is_complimentary_grant, started_at, period_ends_at
+    ) VALUES (
+      ${userId}, ${plan.id}, ${projectLabel}, 'ACTIVE', 'MONTHLY', 0, ${currency},
+      ${plan.cpu_limit}, ${plan.memory_mb}, ${plan.disk_gb}, 10, 100,
+      true, NOW(), NULL
+    ) RETURNING *
+  `);
+  return project;
 }
 
 /** Dönem sonu: aylık abonelik bir ay, yıllık bir yıl sonra yenilenir. */
@@ -81,8 +119,10 @@ export class OrderError extends Error {
  */
 export async function createService(
   userId,
+  { planId, billingCycle = "MONTHLY", label = null, complimentary = false, legalAcceptance = null, currency: requestedCurrency = null },
 ) {
   // Ücretsiz hizmette tutar sıfır; fatura yine kesiliyor ki kayıt kalsın.
+  if (planId === "container-free") throw new OrderError("FREE_PLAN_ENDPOINT_REQUIRED", "Ücretsiz paket tek hesaplık etkinleştirme yolunu kullanmalıdır");
   const cycle = String(billingCycle).toUpperCase();
   if (!CYCLES.has(cycle)) {
     throw new OrderError("INVALID_CYCLE", "billingCycle MONTHLY ya da YEARLY olmalı");
@@ -105,6 +145,7 @@ export async function createService(
   // fatura satırında ise dönemin tamamı tutulur; aksi hâlde yıllık sipariş
   // yanlışlıkla yalnızca tek aylık tutarla açılır.
   const [{ country }] = await withUser(userId, (tx) => tx`SELECT country FROM users`);
+  const currency = requestedCurrency ?? currencyForCountry(country);
   const baseUnitPrice = priceForBillingCycle(plan, cycle, currency);
   const now = new Date();
 
@@ -136,6 +177,7 @@ export async function createService(
       ? 0
       : Math.round(baseUnitPrice * (1 - discountPercent / 100) * 100) / 100;
 
+    const created = await tx`
       INSERT INTO services (
         user_id, plan_id, label, status, billing_cycle, unit_price, currency,
         cpu_limit, memory_mb, disk_gb, app_quota, discount_percent,
@@ -149,18 +191,39 @@ export async function createService(
       )
       RETURNING *
     `;
+    await recordLegalAcceptance(tx,userId,"SERVICE_PAID",legalAcceptance,created[0].id,{planId,billingCycle:cycle,unitPrice,currency});
+    return created;
   });
 
   return rows[0];
 }
 
 /** Dönem sonunda kapanmak üzere iptal. Kaynaklar hemen silinmez. */
+export async function cancelService(userId, serviceId, expectedStatus = null) {
   const rows = await withUser(userId, (tx) => tx`
     UPDATE services
     SET status = 'CANCELLED', cancelled_at = NOW(), updated_at = NOW()
+    WHERE id = ${serviceId} AND status IN ('PENDING', 'PROVISIONING', 'ACTIVE', 'SUSPENDED')
+      AND (${expectedStatus}::text IS NULL OR status::text=${expectedStatus})
     RETURNING *
   `);
   return rows[0];
+}
+
+/** Müşterinin hizmete verdiği ad. Boş değer adı kaldırır (null). */
+export async function renameService(userId, serviceId, label) {
+  const normalized = label == null ? "" : String(label).trim();
+  if (normalized.length > 60) {
+    throw new OrderError("INVALID_SERVICE_LABEL", "Hizmet adı en fazla 60 karakter olabilir");
+  }
+  const rows = await withUser(userId, (tx) => tx`
+    UPDATE services
+    SET label = ${normalized || null}, updated_at = NOW()
+    WHERE id = ${serviceId} AND status <> 'TERMINATED'
+    RETURNING id
+  `);
+  if (!rows[0]) return null;
+  return findService(userId, serviceId);
 }
 
 /** Kaynaklar silindikten sonra ticari kaydı koruyarak hizmeti kapatır. */
@@ -191,4 +254,12 @@ export async function listDeployments(userId, serviceId = null) {
       `,
   );
   return rows.map(deploymentNetworkMetadata);
+}
+
+export async function createFreeService(userId, label = null, legalAcceptance = null) {
+ return withUser(userId,async tx=>{
+  const [service]=await tx`SELECT * FROM public_free_service_create(${label})`;
+  await recordLegalAcceptance(tx,userId,"SERVICE_FREE",legalAcceptance,service.id,{planId:service.plan_id,unitPrice:0});
+  return service;
+ });
 }

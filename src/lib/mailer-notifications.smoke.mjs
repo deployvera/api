@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 
 const {
+  adminVerifiedUserTemplate,
   adminServiceOrderTemplate,
   adminTicketActivityTemplate,
   complimentaryExpiryTemplate,
@@ -10,6 +11,7 @@ const {
 } = await import("./mailer.js");
 
 assert.equal(replyToFor("system", {}), "support@deployvera.com");
+assert.equal(replyToFor("manual", {}), "founder@deployvera.com");
 assert.equal(
   replyToFor("system", { SUPPORT_EMAIL: "help@example.com" }),
   "help@example.com",
@@ -19,14 +21,20 @@ assert.equal(
   "founder@example.com",
 );
 
+const registration = adminVerifiedUserTemplate({
   user: {
     email: "new-user@example.com",
     name: "Ada <script>",
     surname: "Lovelace",
+    status: "ACTIVE",
+    email_verified: true,
   },
   registeredAt: "2026-09-09T12:00:00.000Z",
 });
 
+assert.equal(registration.subject, "Yeni kullanıcı hesabı doğrulandı");
+assert.doesNotMatch(registration.html, /PENDING_VERIFICATION/);
+assert.match(registration.html, /Doğrulama zamanı/);
 assert.match(registration.text, /new-user@example\.com/);
 assert.match(registration.html, /Ada &lt;script&gt; Lovelace/);
 assert.doesNotMatch(registration.html, /Ada <script>/);
@@ -86,6 +94,11 @@ const login = loginAlertTemplate({
 assert.equal(login.subject, "New sign-in to your account");
 assert.match(login.text, /203\.0\.113\.4/);
 assert.match(login.html, /Ada &lt;script&gt;/);
+assert.match(login.html, /https:\/\/deployvera\.com\/brand\/misc\/deployvera-email-icon-nova-88\.png/);
+assert.match(login.html, /alt="DeployVera"/);
+assert.match(login.html, /#c6f35c/);
+assert.match(login.html, /color:#0c1305/);
+assert.doesNotMatch(login.html, /#155b57|#db926a|#b17b58|#2875cc|deployvera-app-icon|var\(--/i);
 assert.match(login.html, /Example Browser &lt;unsafe&gt;/);
 assert.doesNotMatch(login.html, /Example Browser <unsafe>/);
 

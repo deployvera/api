@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import { makeManualBuildPolicy } from './manual-build-policy.js';
+const values=new Map(),states=new Map();
+const redis={get:async k=>values.get(k)??null,set:async(k,v)=>{if(values.has(k))return null;values.set(k,v);return'OK'},eval:async(script,{keys:[k],arguments:a})=>{if(values.get(k)!==a[0])return 0;if(script.includes("redis.call('set'")){values.set(k,a[1]);return'OK'}values.delete(k);return 1}};
+let calls=0;const build=async()=>({deployments:[{deployment_uuid:'build-'+(++calls)}]});
+const outcomes=await Promise.allSettled([admit('one',build),admit('one',build),admit('one',build),admit('one',build),admit('two',build)]);
+assert.equal(outcomes.filter(r=>r.status==='fulfilled').length,3);assert.equal(calls,3);
+await assert.rejects(admit('one',build),{code:'BUILD_IN_PROGRESS'});
+const first=JSON.parse(values.get('deploy:manual-build:one')).build;states.set(first,'cancelled-by-user');await admit('one',build);assert.equal(calls,4);
+await Promise.all([admit('admin',build),admit('admin',build),admit('admin',build)]);assert.equal(calls,7);
+await assert.rejects(admit('failed',async()=>{throw Error('provider failed')}));assert.equal(values.has('deploy:manual-build:failed'),false);
+values.set('deploy:manual-build:legacy',JSON.stringify({build:'legacy-running'}));await admit('legacy',build);await assert.rejects(admit('legacy',build),{code:'BUILD_IN_PROGRESS'});
+values.set('deploy:manual-build:unknown',JSON.stringify({build:'unavailable'}));values.set('deploy:manual-build:unknown:2',JSON.stringify({build:'unavailable'}));await assert.rejects(admit('unknown',build),{code:'BUILD_GUARD_UNAVAILABLE'});

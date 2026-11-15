@@ -7,6 +7,12 @@ function redactEnvironmentAssignment(whole, prefix, key) {
   return SENSITIVE_KEY.test(key) ? `${prefix}${key}=[REDACTED]` : whole;
 }
 
+/**
+ * Sır maskeleme çekirdeği. Kısaltma yapmaz: arşiv (lib/log-archive.js) logun
+ * başını da kanıt olarak saklar; panel yanıtları ise sanitizeBuildLog() ile
+ * kısaltılır.
+ */
+export function redactBuildLog(value) {
   let text = String(value || "");
 
   // Loglar React tarafında yalnız text node olarak çizilir; yine de terminal
@@ -35,6 +41,11 @@ function redactEnvironmentAssignment(whole, prefix, key) {
 
   // Shell/JSON env dökümlerindeki hassas anahtarların değerlerini de kapat.
 
+  return text;
+}
+
+export function sanitizeBuildLog(value) {
+  const text = redactBuildLog(value);
   // Sağlayıcının beklenmedik büyüklükte yanıtıyla admin tarayıcısının
   // kilitlenmesini önle. Son kısım genellikle gerçek hata sebebini taşır.
   return text.length > 500_000 ? `[...log truncated...]\n${text.slice(-500_000)}` : text;

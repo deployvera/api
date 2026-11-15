@@ -53,6 +53,10 @@ function fallbackHit(name, identifier, windowSeconds) {
 export function rateLimit({ name, max, windowSeconds, keyFrom }) {
   return async (req, res, next) => {
     const identifier = String(keyFrom(req) ?? "unknown");
+    const limit = typeof max === "function" ? Number(max(req)) : Number(max);
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new TypeError(`Invalid rate limit for ${name}`);
+    }
     const reject = (ttl) => {
       res.set("Retry-After", String(ttl > 0 ? ttl : windowSeconds));
       return res.status(429).json({
@@ -67,6 +71,7 @@ export function rateLimit({ name, max, windowSeconds, keyFrom }) {
     } catch (error) {
       console.warn(`[rate-limit] ${name} Redis yedeğine geçti: ${error.message}`);
       const fallback = fallbackHit(name, identifier, windowSeconds);
+      if (fallback.hits > limit) return reject(fallback.ttl);
     }
 
     return next();

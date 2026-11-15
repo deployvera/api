@@ -1,3 +1,4 @@
+import { reserveAuthMail, recordAuthMailFailure } from "./auth-mail-guard.js";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import sql from "../config/db.js";
@@ -6,6 +7,7 @@ import { sendResetMail, sendPasswordChangedMail } from "./mailer.js";
 import { MIN_LENGTH, minLengthForRole, minLengthForUser } from "./password-policy.js";
 import { revokeAllAccessTokensForUser } from "./access-token-revocation.js";
 import { revokeUnlock, revokeReauth } from "./mfa.js";
+import { internalMode } from "./internal-mode.js";
 
 /**
  * Şifre sıfırlama.
@@ -51,6 +53,9 @@ export async function requestReset(email, { ip, lang, theme } = {}) {
     return { sent: false, reason: "INACTIVE" };
   }
 
+  const gate = await reserveAuthMail(user.email, ip);
+  if (!gate.allowed) return { sent: false, reason: gate.reason };
+
   // Yeni istek eskileri geçersiz kılar: postasına erişen biri eski
   // bağlantıyı saklayıp sonra kullanamasın.
   await sql`SELECT auth_reset_invalidate(${user.id})`;
@@ -63,6 +68,8 @@ export async function requestReset(email, { ip, lang, theme } = {}) {
   `;
 
   const link = `${PANEL_URL}/reset-password?token=${encodeURIComponent(token)}`;
+  try { await sendResetMail({ to: user.email, link, expiresInSeconds: TTL_SECONDS, lang, theme }); }
+  catch (error) { await recordAuthMailFailure(user.email,error); throw error; }
 
   return { sent: true };
 }
@@ -121,6 +128,7 @@ export async function completeReset(token, newPassword) {
  * tahmin edilebilir varyasyonlara itiyor. Ürün kararı olarak açık; kullanıcı
  * ayarlardan kapatabiliyor.
  */
+export const PASSWORD_MAX_AGE_DAYS = Math.max(30, Math.min(120, Number(process.env.PASSWORD_MAX_AGE_DAYS || 30)));
 
 /**
  * Sert taban: kullanıcı süre dolumunu kapatsa bile bu süreyi aşamıyor.
@@ -130,6 +138,9 @@ export async function completeReset(token, newPassword) {
  * yere yazar. Kapatılabilir bir yumuşak kural + kapatılamayan uzun bir
  * taban, ikisinin de en kötü yanını almadan işe yarıyor.
  */
+export const PASSWORD_HARD_MAX_AGE_DAYS = Math.max(
+  PASSWORD_MAX_AGE_DAYS,
+  Math.min(120, Number(process.env.PASSWORD_HARD_MAX_AGE_DAYS || 120)),
 );
 
 /** Süre dolmadan önce kullanıcıyı uyarmaya başladığımız gün sayısı. */
@@ -141,6 +152,13 @@ export async function passwordPolicy(userId) {
 
   if (row.must_change_password) {
     return { expired: true, mustChange: true, daysLeft: 0, enabled: row.password_expiry_enabled };
+  }
+
+  // Internal'nın iç kullanım kurulumu için periyodik parola yenileme yoktur.
+  // Yönetici tarafından atanmış geçici parola ise yukarıdaki zorunlu değişim
+  // akışından geçmeye devam eder.
+  if (internalMode()) {
+    return { expired: false, mustChange: false, daysLeft: null, enabled: false, permanent: true };
   }
 
   const changedAt = row.password_changed_at ? new Date(row.password_changed_at) : new Date();
@@ -160,6 +178,11 @@ export async function passwordPolicy(userId) {
     };
   }
 
+  const selectedDays = Math.min(
+    Math.max(PASSWORD_MAX_AGE_DAYS, Number(row.password_expiry_days) || PASSWORD_MAX_AGE_DAYS),
+    PASSWORD_HARD_MAX_AGE_DAYS,
+  );
+  const daysLeft = Math.min(Math.ceil(selectedDays - ageDays), hardDaysLeft);
 
   return {
     expired: daysLeft <= 0,
@@ -169,9 +192,18 @@ export async function passwordPolicy(userId) {
     daysLeft: daysLeft <= WARN_BEFORE_DAYS ? Math.max(0, daysLeft) : null,
     enabled: true,
     hardDaysLeft,
+    selectedDays,
   };
 }
 
+export const setExpiryPolicy = (userId, enabled, days = PASSWORD_MAX_AGE_DAYS) => {
+  if (internalMode()) return Promise.resolve();
+  const selectedDays = Math.min(
+    Math.max(PASSWORD_MAX_AGE_DAYS, Number(days) || PASSWORD_MAX_AGE_DAYS),
+    PASSWORD_HARD_MAX_AGE_DAYS,
+  );
+  return sql`SELECT auth_set_expiry_policy(${userId}, ${Boolean(enabled)}, ${selectedDays})`;
+};
 
 /**
  * Oturum içinden şifre değiştirme.

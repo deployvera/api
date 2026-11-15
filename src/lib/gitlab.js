@@ -194,6 +194,65 @@ export async function assertPublicRepository(repoUrl) {
   return payload;
 }
 
+/** Read only package.json for a repository the caller can deploy. */
+export async function readPackageManifest(userId, repoUrl, branch, publicRepository = false) {
+  let repository;
+  let token = null;
+  if (publicRepository) repository = await assertPublicRepository(repoUrl);
+  else {
+    ({ token } = await validToken(userId));
+    repository = await assertRepositoryAccess(userId, repoUrl);
+  }
+  if (!repository?.id) throw new GitLabError("GITLAB_REPO_FORBIDDEN");
+  let payload;
+  try {
+    ({ payload } = await request(`/projects/${encodeURIComponent(String(repository.id))}/repository/files/package.json?ref=${encodeURIComponent(String(branch || repository.default_branch || "main"))}`, token));
+  } catch (error) {
+    if (error instanceof GitLabError && error.status === 404) return null;
+    throw error;
+  }
+  const encoded = String(payload?.content || "").replace(/\s/g, "");
+  if (payload?.encoding !== "base64" || encoded.length > 180_000) return null;
+  try { return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")); }
+  catch { throw new GitLabError("GITLAB_MANIFEST_INVALID", "package.json geçerli JSON değil"); }
+}
+
+/**
+ * Bounded root listing (at most 3 pages of 100) + single-file reads for deployment detection.
+ * Authorization is identical to readPackageManifest; only regular files in the root are read.
+ */
+export async function readRepositoryRoot(userId, repoUrl, branch, publicRepository = false) {
+  let repository;
+  let token = null;
+  if (publicRepository) repository = await assertPublicRepository(repoUrl);
+  else {
+    ({ token } = await validToken(userId));
+    repository = await assertRepositoryAccess(userId, repoUrl);
+  }
+  if (!repository?.id) throw new GitLabError("GITLAB_REPO_FORBIDDEN");
+  const project = encodeURIComponent(String(repository.id));
+  const ref = encodeURIComponent(String(branch || repository.default_branch || "main"));
+  const optional = async (path) => {
+    try { return await request(path, token); }
+    catch (error) {
+      if (error instanceof GitLabError && error.status === 404) return null;
+      throw error;
+    }
+  };
+  const entries = [];
+  for (let page = 1; page <= 3; page += 1) {
+    const result = await optional(`/projects/${project}/repository/tree?ref=${ref}&per_page=100&page=${page}`);
+    if (!result) break;
+    for (const item of Array.isArray(result.payload) ? result.payload : []) {
+      const type = item?.type === "tree" ? "dir" : item?.type === "commit" ? "submodule" : item?.type === "blob" ? (item.mode === "120000" ? "symlink" : "file") : "";
+      entries.push({ name: String(item?.name ?? ""), type });
+    }
+    if (!result.headers?.get?.("x-next-page")) break;
+  }
+  const readFile = async (name) => (await optional(`/projects/${project}/repository/files/${encodeURIComponent(name)}?ref=${ref}`))?.payload ?? null;
+  return { entries, readFile };
+}
+
 const toCommit = (entry) => ({
   sha: String(entry?.id || entry?.sha || ""),
   shortSha: String(entry?.short_id || entry?.id || entry?.sha || "").slice(0, 7),
@@ -216,6 +275,8 @@ const toCommit = (entry) => ({
 }
 
 /** Bağlı GitLab projesindeki dalları native seçim alanı için listeler. */
+export async function listRepositoryBranches(userId, projectId, publicRepository = false) {
+  const token = publicRepository ? null : (await validToken(userId)).token;
   const branches = [];
   for (let page = 1; page <= 10; page += 1) {
     const query = new URLSearchParams({ per_page: "100", page: String(page) });

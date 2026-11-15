@@ -58,6 +58,7 @@ export const profileForResponse = (
   has_identity_record: Boolean(user.social_security_number),
   email_verified: user.email_verified,
   phone_verified: user.phone_verified,
+  discount_percent: Number(user.discount_percent ?? 0),
   build_failure_notifications: user.build_failure_notifications,
   created_at: user.created_at,
 });
@@ -67,6 +68,7 @@ export async function getProfile(userId, options = {}) {
     const [user] = await tx`
       SELECT id, email, name, surname, phone, address, city, country, zip,
              role, status, birthdate, gender, social_security_number,
+             build_failure_notifications, founder_discount_percent AS discount_percent
       FROM users
     `;
     return user ? profileForResponse(user, options) : null;
