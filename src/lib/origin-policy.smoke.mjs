@@ -32,6 +32,7 @@ assert.equal(check({ method: "GET", path: "/api/payments/iyzico/callback" }), fa
 // Exercise the actual middleware: a successful OPTIONS status alone does not mean the browser permits the POST.
 const middleware = source.slice(source.indexOf('app.use((req, res, next) => {\n  const origin = req.headers.origin;'), source.indexOf('// GitHub HMAC'));
 assert.equal(status, 204);
+assert.equal(headers.get("access-control-max-age"), "600", "preflight sonucu önbelleğe alınmalı");
 for (const header of ["authorization", "content-type", "idempotency-key", "x-admin-unlock", "x-admin-reauth", "x-account-reauth"]) {
   assert.ok(headers.get("access-control-allow-headers").toLowerCase().split(/,\s*/).includes(header), `${header} must be allowed`);
 }

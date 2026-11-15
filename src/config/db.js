@@ -1,6 +1,7 @@
 import postgres from "postgres";
 import dotenv from "dotenv";
 import { databaseSslOptions } from "./database-ssl.js";
+import { databasePoolOptions } from "./database-pool.js";
 
 dotenv.config();
 
@@ -11,6 +12,7 @@ const sql = postgres({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
   ssl: databaseSslOptions(),
+  ...databasePoolOptions(),
 });
 
 export default sql;

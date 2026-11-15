@@ -1,5 +1,6 @@
 import redisClient from "../config/redis.js";
 import crypto from "crypto";
+import { hitWindow } from "./rate-limit-window.js";
 
 /*
  * Redis kısa süreliğine erişilemezse korumayı tamamen kaldırmak yerine süreç
@@ -68,6 +69,10 @@ export function rateLimit({ name, max, windowSeconds, keyFrom }) {
 
     try {
       const key = `rl:${name}:${fallbackKey(name, identifier)}`;
+      // Sayaç, pencere süresi ve kalan TTL tek atomik Redis çağrısında gelir;
+      // sınır aşıldıysa ayrıca TTL okumaya gerek kalmaz.
+      const { hits, ttl } = await hitWindow(redisClient, key, windowSeconds);
+      if (hits > limit) return reject(ttl);
     } catch (error) {
       console.warn(`[rate-limit] ${name} Redis yedeğine geçti: ${error.message}`);
       const fallback = fallbackHit(name, identifier, windowSeconds);

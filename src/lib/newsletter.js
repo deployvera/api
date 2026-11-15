@@ -1,8 +1,26 @@
 import sql from "../config/db.js";
 import { sendNewsletterMail, isConfigured } from "./mailer.js";
+import { acquireLock } from "./redis-lock.js";
 import { copyFor, normalizeEmail, unsubscribeToken, unsubscribeUrl } from "./newsletter-content.js";
 
 const running = new Set();
+// Çok replikada aynı kampanyanın iki yerde gönderilmemesi için Redis kilidi;
+// istemci index.js'ten verilir (yoksa yalnız süreç içi `running` korur).
+let lockClient = null;
+export const setCampaignLockClient = (client) => { lockClient = client; };
+
+async function lockCampaign(id) {
+  if (!lockClient) return null;
+  let lock;
+  try {
+    lock = await acquireLock(lockClient, `newsletter:send:${id}`);
+  } catch (error) {
+    console.error(`[newsletter] ${id} kilidi alınamadı: ${error.message}`);
+    throw new NewsletterError("LOCK_UNAVAILABLE", 503);
+  }
+  if (!lock) throw new NewsletterError("ALREADY_SENDING", 409);
+  return lock;
+}
 const THROTTLE_MS = Number(process.env.NEWSLETTER_THROTTLE_MS ?? 250);
 
 const secret = () => process.env.SESSION_SECRET;
@@ -97,6 +115,16 @@ export async function startCampaign(id) {
   if (!isConfigured()) throw new NewsletterError("MAIL_NOT_CONFIGURED", 503);
   links("check@example.com"); // fails early when the signing secret is missing
   if (running.has(id)) throw new NewsletterError("ALREADY_SENDING", 409);
+  const lock = await lockCampaign(id);
+  try {
+    await claimAndStart(id, lock);
+  } catch (error) {
+    await lock?.release();
+    throw error;
+  }
+}
+
+async function claimAndStart(id, lock) {
   const [twin] = await sql`
     SELECT o.id FROM newsletter_campaigns c
     JOIN newsletter_campaigns o ON o.id <> c.id AND o.kind = c.kind AND o.subjects = c.subjects AND o.bodies = c.bodies AND o.status = 'SENDING'
@@ -109,6 +137,10 @@ export async function startCampaign(id) {
   running.add(id);
   run(id)
     .catch((error) => console.error(`[newsletter] ${id} gönderimi kesildi: ${error.message}`))
+    .finally(() => {
+      running.delete(id);
+      void lock?.release();
+    });
 }
 
 export async function cancelCampaign(id) {

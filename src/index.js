@@ -66,6 +66,7 @@ import {
   clearRefreshCookie,
 } from "./lib/cookies.js";
 
+import { runExclusiveTick } from "./lib/tick-lock.js";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
@@ -324,6 +325,8 @@ app.use((req, res, next) => {
   );
 
   if (req.method === "OPTIONS") {
+    // Tarayıcı preflight sonucunu 10 dk önbelleğe alsın; her istekte ikinci tur gerekmesin.
+    res.header("Access-Control-Max-Age", "600");
     return res.sendStatus(204);
   }
 
@@ -808,6 +811,7 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
   try {
     const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
 
+    if (!user || !await bcrypt.compare(password, user.password)) {
       // Kayıt hatası girişi engellemesin diye ayrık .catch; sonucu beklemiyoruz.
       void logLogin(user?.id, email, { success: false, reason: "INVALID_CREDENTIALS", ...deviceInfoFrom(req) })
         .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
@@ -1042,6 +1046,7 @@ router.post(
       });
     }
 
+    const hashedPassword = await bcrypt.hash(password, 10);
 
     // TC kimlik, telefon ve adres geri döndürülebilir olmalı — hash'lenemez,
     // bu yüzden şifreleyerek yazıyoruz. Anahtar veritabanında değil.
@@ -1811,9 +1816,15 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   }
 });
 
+
+
+
+});
+
   try {
 });
 
+  try {
 });
 
   try {
@@ -1834,6 +1845,7 @@ router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req,
 });
 
 const uuidParam = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+newsletter.setCampaignLockClient(redisClient);
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -2003,6 +2015,13 @@ async function requirePrivilegedAccountUnlock(req, res, next) {
   // kaynağında geçer (paylaşım katmanı başkasının kaynağını PAT için zaten 404'ler).
   if (req.pat && resourceUserId(req) === req.user.id) return next();
   try {
+    // Rol yalnız bu istek için bellekte tutulur; zincirde birden çok kez
+    // çağrılırsa tek sorgu yeter. İstekler arası önbellek yok.
+    if (req.privilegedRole === undefined) {
+      const [{ auth_user_role: found }] = await sql`SELECT auth_user_role(${req.user.id})`;
+      req.privilegedRole = found ?? null;
+    }
+    const role = req.privilegedRole;
     if (role !== "admin") return next();
     if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
     return res.status(403).json({
@@ -3433,6 +3452,7 @@ for (const action of ["start", "stop", "restart"]) {
 /** Coolify'daki gerçek durumu okuyup kaydı tazeler. */
 router.post("/deployments/:id/sync", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
+    res.json({ status: "ok", deployment: await coalescedStatusSync(resourceUserId(req), req.params.id) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -3925,6 +3945,7 @@ function scheduleDeploymentMonitor() {
     if (running) return;
     running = true;
     try {
+      await runExclusiveTick(redisClient, "deployment-monitor", DEPLOYMENT_MONITOR_INTERVAL_MS, syncAllDeployments);
     } catch (error) {
       console.error(`[deploy] arka plan izleyicisi başarısız: ${error.message}`);
     } finally {
@@ -3946,6 +3967,7 @@ function scheduleDeploymentResourceReconciler() {
     if (running) return;
     running = true;
     try {
+      await runExclusiveTick(redisClient, "resource-reconciler", RESOURCE_RECONCILE_INTERVAL_MS, reconcileAllDeploymentResources);
     } catch (error) {
       console.error(`[deploy] kaynak uzlaştırması başarısız: ${error.message}`);
     } finally {

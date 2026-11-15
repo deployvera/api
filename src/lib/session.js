@@ -179,6 +179,10 @@ const patContext = (record, kind) => ({
  * imzası bu nedenle kesinlikle üç parametreli kalmalıdır.
  */
 export async function requireAuth(req, res, next, ...options) {
+  // Aynı istekte zincir (paylaşımlı hizmet katmanı + rota) ikinci kez çağırırsa
+  // Redis denetimlerini tekrarlamayız. Bayrak yalnız bu `req` nesnesinde yaşar
+  // ve başarılı bir doğrulamadan sonra konur; istekler arası önbellek yoktur.
+  if (req.authVerified === true && req.user) return next();
   const reject = typeof options[0] === "function"
     ? options[0]
     : () => res.status(401).json({ status: "Unauthorized", code: "NO_SESSION" });
@@ -206,5 +210,6 @@ export async function requireAuth(req, res, next, ...options) {
   }
 
   req.user = { id: payload.sub, email: payload.email, role: payload.role };
+  req.authVerified = true;
   return next();
 }
