@@ -66,6 +66,7 @@ import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
+import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
 import * as admin from "./lib/admin.js";
 import * as adminPush from "./lib/admin-push.js";
 import * as mfa from "./lib/mfa.js";
@@ -494,6 +495,7 @@ const otpResendKey = (userId, purpose) => `otp:${purpose.toLowerCase()}:${userId
  * göndermemek demekti — kullanıcı gelmeyecek bir mesajı bekliyordu.
  * Sağlayıcı bağlanana kadar kod her zaman e-posta ile gidiyor.
  */
+const SMS_ENABLED = netgsmConfigured();
 
 const otpDestination = ({ email, phone }) => {
   const digits = normalizePhone(phone);
@@ -551,6 +553,15 @@ const issueOtp = async (user, purpose = "REGISTER", { ip } = {}) => {
   let deliveryError = null;
 
   try {
+    const result = channel === "SMS"
+      ? await sendNetgsmOtp({ to: target, otp })
+      : await sendOtpMail({
+        to: user.email,
+        otp,
+        expiresInSeconds: OTP_TTL_SECONDS,
+        lang: user.lang,
+        theme: user.theme,
+      });
     delivered = result.delivered;
   } catch (error) {
     // Kod Redis'te duruyor; kullanıcı yeniden gönderim isteyebilir. Ama
@@ -972,6 +983,10 @@ router.post(
   }
   if (socialSecurityNumber && !isValidTurkishNationalId(socialSecurityNumber)) {
     return res.status(400).json({ status: "Invalid national ID", code: "PROFILE_NATIONAL_ID_INVALID" });
+  }
+  const phoneDigits = normalizePhone(phone);
+  if (internalMode() && (!phoneDigits || phoneDigits.length < 10 || phoneDigits.length > 12)) {
+    return res.status(400).json({ status: "Valid phone is required", code: "PROFILE_PHONE_INVALID" });
   }
 
   try {
@@ -1399,7 +1414,6 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
-  try {
     const grant = await mfa.consumeChallenge(req.body.challengeToken);
     const { userId } = grant;
     await mfa.verify(userId, req.body.code);
