@@ -266,6 +266,7 @@ function tailLines(text, n) {
       commit_sha: z.string().regex(SHA, "Hex commit sha, 7-64 chars").optional().describe("Deploy this commit instead of the branch head."),
       approval_id: approvalId,
     },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   }, async ({ project_id, commit_sha, approval_id }) => {
     const id = enc(project_id);
     const before = await latestBuildId(client, project_id).catch(() => null);
@@ -299,6 +300,7 @@ function tailLines(text, n) {
       build_time: z.boolean().optional().describe("Mark all given variables as build-time."),
       apply: z.boolean().default(false).describe("Restart the app now so runtime variables take effect."),
     },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     __secrets: (args) => Object.values(args?.vars ?? {}),
     const entries = Object.entries(vars);
     if (entries.length === 0) throw new ApiError("vars is empty.", { code: "ENV_EMPTY" });
@@ -372,6 +374,7 @@ function tailLines(text, n) {
     title: "Cancel a running build",
     description: "Cancels a queued or running build. Fails if the build has already finished.",
     inputSchema: { project_id: projectId, build_id: buildId },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ project_id, build_id }) => {
     const res = await client.post(`/deployments/${enc(project_id)}/builds/${enc(build_id)}/cancel`);
     return ok({ cancelled: true, project_status: res.deployment?.status ?? null });

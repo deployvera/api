@@ -151,6 +151,7 @@ test("rollback and cancel_build call the right routes", async () => {
 test("tool annotations", async () => {
   const { client } = await connect(() => res(200, {}));
   const tools = Object.fromEntries((await client.listTools()).tools.map((t) => [t.name, t]));
+  assert.equal(tools.deploy.annotations.destructiveHint, true);
   assert.equal(tools.deploy.annotations.idempotentHint, false);
   assert.equal(tools.rollback.annotations.destructiveHint, true);
   assert.equal(tools.delete_env_var.annotations.destructiveHint, true);
@@ -177,4 +178,6 @@ test("every tool has a title, explicit hints and openWorldHint=false", async () 
   }
   const by = Object.fromEntries(tools.map((t) => [t.name, t.annotations]));
   for (const n of ["list_projects", "get_project", "get_build", "get_build_logs", "explain_build_failure", "list_env_vars", "check_approval"]) assert.equal(by[n].readOnlyHint, true, n);
+  // Directory rule: every tool that modifies or deletes data is destructiveHint=true (always prompts in Claude).
+  for (const n of ["rollback", "delete_env_var", "deploy", "set_env_vars", "cancel_build"]) { assert.equal(by[n].readOnlyHint, false, n); assert.equal(by[n].destructiveHint, true, n); }
 });
