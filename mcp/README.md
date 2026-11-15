@@ -1,0 +1,58 @@
+
+
+
+
+
+
+
+
+
+```sh
+```
+
+
+```json
+{
+  "mcpServers": {
+    "deployvera": {
+      "command": "npx",
+      "env": { "DEPLOYVERA_TOKEN": "dvp_..." }
+    }
+  }
+}
+```
+
+
+
+| Tool | Scope | What it does |
+|------|-------|--------------|
+| `list_projects` | read | Projects with status, live URL, repo/branch, last build |
+| `get_project` | read | Details, latest build, and whether the live commit is behind the branch |
+| `get_build` | read | Build status (latest by default); `wait_seconds` (0-120) polls every 5 s until it ends |
+| `get_build_logs` | read | Tail (default 200, max 1000) of the sanitized build log, or `source: "runtime"` |
+| `explain_build_failure` | read | Reason code, plain-English cause, concrete fix steps and the last ~40 log lines |
+| `list_env_vars` | env | Keys and flags only (build-time, multiline). Values are never returned |
+| `cancel_build` | deploy | Cancel a queued or running build |
+
+Typical flow after pushing code: `deploy`, then `get_build` with `wait_seconds=120`. If it fails: `explain_build_failure`, fix, push, repeat.
+
+## Security notes
+
+- Use the smallest scope set that works; a read-only token cannot change anything.
+- Environment variable values are write-only from the model's point of view: they are masked in `list_env_vars`, never echoed by `set_env_vars` and scrubbed from error text. Note that a value you give to the agent in a prompt is, of course, visible to that agent.
+- The API enforces ownership, plan limits, rate limits and a route allowlist on token requests; the server cannot reach admin, billing or account routes.
+- Redirects are not followed and requests time out after 30 s.
+
+## Development
+
+```sh
+cd mcp
+npm install
+npm test
+```
+
+The package is self-contained and does not import from the API sources.
+
+## License
+
+MIT

@@ -1,0 +1,310 @@
+import { z } from "zod";
+import { ApiError } from "./client.js";
+import { explainReason } from "./diagnosis.js";
+
+export const TERMINAL = new Set(["finished", "failed", "error", "cancelled", "cancelled-by-user"]);
+const FAILED = new Set(["failed", "error"]);
+const POLL_SECONDS = 5;
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SHA = /^[0-9a-f]{7,64}$/i;
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const enc = encodeURIComponent;
+
+
+/** Removes anything that looks like a DeployVera token from text. */
+export function redact(text, secrets = []) {
+  let out = String(text ?? "").replace(/dvp_[A-Za-z0-9_-]{8,}/g, "dvp_***");
+  for (const secret of secrets) {
+    if (typeof secret === "string" && secret.length > 0) out = out.split(secret).join("***");
+  }
+  return out;
+}
+
+const ok = (data, secrets = []) => ({
+  content: [{ type: "text", text: redact(JSON.stringify(data, null, 2), secrets) }],
+});
+
+const fail = (error, secrets = []) => ({
+  isError: true,
+  content: [{
+    type: "text",
+    text: redact(
+      error instanceof ApiError ? error.message : `Unexpected error: ${error?.message || "unknown"}`,
+      secrets,
+    ),
+  }],
+});
+
+const pick = (row, ...keys) => {
+  for (const key of keys) if (row?.[key] !== undefined && row?.[key] !== null) return row[key];
+  return null;
+};
+
+function liveUrl(row) {
+  const host = pick(row, "custom_domain", "customDomain", "domain");
+  if (!host) return null;
+  return /^https?:\/\//i.test(host) ? host : `https://${host}`;
+}
+
+function compactBuild(build) {
+  if (!build) return null;
+  return {
+    id: build.id ?? null,
+    status: build.status ?? null,
+    commit: build.commit ?? null,
+    commit_message: build.commitMessage ?? null,
+    started_at: build.startedAt ?? null,
+    finished_at: build.finishedAt ?? null,
+    duration_seconds: build.durationSeconds ?? null,
+    trigger: build.trigger ?? null,
+    ...(build.failureDiagnosis ? { failure_reason: build.failureDiagnosis.code } : {}),
+  };
+}
+
+function compactProject(row) {
+  return {
+    id: row.id,
+    name: pick(row, "name", "label"),
+    status: pick(row, "status"),
+    kind: pick(row, "coolify_resource_kind", "kind"),
+    live_url: liveUrl(row),
+    repo: pick(row, "repo_url", "repoUrl"),
+    branch: pick(row, "branch"),
+    auto_deploy: pick(row, "auto_deploy", "autoDeploy"),
+    last_deployed_at: pick(row, "last_deployed_at", "lastDeployedAt"),
+  };
+}
+
+async function latestBuildId(client, id) {
+  const { builds } = await client.get(`/deployments/${enc(id)}/builds`, { take: 1 });
+  return Array.isArray(builds) && builds[0]?.id ? builds[0].id : null;
+}
+
+function tailLines(text, n) {
+  const lines = String(text ?? "").split("\n");
+  return lines.slice(-n).join("\n");
+}
+
+      try {
+        return await handler(args);
+      } catch (error) {
+      }
+    });
+
+  async function fetchBuild(id, bid) {
+    const resolved = bid || (await latestBuildId(client, id));
+    if (!resolved) throw new ApiError("This project has no builds yet. Call deploy to create one.", { status: 404, code: "NO_BUILDS" });
+    const { build } = await client.get(`/deployments/${enc(id)}/builds/${enc(resolved)}`);
+    return build;
+  }
+
+  // ------------------------------------------------------------ reads ---
+  tool("list_projects", {
+    title: "List DeployVera projects",
+    description:
+    inputSchema: {},
+  }, async () => {
+    const { deployments } = await client.get("/deployments");
+    const projects = (Array.isArray(deployments) ? deployments : []).map(compactProject);
+    return ok({ count: projects.length, projects });
+  });
+
+  tool("get_project", {
+    title: "Get project details",
+    description:
+    inputSchema: { project_id: projectId },
+  }, async ({ project_id }) => {
+    const id = enc(project_id);
+    const [dep, builds, commit] = await Promise.allSettled([
+      client.get(`/deployments/${id}`),
+      client.get(`/deployments/${id}/builds`, { take: 1 }),
+      client.get(`/deployments/${id}/commit-status`),
+    ]);
+    if (dep.status === "rejected") throw dep.reason;
+    const latest = builds.status === "fulfilled" ? builds.value.builds?.[0] : null;
+    const c = commit.status === "fulfilled" ? commit.value : null;
+    return ok({
+      project: compactProject(dep.value.deployment),
+      latest_build: compactBuild(latest),
+      commit_status: c
+        ? { state: c.state ?? null, latest_commit: c.latest ?? null, deployed_commit: c.deployed ?? null, branch: c.branch ?? null, source_error: c.sourceError ?? null }
+        : { unavailable: commit.reason?.message ?? "not available" },
+    });
+  });
+
+  tool("get_build", {
+    title: "Get build status",
+    description:
+    inputSchema: {
+      project_id: projectId,
+      build_id: buildId.optional().describe("Defaults to the latest build."),
+      wait_seconds: z.number().int().min(0).max(120).default(0).describe("Poll every 5 s until a terminal state or this many seconds pass (0 = single check)."),
+    },
+  }, async ({ project_id, build_id, wait_seconds = 0 }) => {
+    let build = await fetchBuild(project_id, build_id);
+    let waited = 0;
+    while (!TERMINAL.has(build.status) && waited < wait_seconds) {
+      const step = Math.min(POLL_SECONDS, wait_seconds - waited);
+      await sleep(step * 1000);
+      waited += step;
+      build = await fetchBuild(project_id, build.id || build_id);
+    }
+    const terminal = TERMINAL.has(build.status);
+    return ok({
+      build: compactBuild(build),
+      terminal,
+      ...(wait_seconds > 0 && !terminal ? { timed_out: true, hint: "Still running; call get_build again with wait_seconds." } : {}),
+      ...(FAILED.has(build.status) ? { hint: "Build failed. Call explain_build_failure for the cause and fix steps." } : {}),
+    });
+  });
+
+  tool("get_build_logs", {
+    title: "Get build or runtime logs",
+    description:
+    inputSchema: {
+      project_id: projectId,
+      build_id: buildId.optional(),
+      tail: z.number().int().min(1).max(1000).default(200).describe("Number of last lines (max 1000)."),
+      source: z.enum(["build", "runtime"]).default("build"),
+    },
+  }, async ({ project_id, build_id, tail = 200, source = "build" }) => {
+    if (source === "runtime") {
+      const res = await client.get(`/deployments/${enc(project_id)}/logs`, { lines: tail });
+      const raw = typeof res.logs === "string" ? res.logs : res.logs?.logs ?? JSON.stringify(res.logs ?? "");
+      return ok({ source, tail, log: tailLines(raw, tail) });
+    }
+    const build = await fetchBuild(project_id, build_id);
+    return ok({ source, build_id: build.id, status: build.status, tail, log: tailLines(build.log, tail) });
+  });
+
+  tool("explain_build_failure", {
+    title: "Explain a failed build",
+    description:
+    inputSchema: { project_id: projectId, build_id: buildId.optional() },
+  }, async ({ project_id, build_id }) => {
+    const build = await fetchBuild(project_id, build_id);
+    if (!FAILED.has(build.status) && !build.startupWarning) {
+      return ok({
+        build: compactBuild(build),
+        failed: false,
+        message: TERMINAL.has(build.status)
+          ? `Build status is "${build.status}", not a failure.`
+          : `Build is still "${build.status}". Call get_build with wait_seconds to wait for the result.`,
+      });
+    }
+    const diag = build.failureDiagnosis;
+    return ok({
+      build: compactBuild(build),
+      failed: FAILED.has(build.status),
+      reason: explainReason(diag?.code ?? "unknown", diag?.confidence ?? "possible", build.startupWarning ?? null),
+      log_tail: tailLines(build.log, 40),
+      next: "Fix the cause (code change: edit and push; configuration: set_env_vars), then call deploy and get_build with wait_seconds=120.",
+    });
+  });
+
+  tool("list_env_vars", {
+    title: "List environment variable keys",
+    description:
+    inputSchema: { project_id: projectId },
+  }, async ({ project_id }) => {
+    const { envs } = await client.get(`/deployments/${enc(project_id)}/envs`);
+    const vars = (Array.isArray(envs) ? envs : []).map((e) => ({
+      key: e.key,
+      build_time: e.is_buildtime === true,
+      multiline: e.is_multiline === true,
+      has_value: typeof e.has_value === "boolean" ? e.has_value : typeof e.value === "string" ? e.value.length > 0 : Boolean(e.value),
+      value: "***",
+    }));
+    return ok({ count: vars.length, vars });
+  });
+
+  // -------------------------------------------------------- mutations ---
+  tool("deploy", {
+    title: "Deploy a project",
+    description:
+    inputSchema: {
+      project_id: projectId,
+      commit_sha: z.string().regex(SHA, "Hex commit sha, 7-64 chars").optional().describe("Deploy this commit instead of the branch head."),
+    },
+    const id = enc(project_id);
+    const before = await latestBuildId(client, project_id).catch(() => null);
+    const res = commit_sha
+    // The deploy route returns the project row, not the build id: find the new build.
+    let newBuild = null;
+    for (let attempt = 0; attempt < 4 && !newBuild; attempt++) {
+      if (attempt > 0) await sleep(1500);
+      const found = await latestBuildId(client, project_id).catch(() => null);
+      if (found && found !== before) newBuild = found;
+    }
+    return ok({
+      triggered: true,
+      project_status: res.deployment?.status ?? null,
+      commit: commit_sha ?? "latest of the configured branch",
+      build_id: newBuild,
+      next: newBuild
+        ? `Call get_build with project_id and build_id="${newBuild}" and wait_seconds=120 to follow it.`
+        : "Build id not visible yet. Call get_build with project_id (no build_id) and wait_seconds=120 to follow the latest build.",
+    });
+  });
+
+  tool("set_env_vars", {
+    title: "Set environment variables",
+    description:
+    inputSchema: {
+      project_id: projectId,
+      vars: z.record(z.string(), z.string()).describe("Map of KEY to value."),
+      build_time: z.boolean().optional().describe("Mark all given variables as build-time."),
+      apply: z.boolean().default(false).describe("Restart the app now so runtime variables take effect."),
+    },
+    __secrets: (args) => Object.values(args?.vars ?? {}),
+    const entries = Object.entries(vars);
+    if (entries.length === 0) throw new ApiError("vars is empty.", { code: "ENV_EMPTY" });
+    if (entries.length > 200) throw new ApiError("At most 200 variables per call.", { code: "ENV_TOO_MANY" });
+    const bad = entries.map(([k]) => k).filter((k) => !ENV_KEY.test(k));
+    if (bad.length) throw new ApiError(`Invalid variable name(s): ${bad.slice(0, 5).join(", ")}. Use letters, digits and underscore; do not start with a digit.`, { code: "ENV_KEY_INVALID" });
+    const res = await client.post(`/deployments/${enc(project_id)}/envs/bulk`, {
+      vars: entries.map(([key, value]) => ({ key, value, ...(build_time !== undefined ? { buildTime: build_time } : {}) })),
+    const applyMode = res.applyMode ?? null;
+    let applied = false;
+    let note;
+    if (apply && applyMode === "REBUILD") {
+      note = "These variables need a rebuild, not a restart. Call deploy to apply them.";
+    } else if (apply) {
+    } else {
+      note = applyMode === "REBUILD"
+        ? "Saved. They take effect on the next build: call deploy."
+        : "Saved. Call set_env_vars again with apply=true, or deploy, for them to take effect.";
+    }
+    return ok({
+      saved: res.saved ?? null,
+      skipped: res.skipped ?? [],
+      apply_mode: applyMode,
+      applied,
+      note,
+    }, entries.map(([, v]) => v));
+  });
+
+  tool("delete_env_var", {
+    title: "Delete an environment variable",
+    description:
+    const id = enc(project_id);
+    const { envs } = await client.get(`/deployments/${id}/envs`);
+    const match = (Array.isArray(envs) ? envs : []).find((e) => e.key === key);
+    if (!match?.uuid) throw new ApiError(`No environment variable named "${key}". Call list_env_vars to see the keys.`, { status: 404, code: "ENV_NOT_FOUND" });
+    return ok({ deleted: key, note: "Redeploy or restart for the removal to take effect." });
+  });
+
+  tool("rollback", {
+    description:
+    return ok({ triggered: true, project_status: res.deployment?.status ?? null, next: "Call get_build with wait_seconds=120 (no build_id) to follow the rollback." });
+  });
+
+  tool("cancel_build", {
+    title: "Cancel a running build",
+    inputSchema: { project_id: projectId, build_id: buildId },
+  }, async ({ project_id, build_id }) => {
+    const res = await client.post(`/deployments/${enc(project_id)}/builds/${enc(build_id)}/cancel`);
+    return ok({ cancelled: true, project_status: res.deployment?.status ?? null });
+  });
+}

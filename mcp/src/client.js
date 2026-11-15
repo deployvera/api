@@ -1,0 +1,106 @@
+import { VERSION } from "./config.js";
+
+
+/** API failure already translated into a message that is safe to show an LLM. */
+export class ApiError extends Error {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.retryAfter = retryAfter;
+  }
+}
+
+/** Maps an API error response to a clear, actionable message. */
+export function describeApiError(status, body, retryAfterHeader) {
+  const code = typeof body?.code === "string" ? body.code : null;
+  const detail = typeof body?.status === "string" ? body.status : typeof body?.message === "string" ? body.message : "";
+  const retry = Number(retryAfterHeader ?? body?.retryAfterSeconds);
+  const retryAfter = Number.isFinite(retry) && retry > 0 ? Math.ceil(retry) : null;
+
+  if (code === "PAT_INVALID" || (status === 401 && !code)) {
+  }
+  if (code === "PAT_DISABLED") {
+    return { code, retryAfter, message: "Agent access tokens are currently disabled on this DeployVera server." };
+  }
+  if (code === "PAT_SCOPE_MISSING") {
+    const scope = typeof body?.scope === "string" ? body.scope : "a required";
+  }
+  if (code === "PAT_ROUTE_NOT_ALLOWED") {
+    return { code, retryAfter, message: "This action is not available to API tokens. Do it in the DeployVera panel instead." };
+  }
+  if (code === "ACCOUNT_REAUTH_REQUIRED") {
+    return { code, retryAfter, message: "The API requires a recent account verification for this action. Do it in the DeployVera panel." };
+  }
+  if (code === "ADMIN_UNLOCK_REQUIRED") {
+    return { code, retryAfter, message: "This project belongs to an admin account; API tokens cannot manage it." };
+  }
+  if (code === "AUTH_UNAVAILABLE" || code === "AUTHORIZATION_UNAVAILABLE") {
+    return { code, retryAfter, message: "DeployVera authorization is temporarily unavailable. Retry later." };
+  }
+  if (status === 429 || code === "GITHUB_RATE_LIMITED") {
+    const wait = retryAfter ? ` Retry in about ${retryAfter} seconds.` : " Retry in a minute.";
+    return { code: code || "RATE_LIMITED", retryAfter, message: `Rate limited by DeployVera or the Git provider.${wait}` };
+  }
+  if (status === 404) {
+    return { code: code || "NOT_FOUND", retryAfter, message: `Not found${detail ? ` (${detail})` : ""}. Check the project_id / build_id; call list_projects to see valid project ids.` };
+  }
+  if (code === "BUILD_IN_PROGRESS") {
+    return { code, retryAfter, message: "A build is already in progress for this project. Call get_build with wait_seconds to follow it instead of starting another." };
+  }
+  if (code === "SERVICE_SUSPENDED" || code === "TRIAL_PAYMENT_REQUIRED") {
+    return { code, retryAfter, message: "This project cannot be deployed until payment is resolved. Open the DeployVera panel to fix billing." };
+  }
+  if (status >= 500) {
+    return { code: code || "SERVER_ERROR", retryAfter, message: `DeployVera API error (${status}${code ? `, ${code}` : ""}). Try again shortly.` };
+  }
+  return { code: code || `HTTP_${status}`, retryAfter, message: `DeployVera API rejected the request (${status}${code ? `, ${code}` : ""})${detail ? `: ${detail}` : ""}.` };
+}
+
+/**
+ * Minimal DeployVera API client. The token is only ever put in the
+ * Authorization header; it is never logged, returned or interpolated.
+ */
+export function createClient({ baseUrl, token, fetch: fetchImpl = globalThis.fetch, timeoutMs = 30_000 }) {
+  const origin = new URL(baseUrl).origin;
+
+    const url = new URL(baseUrl + path);
+    for (const [k, v] of Object.entries(query || {})) if (v !== undefined) url.searchParams.set(k, String(v));
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method,
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+          "User-Agent": `deployvera-mcp/${VERSION}`,
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    } catch (error) {
+      const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+      throw new ApiError(
+        timedOut
+          ? `DeployVera API at ${origin} did not answer in time. Try again.`
+          : `Could not reach the DeployVera API at ${origin}. Check the network connection and DEPLOYVERA_API_URL.`,
+        { code: timedOut ? "TIMEOUT" : "NETWORK" },
+      );
+    }
+    let parsed = null;
+    const text = await response.text().catch(() => "");
+    if (text) {
+      try { parsed = JSON.parse(text); } catch { parsed = null; }
+    }
+    if (!response.ok) {
+      const info = describeApiError(response.status, parsed, response.headers?.get?.("retry-after"));
+    }
+    return parsed ?? {};
+  }
+
+  return {
+    get: (path, query) => request("GET", path, { query }),
+  };
+}
