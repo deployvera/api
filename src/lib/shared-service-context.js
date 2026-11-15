@@ -12,6 +12,7 @@ export function makeSharedServiceMiddleware({authenticate,resolve}){
   return authenticate(req,res,async()=>{
    try{
     if(!owner)return res.status(404).json({code:'RESOURCE_NOT_FOUND'});
+    // Kişisel erişim anahtarı yalnız sahibinin KENDİ kaynaklarına erişir (paylaşım yok).
     req.resourceOwnerId=owner;
    }catch{return res.status(503).json({code:'SERVICE_ACCESS_UNAVAILABLE'})}
   });

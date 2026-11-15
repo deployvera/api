@@ -31,6 +31,8 @@
   [/^\/database-connections\/[^/]+\/session$/, "DATABASE_SESSION"],
   [/^\/tickets$/, "TICKET_CREATE"],
   [/^\/tickets\/[^/]+\/messages$/, "TICKET_REPLY"],
+  [/^\/me\/access-tokens$/, "ACCESS_TOKEN_CREATE"],
+  [/^\/me\/access-tokens\/[^/]+$/, "ACCESS_TOKEN_REVOKE"],
   [/^\/me$/, "PROFILE_UPDATE"],
 ];
 

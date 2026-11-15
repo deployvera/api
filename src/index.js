@@ -21,6 +21,9 @@ import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import sql from "./config/db.js";
+import { patStore, listActiveTokens, createToken, revokeToken } from "./lib/pat-store.js";
+import {
+} from "./lib/personal-access-tokens.js";
 import emailFeedbackStore from "./lib/email-feedback-store.js";
 import { createSesFeedbackRouter } from "./lib/ses-feedback-route.js";
 import redisClient from "./config/redis.js";
@@ -38,6 +41,7 @@ import {
   issueToken,
   requireAuth,
   setAccessTokenRevocationLookup,
+  setPatStore,
 } from "./lib/session.js";
 import {
   isAccessTokenRevoked,
@@ -175,6 +179,7 @@ dotenv.config();
 
 // Çıkışta erişim tokenını da anında kapatan Redis denetimi. Bağımlılık
 // burada bağlanır ki `session.js` tek başına kripto testlerinde kullanılabilsin.
+setPatStore(patStore);
 
 const app = express();
 
@@ -1415,6 +1420,7 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+  try {
     const grant = await mfa.consumeChallenge(req.body.challengeToken);
     const { userId } = grant;
     await mfa.verify(userId, req.body.code);
@@ -1494,7 +1500,6 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
   try {
     await mfa.verify(req.user.id, req.body.code);
     await mfa.disable(req.user.id);
-    res.json({ status: "Two-factor disabled" });
   } catch (error) {
     if (error instanceof mfa.MfaError) {
       return res.status(400).json({ status: error.message, code: error.code });
@@ -1546,48 +1551,22 @@ const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 
 
   try {
     const { userId, credential } = await consumeChangeChallenge(req.body.changeToken);
-    await forceSetPassword(userId, req.body.password, credential);
-
-    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
-    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
-
-    if (account.status !== "ACTIVE") {
-      return res.status(400).json({ status: "User is not active", code: account.status });
     }
-    return completeLogin(req, res, account, req.body.remember);
+
   } catch (error) {
-    if (error instanceof ResetError) {
-      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
-    console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
-    res.status(500).json({ status: "Error" });
   }
 });
 
-/** Oturum içinden şifre değiştirme — mevcut şifre isteniyor. */
-router.post("/change-password", requireAuth, reqBody(["currentPassword", "password"]), async (req, res) => {
   try {
-    await changePassword(req.user.id, req.body.currentPassword, req.body.password);
-    // Bu oturum da düştü; panel yeniden giriş isteyecek.
-    clearRefreshCookie(res);
-    res.json({ status: "Password changed" });
   } catch (error) {
-    if (error instanceof ResetError) {
-      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-// Veritabanı parolası/oturumu gibi sır erişimleri, kısa ömürlü access tokena
-// ek olarak yakın zamanda girilmiş hesap parolasını (ve açıksa MFA'yı) ister.
-const accountReauthLimiter = rateLimit({
-  // Admins frequently authorize several independent secret/environment
-  // changes in one session. Keep a finite ceiling while leaving customer
-  // brute-force limits unchanged.
-  name: "account-reauth", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 900,
-  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
+
 
 router.post(
   async (req, res) => {
@@ -1618,12 +1597,12 @@ router.post(
   }
 });
 
-  }
+
 
   }
 }
 
-});
+}
 
   try {
   } catch (error) {
@@ -1631,10 +1610,11 @@ router.post(
 });
 
   try {
+    });
   } catch (error) {
+    }
   }
 });
-
 
 
 
@@ -1683,6 +1663,7 @@ router.use(makeSharedServiceMiddleware({authenticate:requireAuth,resolve:async(a
 
 router.get("/services", requireAuth, async (req, res) => {
   try {
+    const services = await listServices(req.user.id);
   } catch (error) {
     console.error("[services] liste yüklenemedi:", error);
     res.status(500).json({ status: "Error listing services", code: "SERVICES_LIST_FAILED" });
@@ -1806,6 +1787,9 @@ const serviceOrderLimiter = rateLimit({
  * erişim jetonu yeterli sayılmaz; 30 dakikalık admin kilidi de açık olmalı.
  */
 async function requirePrivilegedAccountUnlock(req, res, next) {
+  // PAT: oluşturma parola + MFA yeniden doğrulaması gerektirdi; yalnız token sahibinin KENDİ
+  // kaynağında geçer (paylaşım katmanı başkasının kaynağını PAT için zaten 404'ler).
+  if (req.pat && resourceUserId(req) === req.user.id) return next();
   try {
     if (role !== "admin") return next();
     if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
@@ -2342,11 +2326,6 @@ for (const [method, action] of [["post", "open"], ["delete", "close"], ["get", "
 router.post(
   "/managed-databases/:id/mongo-session",
   requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, managedDatabaseMutationLimiter,
-  async (req, res) => {
-    try {
-      const { ticket, expiresInSeconds } = await issueManagedMongoSession(resourceUserId(req), req.params.id);
-      if (!base) return res.status(503).json({ status: "Mongo admin panel not configured", code: "ADMINER_NOT_CONFIGURED" });
-      res.json({ status: "ok", url: `${base}/mongo/?ticket=${encodeURIComponent(ticket)}`, expiresInSeconds });
     } catch (error) { managedDatabaseErrorResponse(res, error); }
   },
 );
@@ -2427,9 +2406,16 @@ router.patch("/services/:id", requireAuth, requirePrivilegedAccountUnlock, servi
     if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     res.json({ status: "Service renamed", service });
   } catch (error) {
+    if (error instanceof OrderError) return res.status(400).json({ status: error.message, code: error.code });
+    res.status(500).json({ status: "Error renaming service", error: error.message });
   }
 });
 
+/** Dönem sonunda kapanmak üzere iptal. */
+const serviceMutationLimiter = rateLimit({
+  name: "service-mutation", max: 6, windowSeconds: 3600,
+  keyFrom: (req) => req.user.id,
+});
 router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
   try {
     const service = await cancelService(resourceUserId(req), req.params.id);
@@ -3324,8 +3310,12 @@ router.get("/deployments/:id/builds/:buildId", requireAuth, requirePrivilegedAcc
  * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
  * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
  */
+// PAT istekleri ortam değişkeni DEĞERİ görmez: value yerine has_value döner.
+const patEnvs = (req, envs) => (req.pat ? stripEnvValues(envs) : envs);
+
 router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentProviderReadLimiter, async (req, res) => {
   try {
+    res.json({ status: "ok", envs: patEnvs(req, await listEnv(resourceUserId(req), req.params.id)) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -3342,6 +3332,7 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
       status: "Environment variable saved",
       ...result,
       key: req.body.key,
+      envs: patEnvs(req, await listEnv(resourceUserId(req), req.params.id)),
     });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -3359,6 +3350,7 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
     res.status(201).json({
       status: "Environment variables saved",
       ...result,
+      envs: patEnvs(req, await listEnv(resourceUserId(req), req.params.id)),
     });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -3369,6 +3361,7 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
     await removeEnvVar(resourceUserId(req), req.params.id, req.params.envUuid);
     res.json({
       status: "Environment variable removed",
+      envs: patEnvs(req, await listEnv(resourceUserId(req), req.params.id)),
     });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -3482,6 +3475,67 @@ router.get("/deployments", requireAuth, async (req, res) => {
  * RLS politikası sınırlıyor (db/003_rls.sql). Jeton başkasının kimliğini
  * taşımadığı sürece buradan başka kimsenin verisi çıkamaz.
  */
+// Ajan erişimi (PAT) yönetimi: yalnız oturum/JWT. Bayrak kapalıyken 404; PAT ile çağrı
+// requireAuth içinde PAT_DISABLED / PAT_ROUTE_NOT_ALLOWED olur.
+function agentTokensGate(req, res, next) {
+  if (agentTokensEnabled()) return next();
+  const header = req.headers.authorization || "";
+  if (header.startsWith("Bearer ") && isPatCandidate(header.slice(7))) return next();
+  return res.status(404).json({ status: "Not found" });
+}
+
+  const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${userId})`;
+  if (String(role || "").toLowerCase() !== "admin") return false;
+}
+
+router.get("/me/access-tokens", agentTokensGate, requireAuth, async (req, res) => {
+  try {
+    const rows = await listActiveTokens(req.user.id);
+    const body = { tokens: rows.map(publicAccessToken) };
+    res.json(body);
+  } catch (error) {
+    console.error("[pat] liste alınamadı:", error.message);
+    res.status(500).json({ status: "Error", code: "ACCESS_TOKENS_UNAVAILABLE" });
+  }
+});
+
+// Oluşturma yeniden doğrulanmış bir eylemdir (parola/MFA, X-Account-Reauth); PAT zaten izin listesi dışındadır.
+router.post("/me/access-tokens", agentTokensGate, requireAuth, async (req, res, next) => {
+  try {
+      return res.status(403).json({ status: "Administrator accounts need MFA enabled to create access tokens", code: "ADMIN_MFA_REQUIRED" });
+    }
+    return next();
+  } catch (error) {
+    console.error("[pat] rol/MFA doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
+  }
+}, requireAccountReauth, async (req, res) => {
+  const input = validateCreateInput(req.body);
+  if (!input.ok) return res.status(400).json({ status: "Invalid access token request", code: input.code });
+  try {
+    const created = await createToken(req.user.id, input);
+    if (created.code === "TOKEN_LIMIT") {
+      return res.status(409).json({ status: "Active access token limit reached", code: "TOKEN_LIMIT" });
+    }
+    res.set("Cache-Control", "no-store");
+    res.status(201).json({ token: created.token, accessToken: publicAccessToken(created.row) });
+  } catch (error) {
+    console.error("[pat] oluşturulamadı:", error.message);
+    res.status(500).json({ status: "Error", code: "ACCESS_TOKENS_UNAVAILABLE" });
+  }
+});
+
+router.delete("/me/access-tokens/:id", agentTokensGate, requireAuth, async (req, res) => {
+  if (!uuidParam.test(req.params.id)) return res.status(404).json({ status: "Not found" });
+  try {
+    if (!(await revokeToken(req.user.id, req.params.id))) return res.status(404).json({ status: "Not found" });
+    res.status(204).end();
+  } catch (error) {
+    console.error("[pat] iptal edilemedi:", error.message);
+    res.status(500).json({ status: "Error", code: "ACCESS_TOKENS_UNAVAILABLE" });
+  }
+});
+
 router.get("/me", requireAuth, async (req, res) => {
   try {
     const user = await getProfile(req.user.id);

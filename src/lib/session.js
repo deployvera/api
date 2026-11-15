@@ -1,5 +1,8 @@
 import crypto from "crypto";
 import dotenv from "dotenv";
+import {
+  agentTokensEnabled, checkPatAccess, checkPatPathPrefilter, hashPatToken, isPatCandidate, parsePatToken, patDisplayPrefix,
+} from "./personal-access-tokens.js";
 
 dotenv.config();
 
@@ -84,6 +87,71 @@ export function verifyToken(token) {
   } catch {
     return null;
   }
+}
+
+/**
+ * PAT deposu (veritabanı + hız sınırı) dışarıdan bağlanır; session.js DB'siz kalır.
+ * Bağlanmamışsa PAT istekleri kapalı kalır (503), asla izin verilmez.
+ *   lookup(hash) -> {id, userId, email, scopes} | null   (hata fırlatabilir)
+ *   touch(id)    -> son kullanım damgası (fire-and-forget)
+ *   limit(req, res, patId) -> true: devam; false: yanıt zaten yazıldı
+ */
+let patStore = null;
+
+export function setPatStore(store) {
+  patStore = store && typeof store.lookup === "function" ? store : null;
+}
+
+
+async function authenticatePat(req, res, next, token) {
+    return res.status(401).json({ status: "Agent access keys are disabled", code: "PAT_DISABLED" });
+  }
+
+  let record;
+  try {
+    if (!patStore) throw new Error("PAT deposu bağlı değil");
+    const hash = hashPatToken(parsed);
+    // Aynı istekte (router.use ön katmanı + rota) ikinci veritabanı turu yapılmaz.
+    if (req.patLookup && req.patLookup.hash === hash) record = req.patLookup.record;
+    else {
+      req.patLookup = { hash, record };
+    }
+  } catch (error) {
+    // Arama başarısızsa asla "izin ver" yok; yalnız önek günlüğe yazılır.
+    console.error(`[auth] erişim anahtarı doğrulanamadı (${patDisplayPrefix(parsed)}):`, error.message);
+    return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
+  }
+
+  // Paylaşımlı hizmet katmanı (router.use) rota eşleşmeden requireAuth'u çağırır; o aşamada
+  // yalnız somut yol ön süzgeci uygulanır, hız sınırı/son kullanım yazılmaz. Rota
+  // seviyesindeki requireAuth kesin kararı (rota deseni + kapsam) yine verir.
+  const routeResolved = typeof req.route?.path === "string";
+  const access = routeResolved
+    ? checkPatAccess({ method: req.method, baseUrl: req.baseUrl, routePath: req.route.path, scopes: record.scopes })
+    : checkPatPathPrefilter({ method: req.method, path: `${req.baseUrl || ""}${req.path || ""}`, scopes: record.scopes });
+  if (!access.ok) {
+    return res.status(access.status).json({
+      status: access.code === "PAT_SCOPE_MISSING" ? "Access key lacks the required scope" : "Route not available to access keys",
+      code: access.code,
+      ...(access.scope ? { scope: access.scope } : {}),
+    });
+  }
+
+  if (!routeResolved) {
+    req.user = { id: record.userId, email: record.email, role: "user" };
+    return next();
+  }
+
+  try {
+    if (patStore.limit && !(await patStore.limit(req, res, record.id))) return undefined;
+  } catch (error) {
+    console.error(`[auth] erişim anahtarı hız sınırı başarısız (${patDisplayPrefix(parsed)}):`, error.message);
+    return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
+  }
+
+  // PAT hiçbir zaman yönetici yetkisi taşımaz.
+  req.user = { id: record.userId, email: record.email, role: "user" };
+  return next();
 }
 
 /**
