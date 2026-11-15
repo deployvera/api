@@ -96,7 +96,9 @@ test("get_build_logs tails lines", async () => {
 
 test("error mapping", async () => {
   const cases = [
+    [401, { code: "PAT_INVALID" }, /invalid, expired or revoked.*Settings > AI agent access/],
     [401, undefined, /invalid, expired or revoked/],
+    [403, { code: "PAT_SCOPE_MISSING", scope: "deploy" }, /"deploy" permission/],
     [403, { code: "PAT_ROUTE_NOT_ALLOWED" }, /not available to API tokens/],
     [401, { code: "ACCOUNT_REAUTH_REQUIRED" }, /account verification/],
     [403, { code: "ADMIN_UNLOCK_REQUIRED" }, /belongs to an admin account/],

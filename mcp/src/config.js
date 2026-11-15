@@ -34,6 +34,7 @@ export function loadConfig(env = process.env) {
   if (!token) {
     throw new ConfigError(
       "DEPLOYVERA_TOKEN is not set. Create a personal access token in the DeployVera panel " +
+        "(Settings > AI agent access) and pass it as the DEPLOYVERA_TOKEN environment variable.",
     );
   }
   if (!/^dv[po]_/.test(token)) {

@@ -1,5 +1,6 @@
 import { VERSION } from "./config.js";
 
+const PANEL_TOKENS = "DeployVera panel > Settings > AI agent access";
 
 /** API failure already translated into a message that is safe to show an LLM. */
 export class ApiError extends Error {
@@ -44,6 +45,7 @@ export function describeApiError(status, body, retryAfterHeader) {
   }
   if (code === "PAT_SCOPE_MISSING") {
     const scope = typeof body?.scope === "string" ? body.scope : "a required";
+    return { code, retryAfter, message: `This DeployVera connection does not have the "${scope}" permission. If you signed in with the browser, disconnect and reconnect DeployVera and keep "${scope}" selected on the consent screen; if you use a token, create one with the "${scope}" permission in ${PANEL_TOKENS}.` };
   }
   if (code === "PAT_ROUTE_NOT_ALLOWED") {
     return { code, retryAfter, message: "This action is not available to API tokens. Do it in the DeployVera panel instead." };
