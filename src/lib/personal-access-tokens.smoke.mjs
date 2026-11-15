@@ -63,6 +63,7 @@ assert.equal(pat.normalizeRoutePattern("/api", "/services/"), "/services");
 
 // Oluşturma doğrulaması
 assert.deepEqual(pat.validateCreateInput({ name: " CI ", scopes: ["env", "read"], expiresInDays: 30 }),
+  { ok: true, name: "CI", scopes: ["read", "env"], expiresInDays: 30, requireDeployApproval: false });
 assert.equal(pat.validateCreateInput({ name: "x", scopes: ["read"] }).expiresInDays, 90);
 assert.equal(pat.validateCreateInput({ name: "", scopes: ["read"] }).code, "INVALID_NAME");
 assert.equal(pat.validateCreateInput({ name: "x".repeat(61), scopes: ["read"] }).code, "INVALID_NAME");
@@ -108,6 +109,7 @@ const store = { lookup: async () => good, touch: async () => { touched += 1; } }
   const r = await call({ store });
   assert.equal(r.nextCalled, true);
   assert.deepEqual(r.req.user, { id: "user-1", email: "u@example.test", role: "user" });
+  assert.deepEqual(r.req.pat, { id: "pat-1", scopes: ["read"], kind: "pat", requireDeployApproval: false, label: "" });
   assert.equal(touched, 1);
 }
 // yönetici hesabın PAT'i bile admin rolü taşımaz

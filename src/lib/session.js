@@ -3,6 +3,7 @@ import dotenv from "dotenv";
 import {
   agentTokensEnabled, checkPatAccess, checkPatPathPrefilter, hashPatToken, isPatCandidate, parsePatToken, patDisplayPrefix,
 } from "./personal-access-tokens.js";
+import { agentOAuthEnabled, isOauthAccessCandidate, parseOauthAccessToken } from "./agent-oauth.js";
 
 dotenv.config();
 
@@ -104,8 +105,12 @@ export function setPatStore(store) {
 
 
 async function authenticatePat(req, res, next, token) {
+  // dvp_ (kişisel anahtar) ve dvo_ (OAuth erişim jetonu) aynı yoldan geçer; yalnız bayrak/arama farklıdır.
+  const kind = isOauthAccessCandidate(token) ? "oauth" : "pat";
+  if (kind === "oauth" ? !agentOAuthEnabled() : !agentTokensEnabled()) {
     return res.status(401).json({ status: "Agent access keys are disabled", code: "PAT_DISABLED" });
   }
+  const parsed = kind === "oauth" ? parseOauthAccessToken(token) : parsePatToken(token);
 
   let record;
   try {
@@ -114,6 +119,7 @@ async function authenticatePat(req, res, next, token) {
     // Aynı istekte (router.use ön katmanı + rota) ikinci veritabanı turu yapılmaz.
     if (req.patLookup && req.patLookup.hash === hash) record = req.patLookup.record;
     else {
+      record = await patStore.lookup(hash, kind);
       req.patLookup = { hash, record };
     }
   } catch (error) {
@@ -139,6 +145,7 @@ async function authenticatePat(req, res, next, token) {
 
   if (!routeResolved) {
     req.user = { id: record.userId, email: record.email, role: "user" };
+    req.pat = patContext(record, kind);
     return next();
   }
 
@@ -149,10 +156,17 @@ async function authenticatePat(req, res, next, token) {
     return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
   }
 
+  try { void Promise.resolve(patStore.touch?.(record.id, kind)).catch(() => {}); } catch { /* fire-and-forget */ }
   // PAT hiçbir zaman yönetici yetkisi taşımaz.
   req.user = { id: record.userId, email: record.email, role: "user" };
+  req.pat = patContext(record, kind);
   return next();
 }
+
+const patContext = (record, kind) => ({
+  id: record.id, scopes: record.scopes, kind,
+  requireDeployApproval: record.requireDeployApproval === true, label: record.label || "",
+});
 
 /**
  * Jetonu doğrulayıp `req.user`'a koyar; yoksa varsayılan olarak 401 döner.
@@ -170,6 +184,7 @@ export async function requireAuth(req, res, next, ...options) {
     : () => res.status(401).json({ status: "Unauthorized", code: "NO_SESSION" });
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  if (isPatCandidate(token) || isOauthAccessCandidate(token)) return authenticatePat(req, res, next, token);
   const payload = token ? verifyToken(token) : null;
 
   if (!payload) {

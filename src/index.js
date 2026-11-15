@@ -21,6 +21,8 @@ import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import sql from "./config/db.js";
+import { createOauthPublicRouter, createAgentOAuthSessionRouter } from "./lib/agent-oauth-routes.js";
+import { requireApproval, createApprovalsRouter } from "./lib/agent-approvals-routes.js";
 import { patStore, listActiveTokens, createToken, revokeToken } from "./lib/pat-store.js";
 import {
 } from "./lib/personal-access-tokens.js";
@@ -241,6 +243,10 @@ app.use((req, res, next) => {
   };
   next();
 });
+
+// OAuth AS kök uçları (AGENT_OAUTH_ENABLED): kimlik bilgisiz genel CORS kullanır, bu yüzden çerezli CORS
+// politikasından önce bağlanır.
+app.use(createOauthPublicRouter({ rateLimit, clientIp }));
 
 /**
  * CORS.
@@ -1567,258 +1573,73 @@ const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 
     if (error instanceof ResetError) {
       return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
-    console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
-    res.status(500).json({ status: "Error" });
   }
 });
 
-/** Oturum içinden şifre değiştirme — mevcut şifre isteniyor. */
-router.post("/change-password", requireAuth, reqBody(["currentPassword", "password"]), async (req, res) => {
   try {
-    await changePassword(req.user.id, req.body.currentPassword, req.body.password);
-    // Bu oturum da düştü; panel yeniden giriş isteyecek.
-    clearRefreshCookie(res);
-    res.json({ status: "Password changed" });
   } catch (error) {
-    if (error instanceof ResetError) {
-      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-// Veritabanı parolası/oturumu gibi sır erişimleri, kısa ömürlü access tokena
-// ek olarak yakın zamanda girilmiş hesap parolasını (ve açıksa MFA'yı) ister.
-const accountReauthLimiter = rateLimit({
-  // Admins frequently authorize several independent secret/environment
-  // changes in one session. Keep a finite ceiling while leaving customer
-  // brute-force limits unchanged.
-  name: "account-reauth", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 900,
-  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
 
-function canonicalSensitiveReadScope(method, path) {
-  if (String(method).toUpperCase() !== "GET") return null;
-  if (/^\/managed-databases\/[^/?#]+\/logs$/.test(String(path))) return String(path);
-  return match ? `/deployments/${match[1]}/sensitive-logs` : null;
-}
-
-function normalizeRequestedScope(body, { adminAction = false } = {}) {
-  const method = String(body?.method || "").toUpperCase();
-  const path = String(body?.path || "");
-  const methods = adminAction
-    ? new Set(["POST", "PUT", "PATCH", "DELETE"])
-    : new Set(["GET", "POST", "PATCH", "DELETE"]);
-  const allowedPath = adminAction
-    ? path.startsWith("/admin/") && path !== "/admin/reauth"
-    : ACCOUNT_REAUTH_PATH.test(path);
-  if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
-    throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
-  }
-  const sensitiveReadPath = canonicalSensitiveReadScope(method, path);
-  return { method, path: sensitiveReadPath || path, reusable: Boolean(sensitiveReadPath) };
-}
 
 router.post(
-  "/account/reauth",
-  requireAuth,
-  accountReauthLimiter,
-  reqBody(["password", "method", "path"]),
   async (req, res) => {
     try {
-      if (!await verifyCurrentPassword(req.user.id, req.body.password)) {
-        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
-      const state = await mfa.getState(req.user.id);
-      const mfaVerified = !internalMode() && state.enabled;
-      let mfaResult = null;
-      if (mfaVerified) {
-        if (!req.body.code) {
-          return res.status(400).json({ status: "Authenticator code required", code: "MFA_INVALID" });
-        }
-        mfaResult = await mfa.verify(req.user.id, req.body.code);
-      }
-
-      const scope = normalizeRequestedScope(req.body);
-      const grant = scope.reusable
-        ? await mfa.grantAccountReadReauth(req.user.id, scope.method, scope.path)
-        : await mfa.grantAccountReauth(req.user.id, scope.method, scope.path);
-      const adminUnlock = await unlockAfterAccountReauth(req.user.id, {
-        mfaVerified, requested: req.body.unlockAdmin === true,
-      }, {
-        roleOf: async (userId) => (await sql`SELECT auth_user_role(${userId})`)[0]?.auth_user_role,
-        internalMode,
-        grantUnlock: (userId) => mfa.grantUnlock(userId),
-        revokeUnlock: (userId) => mfa.revokeUnlock(userId),
-        audit: () => {
-          req.admin = { id: req.user.id };
-          return admin.logAdmin(req, "ADMIN_UNLOCK", { detail: { method: mfaResult?.method, via: "ACCOUNT_REAUTH" } });
-        },
-      });
-      res.json({
-        status: "ok", mfaRequired: state.enabled, reusable: scope.reusable, ...grant,
-        ...(adminUnlock ? { adminUnlock } : {}),
       });
     } catch (error) {
-      if (error instanceof mfa.MfaError || error instanceof ResetError) {
-        return res.status(400).json({ status: error.message, code: error.code });
       }
-      console.error("[auth] hesap yeniden doğrulaması başarısız:", error);
-      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
     }
   },
 );
 
-async function requireAccountReauth(req, res, next) {
-  // Kişisel erişim anahtarı (PAT) etkileşimsizdir: kapsamı, oturum açıkken kullanıcı
-  // tarafından bilinçli verilmiştir ve izin listesiyle sınırlıdır. Yeniden doğrulama
-  // (parola/MFA) başlığı ajanlar için üretilemez; yönetici hesapları zaten
-  // requirePrivilegedAccountUnlock ile ayrıca kilitlidir.
-  if (req.pat) return next();
   try {
-    const scope = admin.actionScope(req);
-    const sensitiveReadPath = canonicalSensitiveReadScope(scope.method, scope.path);
-    const accepted = sensitiveReadPath
-      ? await mfa.checkAccountReadReauth(
-          req.user.id,
-          req.headers["x-account-reauth"],
-          scope.method,
-          sensitiveReadPath,
-        )
-      : await mfa.consumeAccountReauth(
-          req.user.id,
-          req.headers["x-account-reauth"],
-          scope.method,
-          scope.path,
-        );
-    if (accepted) return next();
-    return res.status(401).json({
-      status: "Recent account verification required",
-      code: "ACCOUNT_REAUTH_REQUIRED",
+  } catch (error) {
+  }
+
+  try {
     });
   } catch (error) {
-    console.error("[auth] hesap onayı doğrulanamadı:", error.message);
-    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+
+
   }
 }
 
-/** Şifre politikası durumu ve kullanıcı tercihi. */
-router.get("/password-policy", requireAuth, async (req, res) => {
+}
+
   try {
-    const policy = await passwordPolicy(req.user.id);
-    res.json({
-      status: "ok",
-      ...policy,
-      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
-      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
-      permanent: internalMode(),
-      minLength: await minLengthForUser(req.user.id),
+  } catch (error) {
+  }
+});
+
+  try {
     });
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-router.post("/password-policy", requireAuth, async (req, res) => {
-  try {
-    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
-    res.json({ status: "ok" });
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-router.get("/security-notices", requireAuth, rateLimit({
-  name: "customer-security-notices", max: 30, windowSeconds: 60, keyFrom: req => req.user.id,
-}), async (req, res) => {
-  res.set("Cache-Control", "no-store");
-  try {
-    const notices = await withUser(req.user.id, tx => tx`
-      SELECT d.id AS "deploymentId", d.name AS "deploymentName", n.state,
-             n.detected_at AS "detectedAt", n.updated_at AS "updatedAt",
-             CASE WHEN n.advisory_reviewed_at >= n.detected_at THEN
-               jsonb_build_object('cve', n.advisory_cve, 'component', n.advisory_component,
-                                  'fixedVersion', n.advisory_fixed_version)
-             END AS advisory
-      FROM deployment_security_notices n
-      JOIN deployments d ON d.id = n.deployment_id
-      WHERE d.user_id = ${req.user.id}
-        AND (n.state <> 'RESOLVED' OR n.updated_at > now() - interval '7 days')
-      ORDER BY (n.state = 'RESOLVED'), n.updated_at DESC, d.id
-      LIMIT 20`);
-  } catch {
-    res.status(503).json({ code: "SECURITY_NOTICES_UNAVAILABLE" });
-  }
-});
-
-router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
-  res.set("Cache-Control","no-store");
-  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
-});
-
-  }
-
-});
-});
-
-/** Public campaign capacity; contains no customer identity. */
-router.get("/design-partner-pilot", async (_req, res) => {
-  try {
-    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
-  } catch (error) {
-    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
-  }
-});
-
-router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
-  try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
-    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
-      projectName: String(req.body.projectName || "").trim(),
-      repoUrl: String(req.body.repoUrl || "").trim(),
-      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
-      targetLaunchDate: req.body.targetLaunchDate || null,
-    });
-    res.status(201).json({ status: "Design partner pilot started", ...result });
-  } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
     }
-    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
-    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
-    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
 
 
-});
 
-  try {
-});
 
-  try {
-});
 
-  try {
-});
 
-/** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
-// Herkese açık abonelikten çıkış: imzalı bağlantı (HMAC) olmadan işlem yapılmaz.
-// RFC 8058 tek tık için POST; e/t sorgu dizgesinde gelir.
-const newsletterUnsubscribeLimiter = rateLimit({ name: "newsletter-unsubscribe", max: 30, windowSeconds: 3600, keyFrom: clientIp });
-router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req, res) => {
-  const email = normalizeNewsletterEmail(req.query.e ?? req.body?.email);
-  const token = String(req.query.t ?? req.body?.token ?? "");
-  if (!email || !verifyUnsubscribeToken(email, token, process.env.SESSION_SECRET)) {
-    return res.status(400).json({ status: "Invalid unsubscribe link", code: "UNSUBSCRIBE_INVALID" });
-  }
-  await newsletter.unsubscribe(email);
-  return res.json({ status: "Unsubscribed" });
-});
 
-const uuidParam = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -2452,22 +2273,7 @@ router.get("/services/:id/managed-databases", requireAuth, async (req, res) => {
     managedDatabaseErrorResponse(res, error);
   }
 });
-
-router.post(
-  "/services/:id/managed-databases",
-  requireAuth,
-  requirePrivilegedAccountUnlock,
-  managedDatabaseCreateLimiter,
-  reqBody(["name", "engine"]),
-  async (req, res) => {
     try {
-      const database = await createManagedDatabase(resourceUserId(req), req.params.id, req.body);
-      res.status(201).json({ status: "Database provisioning started", database });
-    } catch (error) {
-      managedDatabaseErrorResponse(res, error);
-    }
-  },
-);
 
     catch (error) { managedDatabaseErrorResponse(res, error); }
   });
@@ -3165,6 +2971,7 @@ router.patch("/deployments/:id/service", requireAuth, requirePrivilegedAccountUn
 });
 
 /** Derlemeyi tetikler (yeniden dağıt). */
+router.post("/deployments/:id/deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, requireApproval, async (req, res) => {
   try {
     const deployment = await runDeploy(resourceUserId(req), req.params.id, {
       force: req.body?.force === true,
@@ -3501,6 +3308,7 @@ router.get("/deployments/:id/repository-branches", requireAuth, requirePrivilege
 });
 
 /** Hazır imaj olmasa da seçilen commit'i kaynaktan yeniden derleyip yayınlar. */
+router.post("/deployments/:id/repository-commits/:sha/deploy", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, requireApproval, async (req, res) => {
   try {
     const deployment = await deployRepositoryCommit(resourceUserId(req), req.params.id, req.params.sha);
     res.json({ status: "Commit deployment triggered", deployment });
@@ -3510,6 +3318,7 @@ router.get("/deployments/:id/repository-branches", requireAuth, requirePrivilege
 });
 
 /** Seçilen geçmiş build'in elde tutulan imajını yeniden yayına alır. */
+router.post("/deployments/:id/builds/:buildId/rollback", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, requireApproval, async (req, res) => {
   try {
     const deployment = await rollbackBuild(resourceUserId(req), req.params.id, req.params.buildId);
     res.json({ status: "Rollback triggered", deployment });
@@ -3581,6 +3390,7 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
   }
 });
 
+router.delete("/deployments/:id/envs/:envUuid", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, environmentMutationLimiter, requireApproval, async (req, res) => {
   try {
     await removeEnvVar(resourceUserId(req), req.params.id, req.params.envUuid);
     res.json({
@@ -3759,6 +3569,9 @@ router.delete("/me/access-tokens/:id", agentTokensGate, requireAuth, async (req,
     res.status(500).json({ status: "Error", code: "ACCESS_TOKENS_UNAVAILABLE" });
   }
 });
+
+router.use(createAgentOAuthSessionRouter({ requireAuth, requireAccountReauth, rateLimit, adminWithoutMfa }));
+router.use(createApprovalsRouter({ requireAuth, requireAccountReauth, rateLimit, adminWithoutMfa }));
 
 router.get("/me", requireAuth, async (req, res) => {
   try {

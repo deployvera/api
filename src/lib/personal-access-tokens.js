@@ -73,6 +73,8 @@ const ALLOWLIST = new Map([
   ["POST /deployments/:id/envs/bulk", "env"],
   ["POST /deployments/:id/envs/apply", "env"],
   ["DELETE /deployments/:id/envs/:envUuid", "env"],
+  // Onay durumunu yoklama: yalnız onayı isteyen jeton (rota içinde jeton kimliği denetlenir).
+  ["GET /approvals/:id/status", "read"],
 ]);
 
 /** `/api/deployments/:id` -> `/deployments/:id` (sondaki eğik çizgi atılır). */
@@ -140,6 +142,10 @@ export function validateCreateInput(body) {
   const scopes = PAT_SCOPES.filter((s) => requested.includes(s));
   const days = input.expiresInDays === undefined ? PAT_DEFAULT_EXPIRY_DAYS : input.expiresInDays;
   if (!PAT_EXPIRY_DAYS.includes(days)) return { ok: false, code: "INVALID_EXPIRY" };
+  if (input.requireDeployApproval !== undefined && typeof input.requireDeployApproval !== "boolean") {
+    return { ok: false, code: "INVALID_REQUIRE_DEPLOY_APPROVAL" };
+  }
+  return { ok: true, name, scopes, expiresInDays: days, requireDeployApproval: input.requireDeployApproval === true };
 }
 
 export function publicAccessToken(row) {
@@ -151,6 +157,7 @@ export function publicAccessToken(row) {
     createdAt: row.created_at,
     expiresAt: row.expires_at,
     lastUsedAt: row.last_used_at ?? null,
+    requireDeployApproval: row.require_deploy_approval === true,
   };
 }
 

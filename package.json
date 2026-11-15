@@ -3,6 +3,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:agent-oauth": "node src/lib/agent-oauth.smoke.mjs && node src/lib/agent-oauth.integration.mjs",
     "test:compose": "node src/lib/compose-validator.smoke.mjs && node src/lib/compose-guard.smoke.mjs",
     "test:shared": "node src/lib/shared-service-context.smoke.mjs && node src/lib/shared-service.integration.mjs",
     "test:repo-detection": "node src/lib/repository-detection.smoke.mjs && node src/lib/repository-port.smoke.mjs && node src/lib/repository-provider-detection.smoke.mjs && node src/lib/repository-inspection.smoke.mjs",
