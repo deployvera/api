@@ -60,6 +60,7 @@ import {
   clearRefreshCookie,
 } from "./lib/cookies.js";
 
+import { runExclusiveTick } from "./lib/tick-lock.js";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
@@ -276,7 +277,6 @@ function isAllowedOrigin(origin) {
   }
 }
 
-
 app.use((req, res, next) => {
   const origin = req.headers.origin;
 
@@ -305,6 +305,7 @@ app.use((req, res, next) => {
 
   if (req.method === "OPTIONS") {
     // Tarayıcı preflight sonucunu 10 dk önbelleğe alsın; her istekte ikinci tur gerekmesin.
+    res.header("Access-Control-Max-Age", "600");
     return res.sendStatus(204);
   }
 
@@ -1531,6 +1532,7 @@ const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max:
   res.json({ status: "If the address is registered, a reset link has been sent." });
 });
 
+/** Bağlantıdaki jetonla yeni parolayı yazar. */
   try {
   } catch (error) {
   }
@@ -1567,6 +1569,7 @@ router.post(
 );
 
 
+    }
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -2355,9 +2358,6 @@ router.patch("/services/:id", requireAuth, requirePrivilegedAccountUnlock, servi
     return res.status(400).json({ status: "Service label must be a string", code: "INVALID_SERVICE_LABEL" });
   }
   try {
-    const service = await renameService(req.user.id, req.params.id, req.body.label);
-    if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
-    res.json({ status: "Service renamed", service });
   } catch (error) {
   }
 });
@@ -3139,6 +3139,7 @@ for (const action of ["start", "stop", "restart"]) {
 /** Coolify'daki gerçek durumu okuyup kaydı tazeler. */
 router.post("/deployments/:id/sync", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
+    res.json({ status: "ok", deployment: await coalescedStatusSync(resourceUserId(req), req.params.id) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -3503,6 +3504,7 @@ function scheduleDeploymentMonitor() {
     if (running) return;
     running = true;
     try {
+      await runExclusiveTick(redisClient, "deployment-monitor", DEPLOYMENT_MONITOR_INTERVAL_MS, syncAllDeployments);
     } catch (error) {
       console.error(`[deploy] arka plan izleyicisi başarısız: ${error.message}`);
     } finally {
@@ -3524,6 +3526,7 @@ function scheduleDeploymentResourceReconciler() {
     if (running) return;
     running = true;
     try {
+      await runExclusiveTick(redisClient, "resource-reconciler", RESOURCE_RECONCILE_INTERVAL_MS, reconcileAllDeploymentResources);
     } catch (error) {
       console.error(`[deploy] kaynak uzlaştırması başarısız: ${error.message}`);
     } finally {
