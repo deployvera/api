@@ -7,6 +7,39 @@
 
 
 
+
+
+
+
+```json
+{
+  "mcpServers": {
+  }
+}
+```
+
+
+```
+
+
+```json
+{
+  "inputs": [
+    { "type": "promptString", "id": "deployvera-token", "description": "DeployVera token (dvp_...)", "password": true }
+  ],
+  "servers": {
+    "deployvera": {
+      "type": "http",
+      "url": "https://mcp.deployvera.com/mcp",
+      "headers": { "Authorization": "Bearer ${input:deployvera-token}" }
+    }
+  }
+}
+```
+
+### Local (stdio via npx)
+
+
 ```sh
 ```
 
@@ -38,6 +71,7 @@ Typical flow after pushing code: `deploy`, then `get_build` with `wait_seconds=1
 
 ## Security notes
 
+- Stdio: the token lives only in the `DEPLOYVERA_TOKEN` environment variable of the MCP process. Remote: it lives only in memory for the duration of one request and is never stored or logged (only its first 12 characters appear in the access log). It is sent only in the `Authorization` header to the configured API and is never logged or returned in tool output.
 - Use the smallest scope set that works; a read-only token cannot change anything.
 - Environment variable values are write-only from the model's point of view: they are masked in `list_env_vars`, never echoed by `set_env_vars` and scrubbed from error text. Note that a value you give to the agent in a prompt is, of course, visible to that agent.
 - The API enforces ownership, plan limits, rate limits and a route allowlist on token requests; the server cannot reach admin, billing or account routes.

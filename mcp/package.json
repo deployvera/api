@@ -17,7 +17,16 @@
     "test": "node --test test/*.test.mjs",
     "start": "node bin/deployvera-mcp.js"
   },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "deployvera",
+    "deploy",
+    "claude-code",
+  ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
+  },
+  "mcpName": "com.deployvera/mcp"
 }
