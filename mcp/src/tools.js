@@ -15,6 +15,7 @@ const approvalId = z
   .string()
   .regex(/^apr_[A-Za-z0-9_-]{4,128}$/, "Approval id like apr_...")
   .optional()
+  .describe("Id of an approved approval request for this exact action.");
 
 /** Removes anything that looks like a DeployVera token from text. */
 export function redact(text, secrets = []) {
@@ -128,6 +129,7 @@ function tailLines(text, n) {
   tool("list_projects", {
     title: "List DeployVera projects",
     description:
+      "Lists the signed-in user's DeployVera projects with id, name, status, live URL, repository, branch and last deploy time. Build details are not included.",
     inputSchema: {},
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async () => {
@@ -139,6 +141,7 @@ function tailLines(text, n) {
   tool("get_project", {
     title: "Get project details",
     description:
+      "Returns one project's status, live URL, repository and branch, latest build, and whether the live commit is behind the branch head.",
     inputSchema: { project_id: projectId },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ project_id }) => {
@@ -163,6 +166,7 @@ function tailLines(text, n) {
   tool("get_build", {
     title: "Get build status",
     description:
+      "Returns a build's status (queued, in_progress, finished, failed, error, cancelled); the latest build when build_id is omitted. With wait_seconds (0-120) it polls every 5 seconds until the build ends or the time runs out.",
     inputSchema: {
       project_id: projectId,
       build_id: buildId.optional().describe("Defaults to the latest build."),
@@ -190,6 +194,7 @@ function tailLines(text, n) {
   tool("get_build_logs", {
     title: "Get build or runtime logs",
     description:
+      "Returns the last lines of a build log (sanitized), or of the running container's log when source is \"runtime\". Uses the latest build when build_id is omitted.",
     inputSchema: {
       project_id: projectId,
       build_id: buildId.optional(),
@@ -210,6 +215,7 @@ function tailLines(text, n) {
   tool("explain_build_failure", {
     title: "Explain a failed build",
     description:
+      "For a failed build, returns the detected reason code, a plain-English cause, suggested fix steps and the last ~40 log lines. Uses the latest build when build_id is omitted.",
     inputSchema: { project_id: projectId, build_id: buildId.optional() },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ project_id, build_id }) => {
@@ -236,6 +242,7 @@ function tailLines(text, n) {
   tool("list_env_vars", {
     title: "List environment variable keys",
     description:
+      "Lists a project's environment variable keys with their flags (build_time, multiline, has_value). Values are never returned.",
     inputSchema: { project_id: projectId },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ project_id }) => {
@@ -323,6 +330,7 @@ function tailLines(text, n) {
   tool("delete_env_var", {
     title: "Delete an environment variable",
     description:
+      "Permanently deletes one environment variable by key; the running app keeps the old value until it restarts or is redeployed. Requires the user's approval in the browser: without an approved approval_id it returns an approval link and approval_id instead of deleting.",
     inputSchema: { project_id: projectId, key: z.string().min(1).describe("Variable name, e.g. DATABASE_URL."), approval_id: approvalId },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ project_id, key, approval_id }) => {
@@ -344,6 +352,7 @@ function tailLines(text, n) {
   tool("check_approval", {
     title: "Check an approval request",
     description:
+      "Returns the status of an approval request (pending, approved, denied, expired or used). It cannot approve anything; only the user can, in the DeployVera panel.",
     inputSchema: { approval_id: z.string().regex(/^apr_[A-Za-z0-9_-]{4,128}$/, "Approval id like apr_...").describe("The approval id from the approval link result.") },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ approval_id }) => {
@@ -361,6 +370,7 @@ function tailLines(text, n) {
 
   tool("cancel_build", {
     title: "Cancel a running build",
+    description: "Cancels a queued or running build. Fails if the build has already finished.",
     inputSchema: { project_id: projectId, build_id: buildId },
   }, async ({ project_id, build_id }) => {
     const res = await client.post(`/deployments/${enc(project_id)}/builds/${enc(build_id)}/cancel`);
