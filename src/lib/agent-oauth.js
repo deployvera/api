@@ -181,12 +181,24 @@ export async function resolvePublicAddress(hostname, resolveAll = (h) => dns.pro
   return list[0];
 }
 
+/** https.request için lookup: adres kamusal olmalı; Node 20+ `all: true` ile adres dizisi bekler. */
+export function makeGuardedLookup(resolveAll) {
+  return (host, opts, cb) => {
+    const wantAll = opts && typeof opts === "object" && opts.all === true;
+    resolvePublicAddress(host, resolveAll).then(
+      (r) => (wantAll ? cb(null, [{ address: r.address, family: r.family }]) : cb(null, r.address, r.family)),
+      (e) => cb(e),
+    );
+  };
+}
+
 function defaultRequest(url, { resolveAll }) {
   return new Promise((resolve, reject) => {
     const req = https.request(url, {
       method: "GET", headers: { Accept: "application/json", "User-Agent": "DeployVera-OAuth/1" },
       timeout: CIMD_TIMEOUT_MS,
       // Bağlantı kurulan adres burada denetlenir; sonradan değişen DNS yanıtı atlatamaz.
+      lookup: makeGuardedLookup(resolveAll),
     }, (res) => {
       if (res.statusCode !== 200) { res.resume(); return reject(Object.assign(new Error("CIMD durum"), { code: "CIMD_STATUS" })); }
       let size = 0; const chunks = [];

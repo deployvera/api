@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   validateRedirectUri, redirectUriMatches, verifyPkce, pkceChallengeFor, isPrivateAddress, isCimdClientId,
+  resolvePublicAddress, makeGuardedLookup, fetchClientMetadata, validateClientMetadata, narrowScopes, parseRequestedScopes,
   generateRefreshToken, parseRefreshToken, buildRedirect, hashSecret,
 } from "./agent-oauth.js";
 import {
@@ -160,3 +161,15 @@ assert.equal(verifyApproval({ ...row, params: { id: "d1", buildId: "zzz" } }, ct
 assert.equal(verifyApproval(undefined, ctx).code, "APPROVAL_INVALID");
 assert.equal(effectiveStatus({ status: "pending", expires_at: new Date(Date.now() - 1) }), "expired");
 console.log("✓ agent OAuth/onay saf parçalar");
+
+// Node 20+ lookup sözleşmesi: all:true -> dizi, aksi halde (adres, aile); özel adres reddedilir.
+{
+  const pub = async () => [{ address: "93.184.216.34", family: 4 }];
+  const priv = async () => [{ address: "10.0.0.5", family: 4 }];
+  const call = (lookup, opts) => new Promise((resolve) => lookup("claude.ai", opts, (...args) => resolve(args)));
+  assert.deepEqual(await call(makeGuardedLookup(pub), { all: true }), [null, [{ address: "93.184.216.34", family: 4 }]]);
+  assert.deepEqual(await call(makeGuardedLookup(pub), {}), [null, "93.184.216.34", 4]);
+  const [err] = await call(makeGuardedLookup(priv), { all: true });
+  assert.equal(err.code, "CIMD_PRIVATE_ADDRESS");
+}
+console.log("✓ guarded lookup all:true");
