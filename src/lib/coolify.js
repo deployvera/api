@@ -29,6 +29,12 @@ const SERVER_UUID = process.env.COOLIFY_SERVER_UUID || "";
 const ENVIRONMENT = process.env.COOLIFY_ENVIRONMENT || "production";
 /** Yeni kullanıcı installation'larının türetileceği, Coolify'daki ana GitHub App kaynağı. */
 const GITHUB_APP_UUID = process.env.COOLIFY_GITHUB_APP_UUID || "";
+/**
+ * Coolify uygulama başına kaç eski imaj saklasın. Panelde "önceki sürüme dön"
+ * anında çalışsın diye bir önceki sürüm diskte kalır; daha eskileri Coolify'ın
+ * gece Docker temizliği siler (varsayılan 2 idi, disk boşa gidiyordu).
+ */
+export const ROLLBACK_IMAGES_TO_KEEP = 1;
 const githubSourcePromises = new Map();
 
 export const isConfigured = () => Boolean(BASE_URL && TOKEN && SERVER_UUID);
@@ -570,6 +576,7 @@ export function applicationBuildSettings(application) {
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
       disable_build_cache: false,
+      docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP,
       is_auto_deploy_enabled: Boolean(autoDeploy),
     },
 }
@@ -612,6 +619,7 @@ export function applicationBuildSettings(application) {
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
       disable_build_cache: false,
+      docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP,
       // GitHub push yalnız DeployVera'nın kullanıcı+installation yetkisi
       // doğrulayan webhook katmanından geçer; Coolify doğrudan tetiklemez.
       is_auto_deploy_enabled: false,
@@ -636,6 +644,7 @@ export function applicationBuildSettings(application) {
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
       disable_build_cache: false,
+      docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP,
       // GitLab webhook'u da güncel müşteri erişimini API'de doğrular.
       is_auto_deploy_enabled: false,
     },

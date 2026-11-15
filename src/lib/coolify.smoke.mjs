@@ -428,3 +428,17 @@ for (const scenario of [
 console.log(`✓ ${new Set(used).size} çağrı yerinin tamamı ve depo güncelleme akışı karşılanıyor`);
 
 assert.equal(client.applicationBuildSettings({settings:{is_static:true,is_spa:true},ports_exposes:"80",publish_directory:"/dist"}).isStatic,true);
+
+// Rollback için yalnız bir önceki sürümün imajı saklanır; daha eskileri
+// Coolify'ın gece temizliği siler. Her uygulama oluşturma çağrısı bunu gönderir.
+assert.equal(client.ROLLBACK_IMAGES_TO_KEEP, 1);
+{
+  const coolifySource = readFileSync(join(here, "coolify.js"), "utf8");
+  for (const path of ["/applications/public", "/applications/private-github-app", "/applications/private-deploy-key"]) {
+    const start = coolifySource.indexOf(`request("${path}"`);
+    assert.ok(start > 0, `${path} create call missing`);
+    const body = coolifySource.slice(start, coolifySource.indexOf("\n  });", start));
+    assert.match(body, /docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP/, `${path} must send docker_images_to_keep`);
+  }
+}
+console.log("✓ yeni uygulamalar yalnız bir önceki sürümün imajını saklar");
