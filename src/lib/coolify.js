@@ -19,6 +19,13 @@ dotenv.config();
 
 const BASE_URL = (process.env.COOLIFY_URL || "").replace(/\/+$/, "");
 const TOKEN = process.env.COOLIFY_TOKEN || "";
+/**
+ * İsteğe bağlı yedek token. Birincil token 401 dönerse (ör. döndürülmüş/iptal
+ * edilmiş) tek seferlik yedeğe geçilir; yedek çalışırsa süreç boyunca onda
+ * kalınır. Tanımsızsa davranış değişmez.
+ */
+const FALLBACK_TOKEN = (process.env.COOLIFY_TOKEN_FALLBACK || "").trim();
+let activeToken = TOKEN;
 
 /** Dağıtımlara verilecek otomatik adreslerin taban alan adı. */
 export const BASE_DOMAIN = process.env.DEPLOY_BASE_DOMAIN || "";
@@ -75,12 +82,58 @@ export class CoolifyError extends Error {
 
   // Reads can be repeated safely. Never replay a write after a lost response:
   // the provider may already have committed it (or queued a build).
+  // 401 kimlik doğrulaması reddidir; işlem yapılmadığı için yazma isteği de
+  // yedek token ile güvenle bir kez daha gönderilebilir.
+  let failoverTried = false;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
+      const token = activeToken;
+      const result = await sendWithToken(url, { method, body, timeoutMs }, token);
+      if (
+        result.status === 401 &&
+        !failoverTried &&
+        FALLBACK_TOKEN &&
+        FALLBACK_TOKEN !== token &&
+        token === TOKEN
+      ) {
+        failoverTried = true;
+        const retry = await sendWithToken(url, { method, body, timeoutMs }, FALLBACK_TOKEN);
+        if (retry.ok) {
+          activeToken = FALLBACK_TOKEN;
+          console.warn("[coolify] Birincil token 401 döndü; COOLIFY_TOKEN_FALLBACK ile devam ediliyor");
+        }
       }
     } catch (error) {
     }
   }
+}
+
+  if (!ok) {
+    const message = (payload && (payload.message || payload.error)) || `Coolify HTTP ${status}`;
+  }
+  return payload;
+}
+
+async function sendWithToken(url, { method, body, timeoutMs }, token) {
+  let response, text;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    text = await response.text();
+  } catch (error) {
+    throw new CoolifyError(0, `Coolify'a ulaşılamadı: ${error.message}`);
+  }
+  let payload;
+  try { payload = text ? JSON.parse(text) : null; }
+  catch { payload = text; }
 }
 
 function normalizeInstallationId(value) {
@@ -723,6 +776,7 @@ export const moveResource = (kind, uuid, environmentUuid) =>
     method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
   });
 
+/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
   uuid,
     method: "PATCH",
     body: {
