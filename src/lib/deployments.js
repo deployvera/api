@@ -53,6 +53,8 @@ import {
   repositoryCloneUrl,
 } from "./repository-url.js";
 import { internalMode } from "./internal-mode.js";
+import { isNoopStatusChange } from "./status-noop.js";
+import { createCommitStatusCache } from "./commit-status-cache.js";
 import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
 
 /**
@@ -1455,6 +1457,12 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
   let becameLive = false;
   let becameBuilding = false;
   const notify = await withUser(userId, async (tx) => {
+    // Değişiklik yoksa satırı kilitlemeden ve yazmadan çık (bkz. status-noop.js).
+    const [peek] = await tx`
+      SELECT status, last_error, latest_build FROM deployments WHERE id = ${deploymentId}
+    `;
+    if (isNoopStatusChange(peek, status, extra, { transitional: TRANSITIONAL })) return null;
+
     const [before] = await tx`
       FROM deployments d JOIN users u ON u.id = d.user_id
       WHERE d.id = ${deploymentId}
@@ -2597,6 +2605,22 @@ export async function stopAllForService(userId, serviceId) {
  * Bu yüzden önce son DAĞITIM kaydına bakıyoruz (sırada/sürüyor/bitti),
  * uygulama durumunu ancak dağıtım bittiğinde belirleyici sayıyoruz.
  */
+// Panel birden çok sekmeden/kullanıcıdan aynı dağıtımı sık sık eşitliyor; her
+// çağrı Coolify'a iki istek demek. Kısa TTL + uçuştaki istekleri birleştirme.
+const SYNC_COALESCE_TTL_MS = 4_000;
+const coalescedSync = createCommitStatusCache({ max: 1024 });
+
+/**
+ * `syncStatus`'un kısa süre birleştirilen hâli. Önbelleğe ANCAK sahiplik
+ * (RLS'li findDeployment) doğrulandıktan sonra girilir; anahtar kullanıcı +
+ * dağıtım olduğu için başka hesabın sonucu asla paylaşılmaz.
+ */
+export async function coalescedStatusSync(userId, deploymentId, { cache = coalescedSync } = {}) {
+  const owned = await findDeployment(userId, deploymentId);
+  if (!owned) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  return cache(`${userId}:${deploymentId}`, () => syncStatus(userId, deploymentId), SYNC_COALESCE_TTL_MS);
+}
+
 async function syncResourceMove(userId, initial) {
   const lock = await acquireServiceMutationLocks(
     [initial.service_id, initial.resource_move_source_service_id], initial.id,
