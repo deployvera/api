@@ -107,11 +107,15 @@ function tailLines(text, n) {
   return lines.slice(-n).join("\n");
 }
 
+  const tool = (name, { __secrets, ...rawDef }, handler) => {
+    // Directories (e.g. claude.ai) read the human name from annotations.title.
+    return server.registerTool(name, def, async (args) => {
       try {
         return await handler(args);
       } catch (error) {
       }
     });
+  };
 
   async function fetchBuild(id, bid) {
     const resolved = bid || (await latestBuildId(client, id));
