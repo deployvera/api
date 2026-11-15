@@ -71,6 +71,24 @@ try {
  assert.deepEqual(await status(pending),{service:'CANCELLED',invoice:'CANCELLED'});
  assert.deepEqual(await status(debt),{service:'SUSPENDED',invoice:'UNPAID'});
  console.log('✓ real billing cycle applies both policies; overdue debt blocks container creation/start/restart before the cron');
+ // Yalnız sorgu sınanır: bu satırlar runBillingCycle'dan sonra eklenir ki test Coolify'a durdurma çağrısı yapmasın.
+ const cancelledService=async(periodEndsAt,deploymentStatus='LIVE')=>{
+   const uid=await user();
+   const [s]=await owner`INSERT INTO services(user_id,plan_id,status,billing_cycle,unit_price,cpu_limit,memory_mb,disk_gb,app_quota,started_at,period_ends_at,cancelled_at)
+   VALUES(${uid},'container-basic','CANCELLED','MONTHLY',100,1,512,5,1,NOW()-interval '40 days',${periodEndsAt},NOW()-interval '35 days') RETURNING id`;
+   await owner`INSERT INTO deployments(user_id,service_id,name,status,coolify_app_uuid) VALUES(${uid},${s.id},'Cancelled period test',${deploymentStatus},${crypto.randomUUID()})`;
+   return s.id;
+ };
+ const ended=await cancelledService(new Date(Date.now()-86400000));
+ const stillPaid=await cancelledService(new Date(Date.now()+86400000));
+ const noPeriod=await cancelledService(null);
+ const alreadyStopped=await cancelledService(new Date(Date.now()-86400000),'STOPPED');
+ const stopIds=(await sql`SELECT id FROM billing_resources_to_stop()`).map(r=>r.id);
+ assert.equal(stopIds.includes(ended),true);
+ assert.equal(stopIds.includes(noPeriod),true);
+ assert.equal(stopIds.includes(stillPaid),false);
+ assert.equal(stopIds.includes(alreadyStopped),false);
+ console.log('✓ cancelled services stop once the paid period ends; a still-paid period keeps running and stopped resources are not retried');
  console.log('✓ initial correction blocks access, card payments cannot be falsely reversed, free services and trial deadlines are preserved');
 } finally {
  await owner`DELETE FROM payments WHERE user_id=ANY(${userIds}::uuid[])`;

@@ -43,4 +43,17 @@ await assert.rejects(
   (error) => error instanceof TicketAttachmentError && error.code === "ATTACHMENT_SCANNER_UNAVAILABLE",
 );
 
+// TICKET_AV_HOST tanımsızken yükleme kapalı kalır (fail-closed): tarama reddedilir,
+// hiçbir ağ bağlantısı denenmez.
+delete process.env.TICKET_AV_HOST;
+await assert.rejects(
+  scanTicketAttachment(png),
+  (error) => error instanceof TicketAttachmentError && error.code === "ATTACHMENT_SCANNER_UNAVAILABLE" && error.status === 503,
+);
+process.env.TICKET_AV_HOST = "";
+await assert.rejects(
+  scanTicketAttachment(png),
+  (error) => error.code === "ATTACHMENT_SCANNER_UNAVAILABLE",
+);
+
 console.log("✓ ticket attachments: magic bytes, unsafe types and fail-closed ClamAV");

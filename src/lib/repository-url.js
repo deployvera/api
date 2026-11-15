@@ -48,6 +48,11 @@ export function repositoryCloneUrl(repoUrl) {
   }
   const hostname = url.hostname.toLowerCase();
   const internalOrigin = configuredRepositoryOrigin("INTERNAL_GITEA_PUBLIC_ORIGIN");
+  const giteaOrigin = configuredRepositoryOrigin("GITEA_URL") || internalOrigin;
+  const isInternalGitea = Boolean(
+    (internalOrigin && url.origin === internalOrigin.origin) ||
+    (giteaOrigin && url.origin === giteaOrigin.origin),
+  );
   if (
     (url.protocol !== "https:" || !allowedHosts.has(hostname) || url.port)
   ) {

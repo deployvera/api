@@ -22,6 +22,8 @@ function fail(string $message): never {
     http_response_code(400);
     header('Content-Type: text/html; charset=utf-8');
     echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<body style="font:15px -apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;max-width:420px;margin:80px auto;padding:0 16px;text-align:center;color:#aab3bd;background:#06080b;color-scheme:dark">'
+        . '<h1 style="font-size:20px;font-weight:600;letter-spacing:-0.02em;color:#f2f5f7">Giriş yapılamadı</h1><p>' . htmlspecialchars($message, ENT_QUOTES) . '</p>'
         . '<p>Panelden “Veritabanını yönet” düğmesine tekrar tıklayın.</p></body>';
     exit;
 }
@@ -82,6 +84,7 @@ header('Content-Type: text/html; charset=utf-8');
 <!doctype html>
 <meta charset="utf-8">
 <title>Veritabanına bağlanılıyor…</title>
+<body style="font:15px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;text-align:center;margin:0;padding-top:120px;min-height:100vh;box-sizing:border-box;color:#aab3bd;background:#06080b;color-scheme:dark">
   <p>Veritabanına bağlanılıyor…</p>
   <form id="f" method="post" action="adminer.php">
     <input type="hidden" name="login_nonce" value="<?= htmlspecialchars($loginNonce, ENT_QUOTES) ?>">

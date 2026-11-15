@@ -211,6 +211,7 @@ export async function adminFindTicket(ticketId) {
 
 export async function adminFindAttachment(ticketId, attachmentId) {
   if (!UUID.test(String(ticketId)) || !UUID.test(String(attachmentId))) return null;
+  const [attachment] = await sql`SELECT * FROM admin_get_ticket_attachment(${ticketId}, ${attachmentId})`;
   return attachment || null;
 }
 

@@ -1,0 +1,115 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { startHttp, shutdown, loadHttpConfig } from "../src/http.js";
+import { res, BASE } from "./helpers.mjs";
+
+const T1 = "dvp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1111";
+const T2 = "dvp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB2222";
+
+async function boot() {
+  const apiCalls = [];
+  const logs = [];
+  const fetch = async (url, init) => {
+    apiCalls.push({ path: new URL(url).pathname, auth: init.headers.Authorization });
+    return res(200, { status: "ok", deployments: [] });
+  };
+  const server = await startHttp({ port: 0, host: "127.0.0.1", baseUrl: BASE, fetch, log: (l) => logs.push(l) });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  return { server, url, apiCalls, logs, close: () => shutdown(server) };
+}
+
+const mcpClient = async (url, token) => {
+  const client = new Client({ name: "t", version: "0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+  return client;
+};
+
+test("POST /mcp without a valid bearer token -> 401 + WWW-Authenticate", async () => {
+  const h = await boot();
+  try {
+    for (const headers of [{}, { Authorization: "Bearer nope" }, { Authorization: "Basic abc" }]) {
+      const r = await fetch(`${h.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, body: "{}" });
+      assert.equal(r.status, 401);
+      assert.match((await r.json()).message, /Yapay zekâ ajanı erişimi/);
+    }
+    assert.equal(h.apiCalls.length, 0);
+  } finally { await h.close(); }
+});
+
+  const h = await boot();
+  try {
+    const client = await mcpClient(h.url, T1);
+    await client.close();
+  } finally { await h.close(); }
+});
+
+test("tool call forwards the caller's token; concurrent clients never cross", async () => {
+  const h = await boot();
+  try {
+    const [a, b] = await Promise.all([mcpClient(h.url, T1), mcpClient(h.url, T2)]);
+    await Promise.all([1, 2, 3, 4, 5].flatMap(() => [a.callTool({ name: "list_projects", arguments: {} }), b.callTool({ name: "list_projects", arguments: {} })]));
+    const seen = new Set(h.apiCalls.map((c) => c.auth));
+    assert.deepEqual([...seen].sort(), [`Bearer ${T1}`, `Bearer ${T2}`]);
+    assert.equal(h.apiCalls.length, 10);
+    assert.equal(h.apiCalls.filter((c) => c.auth === `Bearer ${T1}`).length, 5);
+    await a.close(); await b.close();
+  } finally { await h.close(); }
+});
+
+test("/healthz, / , GET/DELETE /mcp, unknown path", async () => {
+  const h = await boot();
+  try {
+    const hz = await fetch(`${h.url}/healthz`);
+    assert.equal(hz.status, 200);
+    const root = await fetch(`${h.url}/`);
+    assert.equal(root.status, 200);
+    assert.match(await root.text(), /deployvera\.com/);
+    for (const method of ["GET", "DELETE"]) {
+      const r = await fetch(`${h.url}/mcp`, { method, headers: { Authorization: `Bearer ${T1}` } });
+      assert.equal(r.status, 405);
+      assert.equal((await r.json()).jsonrpc, "2.0");
+    }
+    assert.equal((await fetch(`${h.url}/nope`)).status, 404);
+  } finally { await h.close(); }
+});
+
+test("body over 1 MB -> 413", async () => {
+  const h = await boot();
+  try {
+    const r = await fetch(`${h.url}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${T1}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ pad: "x".repeat(1024 * 1024 + 10) }) });
+    assert.equal(r.status, 413);
+  } finally { await h.close(); }
+});
+
+test("logs carry only the 12-char token prefix", async () => {
+  const h = await boot();
+  try {
+    const client = await mcpClient(h.url, T1);
+    await client.callTool({ name: "list_projects", arguments: {} });
+    await client.close();
+    await fetch(`${h.url}/healthz`);
+    const all = h.logs.join("\n");
+    assert.match(all, /POST \/mcp 200 \d+ms token=dvp_AAAAAAAA/);
+    assert.ok(!all.includes(T1));
+    assert.ok(!all.includes(T1.slice(0, 20)));
+    assert.ok(!/authorization|bearer/i.test(all));
+  } finally { await h.close(); }
+});
+
+test("HTTP config: no token needed, https-only API, PORT validation", () => {
+  assert.deepEqual(loadHttpConfig({}), { baseUrl: "https://api.deployvera.com/api", port: 3000, host: "0.0.0.0", resource: "https://mcp.deployvera.com/mcp", authServer: "https://api.deployvera.com" });
+  assert.throws(() => loadHttpConfig({ DEPLOYVERA_API_URL: "http://evil.example/api" }));
+  assert.throws(() => loadHttpConfig({ PORT: "abc" }));
+});
+
+test("--http starts without DEPLOYVERA_TOKEN and exits cleanly on SIGTERM", async () => {
+  const { spawn } = await import("node:child_process");
+  const bin = new URL("../bin/deployvera-mcp.js", import.meta.url).pathname;
+  const child = spawn(process.execPath, [bin, "--http"], { env: { PATH: process.env.PATH, PORT: "0" } });
+  await new Promise((resolve, reject) => { child.stdout.on("data", (d) => /listening/.test(String(d)) && resolve()); child.on("exit", () => reject(new Error("exited early"))); });
+  const code = await new Promise((resolve) => { child.on("exit", resolve); child.kill("SIGTERM"); });
+  assert.equal(code, 0);
+});

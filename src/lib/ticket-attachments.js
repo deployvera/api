@@ -73,6 +73,7 @@ export function validateTicketAttachment({ filename, buffer }) {
   };
 }
 
+export async function scanTicketAttachment(buffer, {
   host = process.env.TICKET_AV_HOST,
   port = Number(process.env.TICKET_AV_PORT || 3310),
   timeoutMs = Number(process.env.TICKET_AV_TIMEOUT_MS || 15_000),

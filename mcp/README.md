@@ -1,0 +1,108 @@
+# deployvera-mcp
+
+
+
+
+
+
+```sh
+claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
+```
+
+
+
+
+
+
+
+
+
+
+```json
+{
+  }
+}
+```
+
+
+```json
+{
+  "inputs": [
+    { "type": "promptString", "id": "deployvera-token", "description": "DeployVera token (dvp_...)", "password": true }
+  ],
+  "servers": {
+    "deployvera": {
+      "type": "http",
+      "url": "https://mcp.deployvera.com/mcp",
+      "headers": { "Authorization": "Bearer ${input:deployvera-token}" }
+    }
+  }
+}
+```
+
+### Local (stdio via npx)
+
+
+```sh
+```
+
+
+```json
+{
+  "mcpServers": {
+    "deployvera": {
+      "command": "npx",
+      "args": ["-y", "deployvera-mcp"],
+      "env": { "DEPLOYVERA_TOKEN": "dvp_..." }
+    }
+  }
+}
+```
+
+
+
+| Tool | Scope | What it does |
+|------|-------|--------------|
+| `list_projects` | read | Projects with status, live URL, repo/branch, last build |
+| `get_project` | read | Details, latest build, and whether the live commit is behind the branch |
+| `get_build` | read | Build status (latest by default); `wait_seconds` (0-120) polls every 5 s until it ends |
+| `get_build_logs` | read | Tail (default 200, max 1000) of the sanitized build log, or `source: "runtime"` |
+| `explain_build_failure` | read | Reason code, plain-English cause, concrete fix steps and the last ~40 log lines |
+| `list_env_vars` | env | Keys and flags only (build-time, multiline). Values are never returned |
+| `delete_env_var` | env | Delete by key; always needs approval, optional `approval_id` |
+| `deploy` | deploy | Deploy the branch head, or a specific `commit_sha`; returns the build id; optional `approval_id` |
+| `cancel_build` | deploy | Cancel a queued or running build |
+| `check_approval` | read | Status of an approval request (pending, approved, denied, expired, used) |
+
+Typical flow after pushing code: `deploy`, then `get_build` with `wait_seconds=120`. If it fails: `explain_build_failure`, fix, push, repeat.
+
+## Approvals
+
+
+1. The tool returns a normal result (not an error) with an approval link, its expiry (10 minutes) and an `approval_id`.
+3. The agent calls the same tool again with the same arguments plus `approval_id`; the server sends it as `X-DeployVera-Approval`. `check_approval` shows the status meanwhile.
+
+
+The server is stateless (JSON responses, no sessions), so it cannot ask the client to open the link itself through MCP URL elicitation; the link is returned in the tool result instead.
+
+## Security notes
+
+- Stdio: the token lives only in the `DEPLOYVERA_TOKEN` environment variable of the MCP process. Remote: it lives only in memory for the duration of one request and is never stored or logged (only its first 12 characters appear in the access log). It is sent only in the `Authorization` header to the configured API and is never logged or returned in tool output.
+- Use the smallest scope set that works; a read-only token cannot change anything.
+- Environment variable values are write-only from the model's point of view: they are masked in `list_env_vars`, never echoed by `set_env_vars` and scrubbed from error text. Note that a value you give to the agent in a prompt is, of course, visible to that agent.
+- The API enforces ownership, plan limits, rate limits and a route allowlist on token requests; the server cannot reach admin, billing or account routes.
+- Redirects are not followed and requests time out after 30 s.
+
+## Development
+
+```sh
+cd mcp
+npm install
+npm test
+```
+
+The package is self-contained and does not import from the API sources.
+
+## License
+
+MIT

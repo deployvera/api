@@ -21,6 +21,36 @@
 // gösterirdi. Yalnız bu kesin yol istisnadır; Adminer'ın diğer tüm yolları
 // aşağıdaki hedef zorlamasına tabidir.
 $script = $_SERVER['SCRIPT_NAME'] ?? '';
+if ($script === '/launch.php' || str_starts_with($script, '/mongo/')
+    || $script === '/pma-launch.php' || $script === '/pma-logout.php') {
+    return;
+}
+
+// phpMyAdmin (yalnız MySQL): hedef signon oturumunda, burada yalnız o
+// oturuma imzalı ve süresi dolmamış kapı çerezini zorunlu kılıyoruz. Geçerli
+// kapı yoksa phpMyAdmin'in hiçbir PHP sayfası (giriş formu dahil) çalışmaz.
+// CSP/X-Frame-Options'ı phpMyAdmin kendisi gönderiyor; ikinci bir CSP onun
+// betiklerini kırar.
+$scriptFile = realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) ?: '';
+if (str_starts_with($script, '/phpmyadmin/') || str_starts_with($scriptFile, '/var/www/html/phpmyadmin/')) {
+    require_once '/opt/dbadmin/pma-gate.php';
+    header('X-Content-Type-Options: nosniff');
+    if (!dv_pma_gate_valid($_COOKIE, time())) {
+        dv_pma_page(403, 'Oturum bulunamadı ya da süresi doldu', 'Bu sayfaya doğrudan erişilemez. Panelden phpMyAdmin düğmesine tekrar tıklayın.');
+    }
+    if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+        http_response_code(403);
+        exit('Untrusted request origin');
+    }
+    // LOAD DATA LOCAL INFILE istemci tarafında yerel dosya okumayı açar
+    // (ör. /proc/self/environ); paylaşılan konteynerde buna asla izin verilmez.
+    foreach ([$_GET, $_POST, $_REQUEST] as $input) {
+        $format = $input['format'] ?? null;
+        if ($format !== null && (!is_string($format) || strtolower(trim($format)) === 'ldi')) {
+            http_response_code(403);
+            exit('This import format is disabled.');
+        }
+    }
     return;
 }
 
@@ -39,6 +69,8 @@ if (!is_array($target) || time() > (int) $expiresAt) {
     http_response_code(403);
     header('Content-Type: text/html; charset=utf-8');
     echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<body style="font:15px -apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;max-width:420px;margin:80px auto;padding:0 16px;text-align:center;color:#aab3bd;background:#06080b;color-scheme:dark">'
+        . '<h1 style="font-size:20px;font-weight:600;letter-spacing:-0.02em;color:#f2f5f7">Oturum bulunamadı ya da süresi doldu</h1>'
         . '<p>Bu sayfaya doğrudan erişilemez. Panelden “Veritabanını yönet” düğmesine tekrar tıklayın.</p>'
         . '</body>';
     exit;

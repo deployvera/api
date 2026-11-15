@@ -1,5 +1,7 @@
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
+import emailFeedbackStore from "./email-feedback-store.js";
+import { createGuardedSmtpSender, smtpDeliverySettings } from "./mail-delivery.js";
 
 dotenv.config();
 
@@ -12,10 +14,25 @@ dotenv.config();
  * `NODE_ENV=production` ise açılışta yüksek sesle uyarıyoruz.
  */
 
+const INTERNAL_MODE = process.env.INTERNAL_MODE === "true";
+const HOST = INTERNAL_MODE ? process.env.SMTP_HOST_ALT || process.env.SMTP_HOST : process.env.SMTP_HOST;
+const USER = INTERNAL_MODE ? process.env.MAIL_USER_ALT || process.env.SMTP_USER : process.env.SMTP_USER;
+const PASS = INTERNAL_MODE ? process.env.MAIL_PASS_ALT || process.env.SMTP_PASS : process.env.SMTP_PASS;
+const FROM_NAME = INTERNAL_MODE
+  : process.env.MAIL_FROM_NAME || "DeployVera";
+const SMTP_PORT = INTERNAL_MODE ? process.env.SMTP_PORT_ALT || process.env.SMTP_PORT : process.env.SMTP_PORT;
+const SMTP_SECURE = INTERNAL_MODE
+  ? process.env.SMTP_SECURE_ALT == null
+    ? Number(SMTP_PORT || 587) === 465
+    : process.env.SMTP_SECURE_ALT !== "false"
+  : process.env.SMTP_SECURE !== "false";
 const ADMIN_NOTIFICATION_EMAIL = process.env.ADMIN_NOTIFICATION_EMAIL;
 
 export function replyToFor(kind, env = process.env) {
+  if (env.INTERNAL_MODE === "true") {
+  }
   if (kind === "manual") {
+    return env.MANUAL_REPLY_TO_EMAIL || "founder@deployvera.com";
   }
   return env.SUPPORT_EMAIL || "support@deployvera.com";
 }
@@ -54,6 +71,13 @@ function isDeliverable(to) {
   return Boolean(domain && ALLOWED_DOMAINS.includes(domain));
 }
 
+const { configurationSet, rateLimit: smtpRateLimit, suppressionEnabled } = smtpDeliverySettings();
+const sendSmtpMail = createGuardedSmtpSender({
+  getTransporter,
+  isSuppressed: (hash) => suppressionEnabled ? emailFeedbackStore.isSuppressed(hash) : false,
+  configurationSet,
+});
+
 let transporter = null;
 
 function getTransporter() {
@@ -61,11 +85,16 @@ function getTransporter() {
 
   transporter = nodemailer.createTransport({
     host: HOST,
+    port: Number(SMTP_PORT || 465),
+    secure: SMTP_SECURE,
     auth: { user: USER, pass: PASS },
     // SES tek bağlantıda çok sayıda mesaja izin veriyor; havuzlamak
     // kayıt yoğunluğunda el sıkışma maliyetini düşürüyor.
     pool: true,
     maxConnections: 3,
+    // Per-process pacing; keep the aggregate below the SES account quota.
+    rateDelta: 1000,
+    rateLimit: smtpRateLimit,
   });
 
   return transporter;
@@ -100,19 +129,59 @@ const escapeHtml = (value) =>
   );
 
 /**
+ * E-posta renkleri — "Nova" markası.
  *
+ * E-postalar HER ZAMAN koyu Nova temasıyla gider; panel temasına (light/dark/
+ * auto) bağlı değildir. `theme` parametresi geriye dönük uyumluluk için kabul
+ * edilir ama görünümü değiştirmez. `color-scheme: dark` meta etiketleri
+ * istemcilerin renkleri tersine çevirmesini engeller.
  *
+ * Tüm stiller SATIR İÇİ yazılır: birçok istemci <style> bloğunu atar. <style>
+ * yalnızca küçük ekranlarda iç boşluğu daraltmak için vardır.
  */
+const NOVA = {
+  page: "#06080b",
+  card: "#0e1217",
+  border: "#1b2028",
+  borderStrong: "#2e3541",
+  text: "#f2f5f7",
+  muted: "#aab3bd", // gövde metni (posta istemcilerinde okunur kalsın diye #8d98a5'ten açık)
+  label: "#8d98a5",
+  subtle: "#7b8693",
+  codeBg: "#06080b",
+  lime: "#c6f35c",
+  limeText: "#0c1305",
 };
+const PALETTES = { light: NOVA, dark: NOVA };
 
+const SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 
+// Logo: PNG (2x, 88x88 piksel; 44x44 gösterilir). Dosya ön yüzün
+// public/brand/misc/ klasöründe de yayımlanmalıdır; kaynak kopyası bu depoda
+// assets/brand/ altında durur. Kendi sunucusunda çalışan kurulum MAIL_LOGO_URL
+// ile kendi adresini verebilir.
 
+/** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
+      </table>`;
+}
+
+/**
+ */
+  void theme;
 
   return `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="supported-color-schemes" content="dark">
 </head>
+<body class="nb-page" bgcolor="${base.page}" style="margin:0;padding:0;background:${base.page};font-family:${SANS};color:${base.muted};">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="${base.page}" style="border-collapse:collapse;background:${base.page};">
+    <tr><td align="center" class="nb-outer" style="padding:32px 16px;">
+          </table>
         </td></tr>
       </table>
     </td></tr>
@@ -136,6 +205,8 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+        <span class="nb-text" style="font-family:${MONO};font-size:28px;font-weight:600;letter-spacing:0.2em;color:${c.text};" x-apple-data-detectors="false">${escapeHtml(otp)}</span>
       </div>
       <p class="nb-muted" style="margin:0 0 8px;font-size:13px;color:${c.muted};">${escapeHtml(expiry)}</p>
       <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(ignore)}</p>`,
@@ -184,6 +255,8 @@ export function resetTemplate({ link, minutes, lang, theme }) {
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      ${cta(link, `${escapeHtml(button)}`)}
       <p class="nb-subtle" style="margin:0 0 8px;font-size:12px;color:${c.subtle};word-break:break-all;">${escapeHtml(link)}</p>
       <p class="nb-muted" style="margin:16px 0 8px;font-size:13px;color:${c.muted};">${escapeHtml(expiry)}</p>
       <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(ignore)}</p>`,
@@ -235,6 +308,7 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
   });
 
   return { subject: title, text, html };
@@ -308,9 +382,11 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
     lang,
     body: (c) => `
       <p class="nb-text" style="margin:0 0 8px;font-size:14px;color:${c.text};">${escapeHtml(copy.hello)}</p>
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       </table>
       <p class="nb-muted" style="margin:0 0 8px;font-size:13px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.safe)}</p>
       <p class="nb-text" style="margin:0 0 20px;font-size:13px;font-weight:600;line-height:1.6;color:${c.text};">${escapeHtml(copy.warn)}</p>
+      ${cta(securityUrl, `${escapeHtml(copy.button)}`)}`,
   });
   return { subject: copy.title, text, html };
 }
@@ -335,6 +411,10 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
   const created = Number.isNaN(parsedDate.getTime())
     ? "Bilinmiyor"
     : parsedDate.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" });
+  const verificationDate = new Date(verifiedAt);
+  const verified = Number.isNaN(verificationDate.getTime()) ? "Bilinmiyor"
+    : verificationDate.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" });
+  const title = "Yeni kullanıcı hesabı doğrulandı";
   const html = layout({
     lang: "tr",
     body: (c) => `
@@ -352,6 +432,7 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
   const html = layout({
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">Yeni bir hizmet ve buna bağlı fatura oluşturuldu.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>`,
   });
@@ -373,6 +454,11 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
   return { delivered: true, messageId: info.messageId };
 }
 
+export const sendAdminVerifiedUserMail = (options) => {
+  if (options?.user?.status !== "ACTIVE" || options.user.email_verified !== true) {
+    return Promise.resolve({ delivered: false });
+  }
+};
 
 export const sendAdminServiceOrderMail = (options) =>
 
@@ -390,8 +476,10 @@ export function adminMobilePairingTemplate({ adminEmail, expiresAt, replacedPend
   const html = layout({
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(adminEmail)} hesabı için yeni bir telefon eşleştirme QR kodu oluşturuldu.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>
+      <p class="nb-muted" style="margin:16px 0 0;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(replacement)} Kod bu e-postada yer almaz.</p>`,
   });
   return { subject: title, text, html };
 }
@@ -410,6 +498,7 @@ export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt
   const html = layout({
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">Bir kullanıcı ödeme bilgisi vermeden 14 günlük denemeyi başlattı.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>`,
   });
@@ -440,8 +529,10 @@ export function adminTicketActivityTemplate({ ticket, customerEmail, activity, m
   const html = layout({
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(created ? "Bir müşteri yeni destek talebi oluşturdu." : "Müşteri mevcut destek talebine yeni bir yanıt gönderdi.")}</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 20px;border-collapse:collapse;">
       </table>
+      ${cta(adminUrl, `Talebi yönetim panelinde aç`)}`,
   });
 }
 
@@ -467,7 +558,9 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
+      ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 
 }
@@ -479,10 +572,13 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
 
 
   const html = layout({
+    severity: "success",
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
+      ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 
 }
@@ -499,9 +595,11 @@ ${panelUrl}
 `;
 
   const html = layout({
+    severity: "warning",
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
   });
 
@@ -520,9 +618,11 @@ ${panelUrl}
 `;
 
   const html = layout({
+    severity: "danger",
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
   });
 
@@ -549,30 +649,14 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 }
 
 
-  const html = layout({
-    body: (c) => `
-  });
-}
 
-  const panelUrl = `${PANEL}/clientarea/services/${service.id}`;
-  const { subject, text, html } = complimentaryExpiryTemplate({
-  });
-    return { delivered: false };
-  }
-    ...senderHeaders(), to, subject, text, html,
-  });
-  return { delivered: true, messageId: info.messageId };
-}
-
-/** Destek ekibi yanıt verdiğinde müşteriye gönderilen bildirim. */
-  const tr = lang !== "en";
-    ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
-    : `DeployVera replied to your ticket ${number}, “${ticket.subject}”.`);
   const text = `${title}\n\n${lead}\n\n${reply}\n\n${panelUrl}\n`;
   const html = layout({
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 }
 
@@ -584,13 +668,35 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   return { delivered: true };
 }
 
+/**
+ */
+}
+
+    return { delivered: false };
+  }
+  return { delivered: true };
+}
+
+/** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({
+    severity: "danger",
     theme,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
   });
   return { subject, text, html };
+}
+
+  const panelUrl = `${PANEL}/clientarea`;
+  const html = layout({
+    severity: "warning",
+    serviceOnly: true,
+    body: (c) => `
+  });
+}
+
 }
 
   const panelUrl = `${PANEL}/clientarea/deployments/${deployment.id}`;
@@ -606,16 +712,39 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
+  const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const html = layout({
+    severity: "danger",
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(name)} uygulaması ${runtime ? (deployment.failureKind === "health" ? "sağlık kontrolünü geçemedi" : "başlarken kapanıyor ve tekrar tekrar yeniden başlatılıyor") : "derlenemedi"}. Hata günlüğü e-postaya eklenmemiştir.</p>
       <table role="presentation" style="width:100%;margin:0 0 20px;border-collapse:collapse;">
       </table>
+      ${cta(adminUrl, `Yönetim panelinde incele`)}`,
   });
   return { subject, text, html };
 }
 
 export const sendAdminDeploymentFailureMail = (options) =>
+
+/** Havuz kilitleri için yöneticiye kod ve güvenli kaynak bağlamı gönderir; secret/log içermez. */
+export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, poolState, poolError, action }) {
+  const safeCode = String(code || "UNKNOWN").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
+  const safeEmail = String(customerEmail || "bilinmiyor").replace(/[\r\n<>]/g, "").slice(0, 254);
+  const safeId = String(serviceId || "bilinmiyor").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 80);
+  const safeState = String(poolState || "bilinmiyor").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
+  const safeAction = String(action || "").replace(/[^a-zA-Z0-9_./: -]/g, "").slice(0, 180);
+  const safeError = String(poolError || "").replace(/[\r\n<>]/g, " ").slice(0, 300);
+  const text = `${subject}\n\nHata kodu: ${safeCode}\nMüşteri: ${safeEmail}\nHizmet: ${safeId}\nDurum: ${safeState}\nİşlem: ${safeAction}\n${safeError ? `Not: ${safeError}\n` : ""}\n${adminUrl}`;
+    <table role="presentation" style="width:100%;border-collapse:collapse;">
+    </table>
+    ${safeError ? `<p class="nb-muted" style="margin:14px 0;color:${c.muted};font-size:13px;">${escapeHtml(safeError)}</p>` : ""}
+    ${cta(adminUrl, `Hizmetleri yönet`)}`,
+  });
+  return { subject, text, html };
+}
+
+export const sendAdminOperationalErrorMail = (options) =>
 
 /** Yönetici dağıtım detayından müşteriye gönderilen teknik destek mesajı. */
   const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
@@ -625,6 +754,9 @@ export const sendAdminDeploymentFailureMail = (options) =>
     theme,
     body: (c) => `
   });
+
+  return { subject: safeSubject, text, html };
+}
 
     return { delivered: false };
   }
@@ -643,7 +775,14 @@ export const sendAdminDeploymentFailureMail = (options) =>
     theme: "auto",
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 6px;font-size:15px;color:${c.muted};"><strong>Gönderen:</strong> ${escapeHtml(name)} &lt;${escapeHtml(email)}&gt;</p>
+      <p class="nb-muted" style="margin:0 0 20px;font-size:15px;color:${c.muted};"><strong>Dil:</strong> ${escapeHtml(lang)}</p>
   });
+  return { subject: safeSubject, text, html };
+}
+
+  if (!isConfigured()) throw new Error("SMTP_NOT_CONFIGURED");
+  const { subject: safeSubject, text, html } = publicContactTemplate({ name, email, subject, message, lang });
     from: { name: FROM_NAME, address: FROM },
     replyTo: { name: String(name).slice(0, 100), address: email },
     subject: `[İletişim] ${safeSubject}`,
@@ -651,4 +790,68 @@ export const sendAdminDeploymentFailureMail = (options) =>
     html,
   });
   return { delivered: true };
+}
+
+const NEWSLETTER_FOOTER = {
+  tr: { why: "Bu mesajı DeployVera’dan e-posta almayı kabul ettiğiniz ya da hesabınız bulunduğu için aldınız.", unsubscribe: "Bu tür e-postaları almak istemiyorum" },
+  en: { why: "You are receiving this message because you subscribed to DeployVera e-mails or have a DeployVera account.", unsubscribe: "Unsubscribe from these e-mails" },
+  de: { why: "Sie erhalten diese Nachricht, weil Sie DeployVera-E-Mails abonniert haben oder ein DeployVera-Konto besitzen.", unsubscribe: "Diese E-Mails abbestellen" },
+  fr: { why: "Vous recevez ce message car vous êtes abonné aux e-mails DeployVera ou titulaire d’un compte DeployVera.", unsubscribe: "Se désabonner de ces e-mails" },
+};
+
+/** Newsletter / announcement. Plain-text paragraphs; HTML is always escaped. */
+export function newsletterTemplate({ lang, subject, body, unsubscribeUrl, theme }) {
+  const footer = NEWSLETTER_FOOTER[lang] || NEWSLETTER_FOOTER.en;
+  const paragraphs = String(body).split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
+  const html = layout({
+    theme,
+    lang,
+    body: (palette) => `
+      ${paragraphs.map((part) => `<p class="nb-muted" style="margin:0 0 14px;font-size:16px;line-height:1.6;color:${palette.muted};white-space:pre-line;">${escapeHtml(part)}</p>`).join("")}
+      <p class="nb-subtle" style="margin:28px 0 0;font-size:13px;line-height:1.6;color:${palette.subtle};">${escapeHtml(footer.why)}<br><a href="${escapeHtml(unsubscribeUrl)}" class="nb-muted" style="color:${palette.muted};text-decoration:underline;">${escapeHtml(footer.unsubscribe)}</a></p>`,
+  });
+  return { subject, text, html };
+}
+
+  const mail = newsletterTemplate({ lang, subject, body, unsubscribeUrl: link });
+    ...senderHeaders(),
+    to,
+    subject: mail.subject,
+    text: mail.text,
+    html: mail.html,
+    // RFC 8058 one-click needs a POST-capable HTTPS endpoint (the API); without
+    // one configured the header carries the confirmation page only.
+    headers: oneClickUrl
+      ? { "List-Unsubscribe": `<${oneClickUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }
+      : { "List-Unsubscribe": `<${link}>` },
+  }).then((info) => ({ delivered: true, messageId: info.messageId }));
+}
+
+const CONFIRM_COPY = {
+  en: { subject: "Confirm your DeployVera e-mail subscription", title: "Confirm your subscription", lead: "This address was used to subscribe to DeployVera announcements. If you confirm, we will send announcements to it.", button: "Confirm subscription", expiry: "The link is valid for 7 days.", ignore: "If you did not request this, ignore this e-mail; you will not receive anything unless you confirm." },
+};
+
+/** Double opt-in confirmation mail. HTML is escaped; link is shown in plain text too. */
+export function newsletterConfirmTemplate({ lang, link, theme }) {
+  const copy = CONFIRM_COPY[lang] || CONFIRM_COPY.en;
+  const text = `${copy.title}\n\n${copy.lead}\n\n${link}\n\n${copy.expiry}\n${copy.ignore}\n`;
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      ${cta(link, escapeHtml(copy.button))}
+      <p class="nb-subtle" style="margin:0 0 8px;font-size:12px;color:${c.subtle};word-break:break-all;">${escapeHtml(link)}</p>
+      <p class="nb-muted" style="margin:16px 0 8px;font-size:13px;color:${c.muted};">${escapeHtml(copy.expiry)}</p>
+      <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(copy.ignore)}</p>`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+  const mail = newsletterConfirmTemplate({ lang, link, theme });
+    return { delivered: false };
+  }
+    return { delivered: false };
+  }
+  return { delivered: true, messageId: info.messageId };
 }

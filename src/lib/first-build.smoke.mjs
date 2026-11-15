@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const quiet = { warn() {} };
+const created = { id: "dep-1", status: "QUEUED", domain: "app.example.test" };
+
+// Başarılı başlatma: derleme isteği gider ve güncel kayıt döner.
+{
+  const calls = [];
+  const result = await startFirstBuild("user-1", created, async (userId, id) => {
+    calls.push([userId, id]);
+    return { id, status: "BUILDING" };
+  }, quiet);
+  assert.deepEqual(calls, [["user-1", "dep-1"]]);
+  assert.equal(result.buildStarted, true);
+  assert.equal(result.deployment.status, "BUILDING");
+  assert.equal(result.deployment.domain, "app.example.test", "oluşturma yanıtındaki alanlar korunur");
+}
+
+// Başarısız başlatma: oluşturma bozulmaz, panel yeniden deneyebilsin diye kod döner.
+{
+  const failure = Object.assign(new Error("busy"), { code: "BUILD_IN_PROGRESS" });
+  const result = await startFirstBuild("user-1", created, async () => { throw failure; }, quiet);
+  assert.equal(result.buildStarted, false);
+  assert.equal(result.buildStartError, "BUILD_IN_PROGRESS");
+  assert.equal(result.deployment, created);
+}
+
+// Kodsuz hata da yutulmaz, günlüğe yazılır.
+{
+  const warnings = [];
+  const result = await startFirstBuild("user-1", created, async () => { throw new Error("coolify down"); }, { warn: (m) => warnings.push(m) });
+  assert.equal(result.buildStartError, null);
+  assert.match(warnings[0], /coolify down/);
+}
+
+// Müşterinin oluşturma rotası ilk derlemeyi sunucuda başlatır.
+const route = source.match(/router\.post\("\/services\/:id\/deployments"[\s\S]*?\n\}\);/)?.[0] ?? "";
+assert.ok(route, "oluşturma rotası bulunmalı");
+assert.match(route, /buildStarted/);
+
+console.log("first-build smoke ok");

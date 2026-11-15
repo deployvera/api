@@ -1,3 +1,4 @@
+  [/^\/deployments\/[^/]+\/workspace$/, "WORKSPACE_ACCESS"],
   [/^\/admin(?:\/|$)/, "ADMIN_ACCESS_DENIED"],
   [/^\/sessions\/[^/]+$/, "SESSION_REVOKE"],
   [/^\/mfa\/setup$/, "MFA_SETUP"],
@@ -30,6 +31,8 @@
   [/^\/database-connections\/[^/]+\/session$/, "DATABASE_SESSION"],
   [/^\/tickets$/, "TICKET_CREATE"],
   [/^\/tickets\/[^/]+\/messages$/, "TICKET_REPLY"],
+  [/^\/me\/access-tokens$/, "ACCESS_TOKEN_CREATE"],
+  [/^\/me\/access-tokens\/[^/]+$/, "ACCESS_TOKEN_REVOKE"],
   [/^\/me$/, "PROFILE_UPDATE"],
 ];
 

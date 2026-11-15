@@ -40,6 +40,7 @@ const poolEnv = {
   COOLIFY_CGROUP_PARENT_SUPPORTED: "true",
 };
 assert.equal(serviceResourcePoolActive(activePoolService, poolEnv), true);
+assert.equal(serviceResourcePoolMutationsBlocked({ resource_pool_state: "READY" }), true);
 assert.equal(serviceResourcePoolMutationsBlocked({ resource_pool_state: "ATTACHING" }), true);
 assert.equal(serviceResourcePoolMutationsBlocked({ resource_pool_state: "ERROR" }), true);
 assert.equal(serviceResourcePoolMutationsBlocked({ disk_pool_state: "ATTACHING" }), true);
@@ -79,3 +80,22 @@ assert.deepEqual(
   { cpus: 1.33, memoryMb: 2730, diskGb: 120, resourcePool: false, diskPool: true },
 );
 console.log("deployment aggregate resource share smoke: ok");
+
+const previousPoolEnv = Object.fromEntries(Object.keys(poolEnv).map(key => [key, process.env[key]]));
+try {
+  Object.assign(process.env, poolEnv);
+  for (const state of ['READY', 'ATTACHING', 'ERROR']) {
+    const allocation = deploymentResourceShare({ ...activePoolService, resource_pool_state: state }, 3);
+    assert.equal(allocation.cpus, 1.33, 'unverified pools must retain equal hard ceilings');
+    assert.equal(allocation.memoryMb, 2730);
+    assert.equal(allocation.resourcePool, true, 'maintenance must never strip cgroup-parent');
+    assert.equal(allocation.cgroupParent, serviceCgroupParent(service.id));
+  }
+  process.env.SERVICE_RESOURCE_POOLS_ENABLED = 'false';
+  assert.throws(() => deploymentResourceShare(activePoolService, 3), /RESOURCE_POOL_CONFIG_MISMATCH/);
+} finally {
+  for (const [key, value] of Object.entries(previousPoolEnv)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+}
+console.log('✓ maintenance preserves parent with equal limits; config drift fails closed');

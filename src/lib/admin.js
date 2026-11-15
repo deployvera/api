@@ -5,6 +5,7 @@ import { clientIp } from "./rate-limit.js";
 import { decrypt } from "../config/crypto.js";
 import { checkUnlock, checkReauth, consumeActionReauth } from "./mfa.js";
 import * as iyzico from "./iyzico.js";
+import { captureAdminLifecycle } from "./log-archive-capture.js";
 
 /**
  * Yönetici yetkisi.
@@ -151,9 +152,13 @@ export function requireAdminActionReauth(req, res, next) {
       ${req.admin.id}, ${action}, ${targetType ?? null}, ${targetId ?? null},
     )
   `;
+  // Hukuki arşiv: dağıtım/hizmet/hesap durumu işlemleri 1 yıllık zincirli kayda da yansır.
+  void captureAdminLifecycle(req, action, { targetType, targetId, detail }, clientIp(req));
 }
 
 export const counts = async () => {
+  const [[row], [eur]] = await Promise.all([sql`SELECT * FROM admin_counts()`, sql`SELECT * FROM admin_eur_invoice_totals()`]);
+  return {...row,...eur};
 };
 
 export const listUsers = ({ limit = 50, offset = 0, search = null, scope = "VERIFIED" } = {}) =>
@@ -236,6 +241,8 @@ export const listAudit = async (limit = 100) => {
   return rows.map((row) => ({ ...row, detail: normalizeAuditDetail(row.detail) }));
 };
 
+export const listActivity = async (limit = 200, { excludeActor = null, offset = 0, source = null, success = null, search = null } = {}) => {
+  const rows = await sql`SELECT * FROM admin_list_activity_page(${limit}, ${excludeActor}, ${offset}, ${source}, ${success}, ${search})`;
   return rows.map((row) => ({ ...row, detail: normalizeAuditDetail(row.detail) }));
 };
 
@@ -248,6 +255,13 @@ export const listAudit = async (limit = 100) => {
 export const listServices = ({ limit = 100, offset = 0, status = null } = {}) =>
   sql`SELECT * FROM admin_list_services(${limit}, ${offset}, ${status})`;
 
+export const listDeployments = async ({ limit = 100, offset = 0, liveOnly = false } = {}) => {
+  const rows = await sql`SELECT * FROM admin_list_deployments(${limit}, ${offset}, ${liveOnly})`;
+  if (!rows.length) return rows;
+  const states = await sql`SELECT * FROM admin_deployment_release_evidence(${rows.map(row => row.id)}::uuid[])`;
+  const evidence = new Map(states.map(row => [row.id, row.latest_build]));
+  return rows.map(row => ({ ...row, latest_build: evidence.get(row.id) ?? null }));
+};
 
 export const listDatabases = () => sql`SELECT * FROM admin_database_inventory()`;
 
@@ -266,6 +280,8 @@ export async function getInvoice(invoiceId) {
 export const listPlansAll = () => sql`SELECT * FROM admin_list_plans()`;
 
 export async function updatePlan(planId, input) {
+  for(const key of ["monthlyPriceEur","yearlyPriceEur"]) if(input[key]!=null && (typeof input[key]!=="number" || !Number.isFinite(input[key]) || input[key]<0)) throw new Error("Invalid EUR price");
+  const [plan] = await tx`
     SELECT * FROM admin_update_plan(
       ${planId}, ${input.monthlyPrice}, ${input.yearlyPrice},
       ${input.monthlyPriceUsd}, ${input.yearlyPriceUsd}, ${input.active},
@@ -273,7 +289,12 @@ export async function updatePlan(planId, input) {
       ${input.appQuota ?? null}
     )
   `;
+  if (Object.hasOwn(input,"monthlyPriceEur") || Object.hasOwn(input,"yearlyPriceEur")) {
+    const [updated] = await tx`SELECT * FROM admin_set_plan_eur(${planId},${Object.hasOwn(input,"monthlyPriceEur")?input.monthlyPriceEur:plan.monthly_price_eur},${Object.hasOwn(input,"yearlyPriceEur")?input.yearlyPriceEur:plan.yearly_price_eur})`;
+    return updated;
+  }
   return plan;
+  });
 }
 
 export async function setServiceStatus(serviceId, status) {

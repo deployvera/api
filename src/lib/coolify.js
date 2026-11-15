@@ -1,4 +1,5 @@
 import { applicationAccessSettings } from "./service-network.js";
+import { assertComposeDeployable, composeDeploymentsEnabled, ComposeRejectedError } from "./compose-guard.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -28,6 +29,12 @@ const SERVER_UUID = process.env.COOLIFY_SERVER_UUID || "";
 const ENVIRONMENT = process.env.COOLIFY_ENVIRONMENT || "production";
 /** Yeni kullanıcı installation'larının türetileceği, Coolify'daki ana GitHub App kaynağı. */
 const GITHUB_APP_UUID = process.env.COOLIFY_GITHUB_APP_UUID || "";
+/**
+ * Coolify uygulama başına kaç eski imaj saklasın. Panelde "önceki sürüme dön"
+ * anında çalışsın diye bir önceki sürüm diskte kalır; daha eskileri Coolify'ın
+ * gece Docker temizliği siler (varsayılan 2 idi, disk boşa gidiyordu).
+ */
+export const ROLLBACK_IMAGES_TO_KEEP = 1;
 const githubSourcePromises = new Map();
 
 export const isConfigured = () => Boolean(BASE_URL && TOKEN && SERVER_UUID);
@@ -66,20 +73,14 @@ export class CoolifyError extends Error {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   }
 
-  try {
-    response = await fetch(url, {
-      method,
-      headers: {
-        Accept: "application/json",
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (error) {
-    throw new CoolifyError(0, `Coolify'a ulaşılamadı: ${error.message}`);
+  // Reads can be repeated safely. Never replay a write after a lost response:
+  // the provider may already have committed it (or queued a build).
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      }
+    } catch (error) {
+    }
   }
-  let payload;
 }
 
 function normalizeInstallationId(value) {
@@ -273,6 +274,7 @@ const databaseLimits = ({ cpus, memoryMb, resourcePool = false, cgroupParent } =
 };
 
 export function buildManagedDatabasePayload({
+  projectUuid, name, databaseName, username, password, rootPassword, engine,
 }) {
   const common = {
     project_uuid: projectUuid,
@@ -299,11 +301,34 @@ export function buildManagedDatabasePayload({
       mongo_initdb_root_username: username,
     };
   }
+  if (engine === "MYSQL") {
+    return {
+      ...common,
+      mysql_root_password: rootPassword || password,
+      mysql_user: username,
+      mysql_password: password,
+      mysql_database: databaseName,
+    };
+  }
+  if (engine === "REDIS") {
+    return {
+      ...common,
+      redis_password: password,
+    };
+  }
   throw new TypeError("Unsupported managed database engine");
+}
+
+/** Coolify'ın motor başına oluşturma uç noktası: POST /databases/<yol>. */
+export function managedDatabaseApiPath(engine) {
+  const path = { POSTGRESQL: "postgresql", MONGODB: "mongodb", MYSQL: "mysql", REDIS: "redis" }[String(engine || "").toUpperCase()];
+  if (!path) throw new TypeError("Unsupported managed database engine");
+  return path;
 }
 
 export function createManagedDatabase(input) {
   const engine = String(input.engine || "").toUpperCase();
+  const path = managedDatabaseApiPath(engine);
   return request(`/databases/${path}`, {
     method: "POST",
     body: buildManagedDatabasePayload({ ...input, engine }),
@@ -321,6 +346,26 @@ export const setManagedDatabaseResourceLimits = (
   body: databaseLimits({ cpus, memoryMb, resourcePool, cgroupParent }),
   timeoutMs: 30_000,
 });
+/** Oluşturma sonrası PATCH gövdesi: kimlik bilgileri bizim ürettiğimiz değerlere sabitlenir. */
+export function managedDatabaseCredentialsPatch({ engine, databaseName, username, password, rootPassword }) {
+  if (engine === "POSTGRESQL") {
+    return { postgres_user: username, postgres_password: password, postgres_db: databaseName };
+  }
+  if (engine === "MONGODB") {
+    return {
+      mongo_initdb_root_username: username,
+      mongo_initdb_root_password: password,
+      mongo_initdb_database: databaseName,
+    };
+  }
+  if (engine === "MYSQL") {
+    return { mysql_root_password: rootPassword || password, mysql_user: username, mysql_password: password, mysql_database: databaseName };
+  }
+  if (engine === "REDIS") return { redis_password: password };
+  throw new TypeError("Unsupported managed database engine");
+}
+export function updateManagedDatabaseCredentials(uuid, input) {
+  return request(`/databases/${uuid}`, { method: "PATCH", body: managedDatabaseCredentialsPatch(input), timeoutMs: 30_000 });
 }
 export const startManagedDatabase = (uuid) =>
   request(`/databases/${uuid}/start`, { method: "POST", timeoutMs: 30_000 });
@@ -396,7 +441,18 @@ export function buildApplicationMode({
   isStatic = false,
   isSpa = false,
   publishDirectory,
+  baseDirectory,
+  dockerfileLocation,
+  composeLocation,
 }) {
+  // Compose: yalnız doğrulanmış kök dizindeki dosya; port/statik/Dockerfile alanları anlamsız.
+  if (buildPack === "dockercompose") return { docker_compose_location: composeLocation || "/docker-compose.yaml", base_directory: "/" };
+  // Değerler source-location.js'te doğrulanmış olmalı; burada yalnız taşınır.
+  const location = {
+    ...(baseDirectory ? { base_directory: baseDirectory } : {}),
+    ...(dockerfileLocation && buildPack === "dockerfile" ? { dockerfile_location: dockerfileLocation } : {}),
+  };
+  if (!isStatic) return { ports_exposes: String(port), ...location };
 
   return {
     ports_exposes: "80",
@@ -404,7 +460,23 @@ export function buildApplicationMode({
     is_spa: Boolean(isSpa),
     publish_directory: publishDirectory,
     static_image: "nginx:alpine",
+    ...location,
   };
+}
+
+/**
+ * Alan adı alanları. Compose'ta tek bir alan adı alanı yoktur: Coolify her
+ * servis için `docker_compose_domains` ister ("https://host:IÇ_PORT").
+ */
+export function applicationDomainFields({ buildPack, exposure, domain, composeDomains }) {
+  if (buildPack === "dockercompose") {
+    return Array.isArray(composeDomains) && composeDomains.length > 0
+      ? { docker_compose_domains: composeDomains.map(({ name, domain: host }) => ({ name, domain: host })) }
+      : {};
+  }
+  return exposure === "PRIVATE"
+    ? { ...applicationAccessSettings([], exposure), autogenerate_domain: false }
+    : domain ? { domains: domain } : { autogenerate_domain: true };
 }
 
 /**
@@ -455,6 +527,8 @@ export function applicationBuildSettings(application) {
     isStatic,
     isSpa: (application?.is_spa ?? application?.settings?.is_spa) === true,
     publishDirectory: application?.publish_directory || undefined,
+    baseDirectory: application?.base_directory || "/",
+    dockerfileLocation: application?.dockerfile_location || "/Dockerfile",
     port: isStatic ? 80 : (Number.isInteger(exposedPort) && exposedPort > 0 ? exposedPort : 3000),
   };
 }
@@ -474,6 +548,10 @@ export function applicationBuildSettings(application) {
   isStatic = false,
   isSpa = false,
   publishDirectory,
+  baseDirectory,
+  dockerfileLocation,
+  composeLocation,
+  composeDomains,
   domain,
   exposure = "PUBLIC",
   cpus,
@@ -491,10 +569,14 @@ export function applicationBuildSettings(application) {
       git_branch: branch,
       build_pack: buildPack,
       name,
+      ...buildApplicationMode({ buildPack, port, isStatic, isSpa, publishDirectory, baseDirectory, dockerfileLocation, composeLocation }),
+      ...applicationDomainFields({ buildPack, exposure, domain, composeDomains }),
       // Plan limitleri gerçekten uygulanmalı; yoksa tek müşterinin kaçak
       // süreci bütün düğümü düşürür.
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
+      disable_build_cache: false,
+      docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP,
       is_auto_deploy_enabled: Boolean(autoDeploy),
     },
 }
@@ -509,6 +591,10 @@ export function applicationBuildSettings(application) {
   isStatic = false,
   isSpa = false,
   publishDirectory,
+  baseDirectory,
+  dockerfileLocation,
+  composeLocation,
+  composeDomains,
   domain,
   exposure = "PUBLIC",
   cpus,
@@ -528,8 +614,12 @@ export function applicationBuildSettings(application) {
       git_branch: branch,
       build_pack: buildPack,
       name,
+      ...buildApplicationMode({ buildPack, port, isStatic, isSpa, publishDirectory, baseDirectory, dockerfileLocation, composeLocation }),
+      ...applicationDomainFields({ buildPack, exposure, domain, composeDomains }),
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
+      disable_build_cache: false,
+      docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP,
       // GitHub push yalnız DeployVera'nın kullanıcı+installation yetkisi
       // doğrulayan webhook katmanından geçer; Coolify doğrudan tetiklemez.
       is_auto_deploy_enabled: false,
@@ -537,6 +627,8 @@ export function applicationBuildSettings(application) {
 }
 
 /** Sağlayıcıdan bağımsız, tek repoya özel SSH deploy key ile uygulama. */
+  port = 3000, isStatic = false, isSpa = false, publishDirectory, baseDirectory, dockerfileLocation,
+  composeLocation, composeDomains, domain, exposure = "PUBLIC", cpus, memoryMb, diskGb, resourcePool = false, cgroupParent,
 }) {
     method: "POST",
     body: {
@@ -547,8 +639,12 @@ export function applicationBuildSettings(application) {
       git_branch: branch,
       build_pack: buildPack,
       name,
+      ...buildApplicationMode({ buildPack, port, isStatic, isSpa, publishDirectory, baseDirectory, dockerfileLocation, composeLocation }),
+      ...applicationDomainFields({ buildPack, exposure, domain, composeDomains }),
       ...buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent }),
       instant_deploy: false,
+      disable_build_cache: false,
+      docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP,
       // GitLab webhook'u da güncel müşteri erişimini API'de doğrular.
       is_auto_deploy_enabled: false,
     },
@@ -575,6 +671,31 @@ export const setApplicationCommit = (uuid, commit) =>
     body: { git_commit_sha: commit || "HEAD" },
   });
 /** Git push tetikleyicisini Coolify'da açar/kapatır. */
+export async function setApplicationAutoDeploy(uuid, enabled) {
+  const desired = Boolean(enabled);
+  const matches = application => application?.settings?.is_auto_deploy_enabled === desired;
+  const before = await getApplication(uuid);
+  if (matches(before)) return before;
+  try {
+    return await request(`/applications/${uuid}`, {
+      method: "PATCH",
+      body: { is_auto_deploy_enabled: desired },
+      timeoutMs: 30_000,
+    });
+  } catch (error) {
+    if (![0, 502, 503, 504].includes(error.status)) throw error;
+    // PATCH may have succeeded despite a timeout/gateway failure. Only a fresh
+    // provider read proving the requested state can turn that into success.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const observed = await getApplication(uuid);
+        if (matches(observed)) return observed;
+      } catch { /* Preserve the original write error if verification fails. */ }
+      if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    throw error;
+  }
+}
 /** Depo/dal ayarlarını Coolify'daki uygulamayla tek istekte eşitler. */
 export const setApplicationSource = (uuid, { repoUrl, branch, githubAppUuid }) =>
   request(`/applications/${uuid}`, {
@@ -596,7 +717,12 @@ export const moveApplication = (uuid, environmentUuid) =>
     body: { environment_uuid: environmentUuid },
   });
 
-/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
+/** Same-server grouping move: volumes and running containers are preserved. */
+export const moveResource = (kind, uuid, environmentUuid) =>
+  request(`${resourcePath(kind, uuid)}/move`, {
+    method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
+  });
+
   uuid,
     method: "PATCH",
     body: {
@@ -642,7 +768,47 @@ export const deleteApplication = (uuid) =>
     },
   });
 
+
+/**
+ * Compose kapısı: bir uygulama dockercompose ise Coolify'a deploy/yeniden
+ * başlatma gitmeden önce depodaki dosya yeniden doğrulanır ve doğrulanan
+ * commit sabitlenir. Sahip/kaynak bilgisini deployments.js kaydettiği çözücü
+ * verir (coolify.js DB'ye bağımlı değildir). Bayrak açıkken çözücü yoksa veya
+ * kayıt bulunamazsa deploy REDDEDİLİR (fail-closed).
+ */
+let composeContextResolver = null;
+export function setComposeContextResolver(resolver) { composeContextResolver = resolver; }
+export async function composeGate(uuid, application) {
+  if (application?.build_pack !== "dockercompose") return;
+  const enforce = composeDeploymentsEnabled();
+  const deployment = composeContextResolver ? await composeContextResolver(uuid) : null;
+  if (!deployment) {
+    if (enforce) throw new ComposeRejectedError("COMPOSE_INVALID", [{ severity: "blocker", code: "compose_context_missing" }]);
+    return;
+  }
+    userId: deployment.user_id, deployment, application: { ...application, uuid }, enforce,
+    pinCommit: (sha) => setApplicationCommit(uuid, sha),
+  });
+}
+
+export async function startApplication(uuid) {
+  await composeGate(uuid, await getApplication(uuid));
+  return request(`/applications/${uuid}/start`, { method: "POST" });
+}
 export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });
+export async function restartApplication(uuid) {
+  const application = await getApplication(uuid);
+  if(application?.settings?.disable_build_cache===true) await request(`/applications/${uuid}`,{method:"PATCH",body:{disable_build_cache:false}});
+  // Coolify's restart-only job generates a single-app Compose file. A Compose
+  // application must regenerate all of its services, including its database.
+  if (application?.build_pack === "dockercompose") {
+    await composeGate(uuid, application);
+    const result = await request("/deploy", { method: "POST", query: { uuid, force: false }, timeoutMs: 30_000 });
+    return { ...result, deployment_uuid: result?.deployment_uuid ||
+      result?.deployments?.find(job => job.resource_uuid === uuid)?.deployment_uuid };
+  }
+  return request(`/applications/${uuid}/restart`, { method: "POST" });
+}
 
 export const resourcePath = (kind, uuid) => {
   const normalized = String(kind || "APPLICATION").toUpperCase();
@@ -767,12 +933,36 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
 }
 
 /**
+ * Derlemeyi tetikler. Geçici platform politikası önbelleği zorunlu tutar; force yok sayılır.
  *
  * Coolify bu uç noktada gövde değil sorgu dizesi bekliyor.
  */
+export async function triggerDeploy(uuid, { force = false, source = "MANUAL", branch, actorUserId } = {}) {
   if (!["MANUAL", "PUSH"].includes(source)) throw new TypeError("Invalid build trigger source");
+  if (source === "MANUAL" && actorUserId) {
+    const { admitManualBuild } = await import("./manual-build-admission.js");
+    try { return await admitManualBuild(actorUserId, () => triggerDeploy(uuid, { force, source })); }
+    catch (error) {
+      if (["BUILD_IN_PROGRESS", "BUILD_GUARD_UNAVAILABLE"].includes(error.code)) {
+        const guarded = new CoolifyError(error.code === "BUILD_IN_PROGRESS" ? 409 : 503, error.code); guarded.code = error.code; throw guarded;
+      }
+      throw error;
+    }
+  }
+  // Final fail-closed branch check also covers provider/DB drift and changes
+  // made after webhook target selection. Never fold case or accept tag refs.
+  let application = null;
+  if (source === "PUSH") {
+    application = await getApplication(uuid);
+    if (typeof branch !== "string" || !branch || application.git_branch !== branch) {
+      return { deployments: [], ignored: true, reason: "BRANCH_MISMATCH" };
+    }
+  }
   // Coolify owns per-application ordering. Forward a second request so a new
   // commit can wait in its queue instead of returning a panel-side conflict.
+  // Temporary platform policy: managed builds always retain reusable layers.
+  // Apply after branch authorization so an unrelated webhook cannot mutate settings.
+  await request(`/applications/${uuid}`, { method: "PATCH", body: { disable_build_cache: false } });
   // Coolify may deduplicate the exact same commit. That is still a successful
   // queued outcome from the user's point of view; no duplicate image is built.
   // A queued deployment must not be reported as failed if metadata storage fails:
@@ -794,13 +984,17 @@ export const cancelDeployment = (uuid) => request(`/deployments/${uuid}/cancel`,
 
 // -------------------------------------------------------- ortam değişkeni ---
 
+export const setEnv = (uuid, key, value, options) =>
+  setResourceEnv("APPLICATION", uuid, key, value, options);
 
 export const listEnvs = (uuid) => request(`/applications/${uuid}/envs`);
 
 export const deleteEnv = (uuid, envUuid) =>
   deleteResourceEnv("APPLICATION", uuid, envUuid);
 
+export async function setResourceEnv(kind, uuid, key, value, options = {}) {
   const path = `${resourcePath(kind, uuid)}/envs`;
+  const body = { key, value, ...options };
   try {
     return await request(path, { method: "POST", body });
   } catch (error) {
@@ -822,3 +1016,6 @@ export async function listApplicationNames() {
   const applications = await request("/applications");
   return (Array.isArray(applications) ? applications : []).map(app => ({uuid:app.uuid,name:app.name}));
 }
+
+/** Native reverse-proxy Basic Auth; credentials are never returned by DeployVera. */
+export const setApplicationPreviewAuth=(uuid,settings)=>request(`/applications/${uuid}`,{method:"PATCH",body:settings});

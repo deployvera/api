@@ -13,6 +13,8 @@ assert.deepEqual(validateJourneyEvent(valid), {
 });
 for (const invalid of [
   { ...valid, consent: false },
+  { ...valid, policyVersion: undefined },
+  { ...valid, policyVersion: "obsolete" },
   { ...valid, step: "password_typed" },
   { ...valid, state: "clicked" },
   { ...valid, durationMs: 3_600_001 },

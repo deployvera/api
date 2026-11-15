@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import sql from "../config/db.js";
 import redisClient from "../config/redis.js";
+import { grantUnlockToken } from "./admin-unlock-grant.js";
 import { issueLoginChallenge, consumeLoginChallenge } from "./login-challenge.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import {
@@ -186,6 +187,9 @@ export async function consumeChallenge(token) {
  * Sebebi: giriş sırasındaki doğrulama, jetonu çalınan bir yöneticiyi
  * korumaz. Kilit kısa ömürlü ve yalnızca yönetim uçlarında geçerli.
  */
+export function grantUnlock(userId) {
+  // Canlı kilit varsa jeton değişmez (iki sekmeli yönetici düşmesin); bkz. admin-unlock-grant.js.
+  return grantUnlockToken(redisClient, unlockKey(userId), UNLOCK_TTL_SECONDS);
 }
 
 export async function checkUnlock(userId, token) {
