@@ -9,11 +9,33 @@ function parseTargets(value) {
   }
 }
 
+const UUID_PATTERN = /^[a-z0-9]+$/i;
+const REPO_PATTERN = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
+
+/**
+ * Bir depo için hedefler: "uuid", ["uuid", ...] ya da
+ * { uuid, paths: ["adminer/"] }. `paths` verilen hedef yalnız o yollara
+ * dokunan push'ta deploy edilir (aynı depodan derlenen yan uygulamalar).
+ */
+function targetEntries(value) {
+  const list = Array.isArray(value) ? value : [value];
+  return list.flatMap((entry) => {
+    if (typeof entry === "string") return UUID_PATTERN.test(entry) ? [{ uuid: entry, paths: [] }] : [];
+    if (!entry || typeof entry !== "object" || !UUID_PATTERN.test(String(entry.uuid ?? ""))) return [];
+    const paths = Array.isArray(entry.paths)
+      ? entry.paths.filter((path) => typeof path === "string" && path.length > 0 && !path.startsWith("/"))
+      : [];
+    return [{ uuid: entry.uuid, paths }];
+  });
+}
+
 export function configuredInfrastructureTargets(
   targets = parseTargets(process.env.GITHUB_DEPLOY_WEBHOOK_TARGETS),
   branch = String(process.env.GITHUB_DEPLOY_BRANCH || "main"),
 ) {
   return Object.entries(targets)
+    .filter(([fullName]) => REPO_PATTERN.test(fullName))
+    .flatMap(([fullName, value]) => targetEntries(value).map((entry) => ({ fullName, branch, ...entry })));
 }
 
 const ACTIVE_DEPLOYMENT_STATUSES = new Set(["queued", "in_progress", "running"]);
@@ -65,12 +87,29 @@ export function pushCoordinates(payload) {
   return { fullName, branch, installationId };
 }
 
+/** Push gövdesindeki commit'lerde değişen dosya yolları. */
+export function pushChangedFiles(payload) {
+  const commits = Array.isArray(payload?.commits) ? payload.commits : [];
+  return commits.flatMap((commit) => ["added", "modified", "removed"]
+    .flatMap((kind) => (Array.isArray(commit?.[kind]) ? commit[kind] : [])))
+    .filter((file) => typeof file === "string");
+}
+
 /**
  * DeployVera'nın müşteri deployment tablosunda bulunmayan kendi kontrol
+ * düzlemi uygulamaları için geriye uyumlu hedefler. Müşteri projeleri dinamik
  * veritabanı eşleşmesini kullanır; bu liste yalnız eşleşme yoksa çağrılır.
+ * Yol filtresi olan hedef yalnız ilgili dosyalar değiştiyse döner.
  */
+export function configuredInfrastructureTargetsForPush(
   push,
+  changedFiles = [],
   targets = parseTargets(process.env.GITHUB_DEPLOY_WEBHOOK_TARGETS),
   branch = String(process.env.GITHUB_DEPLOY_BRANCH || "main"),
 ) {
+  if (!push || push.branch !== branch) return [];
+  return targetEntries(targets[push.fullName])
+    .filter((entry) => entry.paths.length === 0
+      || changedFiles.some((file) => entry.paths.some((path) => file.startsWith(path))))
+    .map((entry) => entry.uuid);
 }

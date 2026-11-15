@@ -3,6 +3,8 @@ import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   configuredInfrastructureTargets,
+  configuredInfrastructureTargetsForPush,
+  pushChangedFiles,
   deploymentHistoryContainsCommit,
   pushCoordinates,
   verifyGitHubWebhookSignature,
@@ -51,6 +53,7 @@ assert.deepEqual(
     },
     "main",
   ),
+  [{ fullName: "owner/api", branch: "main", uuid: "abc123", paths: [] }],
 );
 assert.equal(
   pushCoordinates({ ref: "refs/tags/v1", repository: { full_name: "example-org/host-api" }, installation: { id: 1 } }),
@@ -69,8 +72,36 @@ assert.equal(
 );
 
 const infrastructure = { "example-org/host-api": "fake00000000000000000002" };
+assert.deepEqual(
+  configuredInfrastructureTargetsForPush({ fullName: "example-org/host-api", branch: "main" }, [], infrastructure),
+  ["fake00000000000000000002"],
 );
+assert.deepEqual(
+  configuredInfrastructureTargetsForPush({ fullName: "example-org/host-api", branch: "feature" }, [], infrastructure),
+  [],
 );
+assert.deepEqual(
+  configuredInfrastructureTargetsForPush({ fullName: "customer/project", branch: "main" }, [], infrastructure),
+  [],
+);
+
+// Aynı depodan derlenen yan uygulama: yalnız kendi klasörü değiştiyse deploy.
+const withTools = {
+  "example-org/host-api": ["apiuuid", { uuid: "dbtools", paths: ["adminer/"] }, { uuid: "bad uuid" }],
+};
+const hostPush = { fullName: "example-org/host-api", branch: "main" };
+assert.deepEqual(configuredInfrastructureTargetsForPush(hostPush, ["src/index.js"], withTools), ["apiuuid"]);
+assert.deepEqual(
+  configuredInfrastructureTargetsForPush(hostPush, ["adminer/launch.php", "src/index.js"], withTools),
+  ["apiuuid", "dbtools"],
+);
+assert.deepEqual(
+  configuredInfrastructureTargets(withTools, "main").map(({ uuid, paths }) => ({ uuid, paths })),
+  [{ uuid: "apiuuid", paths: [] }, { uuid: "dbtools", paths: ["adminer/"] }],
+);
+assert.deepEqual(
+  pushChangedFiles({ commits: [{ added: ["a"], modified: ["adminer/x"], removed: [] }, { modified: [1, "b"] }] }),
+  ["a", "adminer/x", "b"],
 );
 
 const authorizationMigration = readFileSync(
