@@ -1414,6 +1414,7 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+  try {
     const grant = await mfa.consumeChallenge(req.body.challengeToken);
     const { userId } = grant;
     await mfa.verify(userId, req.body.code);
