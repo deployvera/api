@@ -1,3 +1,4 @@
+import { adminerConnectionFromCoolify, managedDatabaseProviderStatus, managedDatabaseRemovalAllowed, managedDatabaseUri, MANAGED_ENGINES } from "./managed-database.js";
 
 const connection = adminerConnectionFromCoolify({
   database_type: "standalone-postgresql",
@@ -67,6 +68,22 @@ let threw = false;
 try { managedDatabaseUri({ row: { ...base, engine: "REDIS" }, password: "" }); } catch { threw = true; }
 if (!threw) { console.error("✗ parolasız Redis adresi üretildi"); process.exit(1); }
   console.error("✗ yönetilen motor tablosu beklenen değerlerde değil");
+  process.exit(1);
+}
+
+// Removal rules: a single delete needs an active, paid-up service; deleting a whole service's resources
+// happens after it was cancelled (the delete route requires CANCELLED) and must not be blocked.
+const removal = (status, overdue = false) => ({ service_status: status, service_payment_overdue: overdue });
+if (
+  !managedDatabaseRemovalAllowed(removal("ACTIVE")) ||
+  managedDatabaseRemovalAllowed(removal("ACTIVE", true)) ||
+  managedDatabaseRemovalAllowed(removal("CANCELLED")) ||
+  !managedDatabaseRemovalAllowed(removal("CANCELLED"), { forServiceDeletion: true }) ||
+  !managedDatabaseRemovalAllowed(removal("CANCELLED", true), { forServiceDeletion: true }) ||
+  managedDatabaseRemovalAllowed(removal("ACTIVE"), { forServiceDeletion: true }) ||
+  managedDatabaseRemovalAllowed(removal("TERMINATED"), { forServiceDeletion: true })
+) {
+  console.error("✗ yönetilen veritabanı silme koşulları beklenen gibi değil");
   process.exit(1);
 }
 

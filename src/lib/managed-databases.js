@@ -12,6 +12,7 @@ import {
   adminerConnectionFromCoolify,
   DATABASE_SESSION_TOOLS,
   managedAdminAccessProblem,
+  managedDatabaseRemovalAllowed,
   managedDatabaseProviderStatus,
   managedDatabaseUri,
   MANAGED_ENGINES,
@@ -475,6 +476,7 @@ export async function controlManagedDatabase(userId, id, action) {
   }
 }
 
+export async function removeManagedDatabase(userId, id, { forServiceDeletion = false } = {}) {
   const row = await findOwn(userId, id);
   if (serviceResourcePoolMutationsBlocked(row)) {
     throw new ManagedDatabaseError(
@@ -485,6 +487,7 @@ export async function controlManagedDatabase(userId, id, action) {
   const serviceLockToken = await acquireServiceMutationLock(row.service_id);
   try {
     const current = await findOwn(userId, id);
+    if (!managedDatabaseRemovalAllowed(current, { forServiceDeletion })) {
       throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
     }
     if (serviceResourcePoolMutationsBlocked(current)) {
@@ -509,6 +512,7 @@ export async function removeAllManagedDatabasesForService(userId, serviceId) {
   const rows = await withUser(userId, (tx) => tx`
     SELECT id FROM managed_databases WHERE service_id = ${serviceId}
   `);
+  for (const row of rows) await removeManagedDatabase(userId, row.id, { forServiceDeletion: true });
 }
 
 export async function stopAllManagedDatabasesForService(userId, serviceId) {

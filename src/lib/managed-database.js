@@ -167,3 +167,11 @@ export function managedDatabaseProviderStatus(value, createdAt = null, now = Dat
   if (status.includes("exited") || status.includes("stopped")) return "STOPPED";
   return "PROVISIONING";
 }
+
+/** A database may be removed while its service is paid up (ACTIVE) or, when the whole service's
+ *  resources are being deleted, after the service was cancelled. The service delete route requires
+ *  CANCELLED first, so it must not be blocked by the ACTIVE-only rule of a single-database delete. */
+export function managedDatabaseRemovalAllowed(row, { forServiceDeletion = false } = {}) {
+  if (forServiceDeletion) return row?.service_status === "CANCELLED";
+  return row?.service_status === "ACTIVE" && !row?.service_payment_overdue;
+}
