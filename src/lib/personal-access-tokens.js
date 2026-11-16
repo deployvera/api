@@ -4,6 +4,8 @@ import crypto from "crypto";
  * Kişisel erişim anahtarı (PAT) — ajan erişimi (Claude Code, Cursor, MCP).
  *
  * Biçim: `dvp_` + 43 karakter base64url (32 rastgele bayt). Yalnız oluşturulurken
+ * bağlamak/kaldırmak (her zaman onayla) için kullanılır. Hizmet satın alma/oluşturma, faturalama,
+ * yasal onay, hesap ve yönetim uçları ASLA izin listesinde değildir.
  */
 
 export const PAT_PREFIX = "dvp_";
@@ -67,6 +69,17 @@ const ALLOWLIST = new Map([
   // Yönetilen veritabanı görünürlüğü (salt okunur): bağlantı/oturum/parola rotaları ASLA listeye eklenmez.
   ["GET /services/:id/managed-databases", "read"],
   ["GET /managed-databases/:id/logs", "read"],
+  // Depo listeleri (yanıt yalnız ad/adres/dal/gizlilik; belirteç ve kurulum kimlikleri süzülür).
+  ["GET /github/repositories", "read"],
+  ["GET /gitlab/repositories", "read"],
+  ["GET /gitea/repositories", "read"],
+  // Salt okunur canlı DNS yoklaması (bağlı alan adının her adı yönetilen adrese yönleniyor mu).
+  ["POST /domains/connections/:deploymentId/check", "read"],
+  // Proje oluşturma ve alan adı: onay zorunludur (agent-approvals.js); hizmet satın alma burada YOK.
+  ["POST /services/:id/deployments", "deploy"],
+  ["POST /deployments/:id/domain/verification", "deploy"],
+  ["PATCH /deployments/:id/domain", "deploy"],
+  ["DELETE /deployments/:id/domain", "deploy"],
   ["POST /deployments/:id/deploy", "deploy"],
   ["POST /deployments/:id/repository-commits/:sha/deploy", "deploy"],
   ["POST /deployments/:id/builds/:buildId/cancel", "deploy"],

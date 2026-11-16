@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { safeRepoUrl } from "./agent-project-tools.js";
 
 /**
  * Riskli işlem onayı (adım-yukarı): PAT ve OAuth erişim jetonları için.
@@ -12,6 +13,10 @@ export const APPROVAL_HEADER = "x-deployvera-approval";
 const ALWAYS = new Map([
   ["POST /deployments/:id/builds/:buildId/rollback", "rollback"],
   ["DELETE /deployments/:id/envs/:envUuid", "delete_env"],
+  // Proje oluşturma kota/kaynak tüketir; alan adı değişikliği canlı yönlendirmeyi değiştirir.
+  ["POST /services/:id/deployments", "create_project"],
+  ["PATCH /deployments/:id/domain", "set_domain"],
+  ["DELETE /deployments/:id/domain", "remove_domain"],
 ]);
 const DEPLOY = new Map([
   ["POST /deployments/:id/deploy", "deploy"],
@@ -63,8 +68,32 @@ export async function resolveEnvKey(userId, deploymentId, envUuid, listEnvFn) {
 
 const ENV_KEY_SAFE = /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/;
 
+const BRANCH_SAFE = /^[a-z0-9][a-z0-9._/-]{0,99}$/i;
+const DOMAIN_SAFE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i;
+
+/**
+ * Ortam değişkeni adı (değer ASLA değil). Çözülemezse kısa uuid'ye döner.
+ * create_project: projectName = hizmet adı; extra.repoUrl/branch/appName. set_domain/remove_domain: extra.domain.
+ */
 export function describeAction(kind, params, projectName, extra = {}) {
   const envName = ENV_KEY_SAFE.test(String(extra.envKey ?? "")) ? extra.envKey : "";
+  const repo = safeRepoUrl(extra.repoUrl);
+  const branch = BRANCH_SAFE.test(String(extra.branch ?? "")) ? extra.branch : "";
+  const domain = DOMAIN_SAFE.test(String(extra.domain ?? "")) ? String(extra.domain).toLowerCase() : "";
+  if (kind === "create_project") {
+    const appName = typeof extra.appName === "string" && extra.appName && extra.appName.length <= 80 && !/[\u0000-\u001f\u007f]/.test(extra.appName) ? extra.appName : "";
+    return {
+      kind, projectName: projectName || "",
+      detail: `"${projectName || "Hizmet"}" hizmetinde ${repo || "belirtilen depo"} deposundan${branch ? ` (dal: ${branch})` : ""}${appName ? ` "${appName}" adlı` : ""} yeni bir proje oluşturulacak`,
+      ...(repo ? { repoUrl: repo } : {}), ...(branch ? { branch } : {}),
+    };
+  }
+  if (kind === "set_domain") {
+    return { kind, projectName: projectName || "", detail: `${domain || "Özel alan adı"} alan adı projeye bağlanacak (canlı yönlendirme değişir)`, ...(domain ? { domain } : {}) };
+  }
+  if (kind === "remove_domain") {
+    return { kind, projectName: projectName || "", detail: `${domain || "Özel"} alan adı projeden kaldırılacak (adres yönetilen adrese döner)`, ...(domain ? { domain } : {}) };
+  }
   const detail = {
     delete_env: `${envName || short(params.envUuid)} ortam değişkeni silinecek`,
     deploy: "Yeni bir dağıtım başlatılacak",

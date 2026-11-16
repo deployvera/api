@@ -1,10 +1,17 @@
 import { Router } from "express";
 import { normalizeRoutePattern } from "./personal-access-tokens.js";
 import { panelBase } from "./agent-oauth.js";
+import { normalizeCustomDomain } from "./custom-domains.js";
 import {
 } from "./agent-approvals.js";
 import {
+  consumeApproval, createApproval, decideApproval, findDeploymentTarget, findProjectName, findServiceLabel, getApproval, listApprovals,
 } from "./agent-approvals-store.js";
+
+// Onay sayfasında gösterilen alan adı: doğrulama ön katmanı zaten geçerli olduğunu denetledi; kanonik biçime çevrilir.
+function normalizeDomainForDisplay(value) {
+  try { return normalizeCustomDomain(value); } catch { return ""; }
+}
 
 const denyBody = (code) => ({
   status: code === "APPROVAL_PENDING" ? "Approval is still pending" : "Approval is not valid for this request",
@@ -28,7 +35,27 @@ export async function requireApproval(req, res, next) {
       const verdict = await consumeApproval({ userId: req.user.id, tokenId: req.pat.id, id: supplied, fingerprint });
       return verdict.ok ? next() : res.status(403).json(denyBody(verdict.code));
     }
+    let projectName;
+    const extra = {};
+    if (kind === "create_project") {
+      // :id burada hizmet kimliğidir; onay sayfası hizmet adını, depoyu ve dalı gösterir.
+      projectName = await findServiceLabel(req.user.id, req.params.id);
+      Object.assign(extra, { repoUrl: req.body?.repoUrl, branch: req.body?.branch ?? "main", appName: req.body?.name });
+    } else if (kind === "set_domain" || kind === "remove_domain") {
+      const target = await findDeploymentTarget(req.user.id, req.params.id);
+      projectName = target ? target.name : null;
+      extra.domain = kind === "set_domain" ? req.body?.domain : target?.customDomain;
+      if (kind === "set_domain" && typeof req.body?.domain === "string") extra.domain = normalizeDomainForDisplay(req.body.domain);
+    } else {
+      projectName = await findProjectName(req.user.id, req.params.id);
+      if (kind === "delete_env") extra.envKey = await resolveEnvKey(req.user.id, req.params.id, req.params.envUuid);
+    }
     if (projectName === null) return res.status(404).json({ status: "Not found" });
+    // Bağlı alan adı yokken kaldırma için onay istenmez.
+    if (kind === "remove_domain" && !extra.domain) {
+      return res.status(409).json({ status: "No custom domain is connected", code: "CUSTOM_DOMAIN_NOT_CONNECTED" });
+    }
+    const action = describeAction(kind, req.params, projectName, extra);
     const created = await createApproval({
       userId: req.user.id,
       token: { id: req.pat.id, kind: req.pat.kind || "pat", label: req.pat.label },

@@ -63,8 +63,11 @@ claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
 
 | Tool | Scope | What it does |
 |------|-------|--------------|
+| `list_services` | read | Your own services with plan, status, app quota, apps used and free slots. Shared services are not included |
+| `list_repositories` | read | Repositories you can deploy from connected GitHub/GitLab (and Gitea where enabled): provider, full name, URL, default branch, private flag. No tokens |
 | `list_projects` | read | Projects with status, live URL, repo/branch, last build |
 | `get_project` | read | Details, latest build, and whether the live commit is behind the branch |
+| `check_domain` | read | Whether a custom domain is attached and whether each name currently points to the project (live DNS lookup) |
 | `get_build` | read | Build status (latest by default); `wait_seconds` (0-120) polls every 5 s until it ends |
 | `list_databases` | read | Managed databases (id, name, engine, status, project). Never connection details or credentials |
 | `get_database_logs` | read | Tail (default 100, max 500) of a managed database's sanitized operational log |
@@ -74,7 +77,13 @@ claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
 | `delete_env_var` | env | Delete by key; always needs approval, optional `approval_id` |
 | `deploy` | deploy | Deploy the branch head, or a specific `commit_sha`; returns the build id; optional `approval_id` |
 | `cancel_build` | deploy | Cancel a queued or running build |
+| `create_project` | deploy | Create a project in one of your own services from a Git repository (`service_id`, `repo_url`, `source`, `branch`; optional `name`, `port`, `build_method`, `root_directory`); always needs approval. No env values: use `set_env_vars` afterwards |
+| `start_domain_verification` | deploy | Returns the DNS records (TXT ownership challenge plus CNAME/A) the user must create for a custom domain; changes no routing, no approval |
+| `set_domain` | deploy | Attaches the domain once DNS is verified (otherwise an error to retry after propagation); always needs approval |
+| `remove_domain` | deploy | Detaches the custom domain; always needs approval |
 | `check_approval` | read | Status of an approval request (pending, approved, denied, expired, used) |
+
+New project and domain: `list_services` (a service with a free slot; ordering a plan stays in the panel) -> `list_repositories` -> `create_project` (approval) -> `set_env_vars` -> `deploy` / `get_build` -> `start_domain_verification` -> create the DNS records -> `set_domain` (approval) -> `check_domain`.
 
 Typical flow after pushing code: `deploy`, then `get_build` with `wait_seconds=120`. If it fails: `explain_build_failure`, fix, push, repeat.
 

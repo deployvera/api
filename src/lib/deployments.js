@@ -2338,6 +2338,9 @@ export async function prepareCustomDomainVerification(userId, deploymentId, inpu
 // `ownershipProven` yalnızca sunucu içi çağrılar içindir (kayıt aracısından
 // alınan alan adları); HTTP gövdesinden asla okunmaz. TXT kontrolünü atlar,
 // yönlendirme DNS'i yine doğrulanır.
+// `dryRun` (ajan onayı öncesi ön kontrol): sahiplik TXT'si ve yönlendirme DNS'i doğrulanır, hiçbir şey yazılmaz.
+// -> { dryRun: true, alreadyAttached, deployment }.
+export async function setCustomDomain(userId, deploymentId, input, { includeWww: requestedWww, ownershipProven = false, resolver, dryRun = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertCustomDomainEligible(deployment);
@@ -2348,6 +2351,7 @@ export async function prepareCustomDomainVerification(userId, deploymentId, inpu
   let includeWww;
   try {
     canonical = normalizeCustomDomain(input);
+    if (deployment.custom_domain === canonical) return dryRun ? { dryRun: true, alreadyAttached: true, deployment } : deployment;
     const rawChallenge = await redisClient.get(customDomainChallengeKey(userId, deploymentId));
     let challenge = null;
     try {
@@ -2381,6 +2385,7 @@ export async function prepareCustomDomainVerification(userId, deploymentId, inpu
     if (error instanceof CustomDomainError) throw new DeployError(error.code, error.message);
     throw error;
   }
+  if (dryRun) return { dryRun: true, alreadyAttached: false, deployment };
 
   const previous = deployment.custom_domain || null;
   const previousWww = rowIncludeWww(deployment);

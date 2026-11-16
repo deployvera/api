@@ -21,6 +21,7 @@ assert.equal(pat.agentTokensEnabled({}), false);
 assert.equal(pat.agentTokensEnabled({ AGENT_TOKENS_ENABLED: "true" }), true);
 assert.equal(pat.agentTokensEnabled({ AGENT_TOKENS_ENABLED: "1" }), false);
 
+// İzin listesi: sözleşmedeki rotalar, doğru kapsamla.
 const expected = {
   read: [
     ["GET", "/services"], ["GET", "/services/:id"], ["GET", "/deployments"], ["GET", "/deployments/status"],
@@ -29,10 +30,14 @@ const expected = {
     ["GET", "/deployments/:id/runtime-diagnosis"], ["GET", "/deployments/:id/commit-status"],
     ["GET", "/deployments/:id/repository-commits"], ["GET", "/deployments/:id/rollback-options"],
     ["GET", "/services/:id/managed-databases"], ["GET", "/managed-databases/:id/logs"],
+    ["GET", "/github/repositories"], ["GET", "/gitlab/repositories"], ["GET", "/gitea/repositories"],
+    ["POST", "/domains/connections/:deploymentId/check"],
   ],
   deploy: [
     ["POST", "/deployments/:id/deploy"], ["POST", "/deployments/:id/repository-commits/:sha/deploy"],
     ["POST", "/deployments/:id/builds/:buildId/cancel"], ["POST", "/deployments/:id/builds/:buildId/rollback"],
+    ["POST", "/services/:id/deployments"], ["POST", "/deployments/:id/domain/verification"],
+    ["PATCH", "/deployments/:id/domain"], ["DELETE", "/deployments/:id/domain"],
   ],
   env: [
     ["GET", "/deployments/:id/envs"], ["POST", "/deployments/:id/envs"], ["POST", "/deployments/:id/envs/bulk"],
@@ -50,7 +55,10 @@ for (const [scope, routes] of Object.entries(expected)) {
 }
 // İzin listesinde OLMAYAN uçlar (proje oluşturma, hesap, yönetim, yönetim anahtarları, yıkıcı uçlar).
 for (const [method, route] of [
+  ["POST", "/services"], ["POST", "/services/trial"], ["POST", "/services/free"], ["POST", "/services/internal-project"], ["PATCH", "/me"],
   ["GET", "/me"], ["GET", "/me/access-tokens"], ["POST", "/me/access-tokens"], ["DELETE", "/me/access-tokens/:id"],
+  ["DELETE", "/deployments/:id"], ["DELETE", "/services/:id"], ["PATCH", "/services/:id"], ["POST", "/account-domains"], ["POST", "/deployments/:id/domain"],
+  ["POST", "/domains/connections/:deploymentId"], ["POST", "/dns/auto-setup"], ["POST", "/account-domains/:id/assign"],
   ["GET", "/deployments/:id/builds/:buildId/resource-usage"], ["PUT", "/deployments/:id/envs"],
   ["GET", "/deployments/:id/preview-auth"], ["POST", "/deployments/:id/workspace"],
   ["GET", "/managed-databases"], ["POST", "/services/:id/managed-databases"], ["DELETE", "/managed-databases/:id"],
@@ -173,6 +181,17 @@ console.log("✓ PAT: biçim, izin listesi, kapsam, bayrak, kapalı-başarısız
   assert.equal(f("GET", "/api/deployments/abc/builds/b/resource-usage", ["read"]).code, "PAT_ROUTE_NOT_ALLOWED");
   assert.equal(f("GET", "/api/admin/users", ["read"]).code, "PAT_ROUTE_NOT_ALLOWED");
   assert.equal(f("GET", "/api/services/abc/../x", ["read"]).code, "PAT_ROUTE_NOT_ALLOWED");
+  // Proje oluşturma + alan adı: deploy kapsamı; hizmet oluşturma/satın alma ve hesap alan adları kapalı
+  assert.equal(f("POST", "/api/services/abc/deployments", ["read"]).code, "PAT_SCOPE_MISSING");
+  assert.equal(f("POST", "/api/services/abc/deployments", ["read", "deploy"]).ok, true);
+  assert.equal(f("PATCH", "/api/deployments/abc/domain", ["read", "env"]).code, "PAT_SCOPE_MISSING");
+  assert.equal(f("DELETE", "/api/deployments/abc/domain", ["read", "deploy"]).ok, true);
+  assert.equal(f("GET", "/api/github/repositories", ["read"]).ok, true);
+  assert.equal(f("POST", "/api/domains/connections/abc/check", ["read"]).ok, true);
+  assert.equal(f("POST", "/api/services", ["read", "deploy", "env"]).code, "PAT_ROUTE_NOT_ALLOWED");
+  assert.equal(f("POST", "/api/account-domains", ["read", "deploy", "env"]).code, "PAT_ROUTE_NOT_ALLOWED");
+  assert.equal(f("GET", "/api/github/status", ["read", "deploy", "env"]).code, "PAT_ROUTE_NOT_ALLOWED");
+  assert.equal(f("POST", "/api/deployments/inspect-repository", ["read", "deploy", "env"]).code, "PAT_ROUTE_NOT_ALLOWED");
 }
 // Rota çözülmeden çağrıldığında (router.use) yalnız ön süzgeç; hız sınırı çalışmaz, son geçiş kesin karar verir
 {

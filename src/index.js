@@ -28,6 +28,8 @@ import crypto from "crypto";
 import sql from "./config/db.js";
 import { createOauthPublicRouter, createAgentOAuthSessionRouter } from "./lib/agent-oauth-routes.js";
 import { requireApproval, createApprovalsRouter } from "./lib/agent-approvals-routes.js";
+import { createAgentProjectGuards } from "./lib/agent-project-routes.js";
+import { publicRepositories, publicServiceRow } from "./lib/agent-project-tools.js";
 import { patStore, listActiveTokens, createToken, revokeToken } from "./lib/pat-store.js";
 import {
   agentTokensEnabled, isPatCandidate, validateCreateInput, publicAccessToken, stripEnvValues, stripDatabaseSecrets,
@@ -2425,8 +2427,6 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
     return res.sendStatus(200);
   }
 
-  if (body.iyziEventType !== "CHECKOUT_FORM_AUTH" || !body.token) {
-    return res.sendStatus(200);
   }
 
   try {
@@ -2953,7 +2953,14 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   }
 });
 
+// Depo listeleri yalnız jetonlarda sınırlanır (sağlayıcı API'sini taramak pahalı); panel akışı değişmez.
+const agentRepoListLimiter = rateLimit({ name: "agent-repo-list", max: 30, windowSeconds: 60, keyFrom: (req) => req.user.id });
+const limitTokenRepoList = (req, res, next) => (req.pat ? agentRepoListLimiter(req, res, next) : next());
+const patRepos = (req, repositories) => (req.pat ? publicRepositories(repositories) : repositories);
+
+router.get("/github/repositories", requireAuth, requirePrivilegedAccountUnlock, limitTokenRepoList, async (req, res) => {
   try {
+    res.json({ status: "ok", repositories: patRepos(req, await github.listRepositories(req.user.id)) });
   } catch (error) {
     githubErrorResponse(res, error);
   }
@@ -2996,7 +3003,9 @@ router.get("/gitlab/callback", gitlabCallbackLimiter, async (req, res) => {
   }
 });
 
+router.get("/gitlab/repositories", requireAuth, requirePrivilegedAccountUnlock, limitTokenRepoList, async (req, res) => {
   try {
+    res.json({ status: "ok", repositories: patRepos(req, await gitlab.listRepositories(req.user.id)) });
   } catch (error) {
     gitlabErrorResponse(res, error);
   }
@@ -3069,8 +3078,11 @@ router.get("/gitea/callback", giteaCallbackLimiter, async (req, res) => {
   }
 });
 
+router.get("/gitea/repositories", requireAuth, requireGiteaConnector, limitTokenRepoList, async (req, res) => {
+  try { res.json({ status: "ok", repositories: patRepos(req, await giteaOAuth.listRepositories(req.user.id, {
     category: req.query.category === "public" ? "public" : "account",
     search: typeof req.query.q === "string" ? req.query.q.slice(0, 100) : "",
+  })) }); }
   catch (error) { giteaOAuthErrorResponse(res, error); }
 });
 
@@ -3167,6 +3179,18 @@ async function tryAutoAssignAccountSubdomain(userId, deployment, requested) {
   }
 }
 
+// Jeton istekleri için proje oluşturma/alan adı ön katmanları (onaydan ÖNCE; bkz. agent-project-routes.js).
+const { tokenCreateGuard, tokenDomainGuard, tokenDomainBodyGuard } = createAgentProjectGuards({
+  findService,
+  countDeployments: async (userId, serviceId) => (await withUser(userId, (tx) => tx`SELECT count(*)::int AS count FROM deployments WHERE service_id = ${serviceId}`))[0].count,
+  setCustomDomain,
+  deployErrorResponse,
+  resourceUserId,
+});
+// Jeton yanıtlarında sağlayıcı iç alanları (Coolify kimlikleri, webhook gizli özeti) çıkarılır.
+const patDeployment = (req, deployment) => (req.pat ? stripInternalDeploymentFields(deployment) : deployment);
+
+router.post("/services/:id/deployments", requireAuth, requirePrivilegedAccountUnlock, deploymentCreateLimiter, reqBody(["repoUrl"]), tokenCreateGuard, requireApproval, async (req, res) => {
   let idempotencyClaim = null;
   try {
     idempotencyClaim = await claimIdempotencyRequest(
@@ -3179,8 +3203,11 @@ async function tryAutoAssignAccountSubdomain(userId, deployment, requested) {
       return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
     }
     let deployment = await createDeployment(resourceUserId(req), req.params.id, req.body);
+    // Jeton: hesap alan adından otomatik alt alan adı atanmaz (yönlendirme yalnız set_domain onayıyla değişir).
+    deployment = await tryAutoAssignAccountSubdomain(resourceUserId(req), deployment, req.pat ? null : req.body?.accountSubdomain);
     const body = {
       status: firstBuild.buildStarted ? "Deployment created and build started" : "Deployment created",
+      deployment: patDeployment(req, firstBuild.deployment),
       buildStarted: firstBuild.buildStarted,
       ...(firstBuild.buildStartError ? { buildStartError: firstBuild.buildStartError } : {}),
     };
@@ -3323,6 +3350,7 @@ router.put("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAcco
 
   try {
     const deployment = await setCustomDomain(resourceUserId(req), req.params.id, req.body.domain, { includeWww: req.body.includeWww });
+    res.json({ status: "Custom domain updated", deployment: patDeployment(req, deployment) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -3465,6 +3493,7 @@ router.post("/dns/check", requireAuth, dnsCheckLimiter, reqBody(["target"]), asy
 
   try {
     const deployment = await removeCustomDomain(resourceUserId(req), req.params.id);
+    res.json({ status: "Custom domain removed", deployment: patDeployment(req, deployment) });
   } catch (error) {
     deployErrorResponse(res, error);
   }

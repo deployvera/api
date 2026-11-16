@@ -134,6 +134,13 @@ assert.equal(approvalKindFor({ method: "POST", pattern: "/deployments/:id/deploy
 assert.equal(approvalKindFor({ method: "POST", pattern: "/deployments/:id/deploy", requireDeployApproval: true }), "deploy");
 assert.equal(approvalKindFor({ method: "POST", pattern: "/deployments/:id/repository-commits/:sha/deploy", requireDeployApproval: true }), "deploy_commit");
 assert.equal(approvalKindFor({ method: "GET", pattern: "/deployments/:id", requireDeployApproval: true }), null);
+// Proje oluşturma ve alan adı: jeton ayarından bağımsız HER ZAMAN onay; doğrulama başlatma ve okumalar onaysız
+assert.equal(approvalKindFor({ method: "POST", pattern: "/services/:id/deployments" }), "create_project");
+assert.equal(approvalKindFor({ method: "PATCH", pattern: "/deployments/:id/domain" }), "set_domain");
+assert.equal(approvalKindFor({ method: "DELETE", pattern: "/deployments/:id/domain" }), "remove_domain");
+assert.equal(approvalKindFor({ method: "POST", pattern: "/deployments/:id/domain/verification" }), null);
+assert.equal(approvalKindFor({ method: "POST", pattern: "/domains/connections/:deploymentId/check" }), null);
+assert.equal(approvalKindFor({ method: "GET", pattern: "/github/repositories" }), null);
 assert.match(describeAction("rollback", { buildId: "abcdef123456" }, "api").detail, /abcdef12/);
 {
   const uuid = "abcdef1234567890";
@@ -146,6 +153,17 @@ assert.match(describeAction("rollback", { buildId: "abcdef123456" }, "api").deta
   assert.equal(await resolveEnvKey("u", "d", uuid, async () => { throw new Error("boom"); }), null);
   const d = describeAction("delete_env", { envUuid: uuid }, "api", { envKey: await resolveEnvKey("u", "d", uuid, lookup) });
   assert.ok(!JSON.stringify(d).includes("secret"), "değer sızmaz");
+  // create_project: hizmet adı + depo + dal onay sayfasında görünür; kimlik bilgisi/sorgu içeren adres atılır
+  const c = describeAction("create_project", { id: "s1" }, "Starter", { repoUrl: "https://github.com/acme/api", branch: "main", appName: "api" });
+  assert.equal(c.kind, "create_project"); assert.equal(c.projectName, "Starter");
+  assert.match(c.detail, /Starter/); assert.match(c.detail, /github\.com\/acme\/api/); assert.match(c.detail, /dal: main/);
+  assert.equal(c.repoUrl, "https://github.com/acme/api"); assert.equal(c.branch, "main");
+  const evil = describeAction("create_project", { id: "s1" }, "Starter", { repoUrl: "https://user:tok@github.com/acme/api?x=1", branch: "bad branch;" });
+  assert.ok(!JSON.stringify(evil).includes("tok")); assert.equal(evil.repoUrl, undefined); assert.equal(evil.branch, undefined);
+  const sd = describeAction("set_domain", { id: "d1" }, "web", { domain: "Example.COM" });
+  assert.equal(sd.domain, "example.com"); assert.match(sd.detail, /example\.com/); assert.equal(sd.projectName, "web");
+  assert.equal(describeAction("remove_domain", { id: "d1" }, "web", { domain: "x y" }).domain, undefined);
+  assert.match(describeAction("remove_domain", { id: "d1" }, "web", { domain: "example.com" }).detail, /example\.com/);
 }
 
 const future = new Date(Date.now() + 60000).toISOString();
