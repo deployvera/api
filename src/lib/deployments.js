@@ -2089,6 +2089,11 @@ function assertBuildSettingsTarget(deployment) {
 }
 
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new DeployError("BUILD_SETTINGS_INVALID", "Ayarlar geçersiz");
+  if (!BUILD_PACKS.has(currentBuildPack) || currentBuildPack === "dockercompose") throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Bu derleme yöntemi panelden düzenlenemiyor");
+  // Derleme yöntemi yalnız otomatik (Nixpacks/Railpack) ile Dockerfile arasında değiştirilebilir.
+  // Statik paket ve Compose ayrı akışlardır; istemci yöntemi göndermezse mevcut yöntem korunur.
+  const switchable = new Set(["nixpacks", "railpack", "dockerfile"]);
+  if (buildPack !== currentBuildPack && !(switchable.has(buildPack) && switchable.has(currentBuildPack))) throw new DeployError("BUILD_PACK_CHANGE_UNSUPPORTED", "Derleme yöntemi bu şekilde değiştirilemiyor");
   if (typeof input.isStatic !== "boolean") throw new DeployError("BUILD_SETTINGS_INVALID", "Statik site seçimi geçersiz");
   const isStatic = input.isStatic;
   if (isStatic && !STATIC_BUILD_PACKS.has(buildPack)) throw new DeployError("STATIC_BUILD_PACK_INVALID", "Statik site modu bu derleme yönteminde desteklenmiyor");
@@ -2098,6 +2103,7 @@ function assertBuildSettingsTarget(deployment) {
   const phpVersion = input.phpVersion === "keep" ? "keep" : normalizePhpVersion(input.phpVersion);
   const pythonVersion = input.pythonVersion === "keep" ? "keep" : normalizePythonVersion(input.pythonVersion);
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP uygulaması için statik site modunu kapatın");
+  return { buildPack, buildPackChanged: buildPack !== currentBuildPack, port, isStatic, nodeVersion: nodeVersion || "auto", phpVersion: phpVersion || "auto", pythonVersion: pythonVersion || "auto",
     ...sourceLocationFor(input, buildPack),
     installCommand: normalizeBuildCommand(input.installCommand, "installCommand") || "",
     buildCommand: normalizeBuildCommand(input.buildCommand, "buildCommand") || "",
@@ -2118,6 +2124,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
   const lock = await acquireServiceMutationLocks([deployment.service_id]);
+  let slot = false, restoreAuto = false, before = null, envs = [], application = null, changed = false, buildPackChanged = false;
   try {
     await acquireBuildSlot(userId, deploymentId); slot = true;
     const migration = await findSourceMigration(userId, deploymentId);
@@ -2125,6 +2132,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
     [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
     if (application.settings?.is_container_label_readonly_enabled === false) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel proxy yapılandırması panelden düzenlenemiyor");
     before = settingsFromProvider(application, envs);
+    buildPackChanged = settings.buildPackChanged;
     if (application.settings?.is_auto_deploy_enabled === true) { await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, false); restoreAuto = true; }
     const history = await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
     const builds = Array.isArray(history) ? history : history?.deployments || [];
@@ -2135,6 +2143,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
     }
     const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
     const confirmed = settingsFromProvider(confirmedApplication, confirmedEnvs);
+    if (confirmed.buildPack !== settings.buildPack || confirmed.port !== settings.port || confirmed.isStatic !== settings.isStatic ||
         ["installCommand", "buildCommand", "startCommand"].some(key => confirmed[key].trim() !== settings[key]) ||
         ["baseDirectory", "dockerfileLocation"].some(key => settings[key] !== undefined && confirmed[key] !== settings[key]) ||
       throw new DeployError("BUILD_SETTINGS_NOT_APPLIED", "Sağlayıcı ayarları doğrulanamadı; ayarları yenileyip kontrol edin");
@@ -2144,6 +2153,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
   } catch (error) {
     if (changed && before) {
       try {
+        await coolify.setApplicationBuildSettings(deployment.coolify_app_uuid, { ...before, buildPackChanged }, application.fqdn);
         const now = await coolify.listEnvs(deployment.coolify_app_uuid);
           const previous = envs.find(env => !env.is_preview && env.key === key);
           if (previous) await coolify.setEnv(deployment.coolify_app_uuid, key, previous.value);

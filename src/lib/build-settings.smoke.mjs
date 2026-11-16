@@ -88,3 +88,14 @@ r=await scenario({wrongOwner:true});assert.equal(r.error.code,'DEPLOYMENT_NOT_FO
 r=await scenario({activeBuild:true});assert.equal(r.error.code,'BUILD_IN_PROGRESS');assert.ok(!r.calls.includes('settings'));assert.ok(r.calls.includes('auto:true'));
 r=await scenario({failVersion:true});assert.equal(r.port,3000);assert.equal(r.app.start_command,r.original.start_command);assert.equal(r.envs.find(e=>e.key==='NIXPACKS_NODE_VERSION').value,'20');assert.equal(r.envs.find(e=>e.key==='NIXPACKS_PHP_VERSION').value,'8.2');
 console.log('✓ build settings validation, owner/build guards, ignored privileged fields, readback, automatic PHP pins and rollback');
+
+// Build method switch: only automatic (Nixpacks/Railpack) <-> Dockerfile; omitted pack keeps the current one.
+const switchInput={...monoInput,nodeVersion:'keep',phpVersion:'keep',pythonVersion:'keep'};
+assert.equal(normalize(switchInput,'nixpacks').buildPack,'nixpacks');assert.equal(normalize(switchInput,'nixpacks').buildPackChanged,false);
+const toDocker=normalize({...switchInput,buildPack:'dockerfile'},'nixpacks');assert.equal(toDocker.buildPack,'dockerfile');assert.equal(toDocker.buildPackChanged,true);
+assert.equal(normalize({...switchInput,buildPack:'railpack'},'nixpacks').buildPack,'railpack');
+assert.throws(()=>normalize({...switchInput,buildPack:'dockerfile',isStatic:true,publishDirectory:'/dist'},'nixpacks'),{code:'STATIC_BUILD_PACK_INVALID'});
+assert.throws(()=>normalize({...switchInput,buildPack:'dockerfile',nodeVersion:'22'},'nixpacks'),{code:'BUILD_SETTINGS_UNSUPPORTED'});
+for(const pack of ['static','dockercompose','unknown','']) assert.throws(()=>normalize({...switchInput,buildPack:pack},'nixpacks'),{code:'BUILD_PACK_CHANGE_UNSUPPORTED'});
+assert.throws(()=>normalize({...switchInput,buildPack:'nixpacks'},'static'),{code:'BUILD_PACK_CHANGE_UNSUPPORTED'});
+assert.throws(()=>normalize({...switchInput,buildPack:'nixpacks'},'dockercompose'),{code:'BUILD_SETTINGS_UNSUPPORTED'});

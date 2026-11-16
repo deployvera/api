@@ -793,6 +793,8 @@ export const setApplicationBuildSettings = (uuid, settings, domains) =>
     method: "PATCH",
     body: {
       ...buildApplicationMode(settings),
+      // Yalnız yöntem değiştirildiğinde (ya da geri alınırken) gönderilir; diğer kayıtlar eskisi gibi kalır.
+      ...(settings.buildPackChanged ? { build_pack: settings.buildPack } : {}),
       is_static: settings.isStatic,
       is_spa: settings.isSpa ?? settings.isStatic,
       publish_directory: settings.publishDirectory || "/dist",
