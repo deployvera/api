@@ -400,6 +400,28 @@ export async function repositoryCommit(userId, repoUrl, ref) {
   return toCommit(payload);
 }
 
+/**
+ * SHA'nın yapılandırılmış dalın geçmişinde olduğunu doğrular. GitHub depoları fork'larla nesne
+ * deposunu paylaştığı için `/commits/{sha}` yalnız fork'ta bulunan SHA'yı da döndürür; compare
+ * `behind` (SHA dalın atasıdır) ya da `identical` dışında her şey reddedilir.
+ */
+export async function commitReachableFromBranch(userId, repoUrl, sha, branch) {
+  const { token } = await validToken(userId);
+  const repo = await assertRepositoryAccess(userId, repoUrl);
+  const repoPath = repo.fullName.split("/").map(encodeURIComponent).join("/");
+  try {
+    const payload = await gh(
+      userId,
+      `/repos/${repoPath}/compare/${encodeURIComponent(sha)}...${encodeURIComponent(String(branch || "main"))}?per_page=1`,
+      token,
+    );
+    return ["behind", "identical"].includes(payload?.status);
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) return false;
+    throw error;
+  }
+}
+
 /** Otomatik deploy uzlaştırıcısı (arka plan payı) için dalın güncel commit'ini tek API çağrısıyla okur. */
 export function branchHeadCommit(userId, repoUrl, branch) {
   return runInBackground(async () => {

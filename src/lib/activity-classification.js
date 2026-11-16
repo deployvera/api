@@ -1,3 +1,4 @@
+const actionRulesSource = [
   [/^\/deployments\/[^/]+\/workspace$/, "WORKSPACE_ACCESS"],
   [/^\/admin(?:\/|$)/, "ADMIN_ACCESS_DENIED"],
   [/^\/sessions\/[^/]+$/, "SESSION_REVOKE"],
@@ -36,9 +37,15 @@
   [/^\/me$/, "PROFILE_UPDATE"],
 ];
 
+const actionRules = actionRulesSource.map(([pattern, action]) => [new RegExp(pattern.source, "i"), action]);
+
 export function requestPath(req) {
   return String(req.originalUrl || req.url || "/unknown")
     .split("?", 1)[0]
+    .replace(/^\/api(?=\/)/i, "")
+    // Yol büyük/küçük harf ve tekrarlı eğik çizgi varyantlarından bağımsız sınıflandırılır.
+    .replace(/\/{2,}/g, "/")
+    .replace(/^\/[^/]*/, (segment) => segment.toLowerCase()) || "/";
 }
 
 export function activityAction(path) {

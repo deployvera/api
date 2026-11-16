@@ -13,6 +13,26 @@ export async function findProjectName(userId, deploymentId) {
   });
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Proje oluşturma onayının hedefi: kullanıcının KENDİ hizmeti (paylaşılan değil). Yoksa null. */
+export async function findServiceLabel(userId, serviceId) {
+  if (!UUID.test(String(serviceId))) return null;
+  return withUser(userId, async (tx) => {
+    const [row] = await tx`SELECT label FROM services WHERE id = ${serviceId} AND user_id = ${userId} AND status <> 'TERMINATED'`;
+    return row ? String(row.label ?? "") : null;
+  });
+}
+
+/** Alan adı onaylarının hedefi: kullanıcının KENDİ dağıtımı ve şu an bağlı özel alan adı. Yoksa null. */
+export async function findDeploymentTarget(userId, deploymentId) {
+  if (!UUID.test(String(deploymentId))) return null;
+  return withUser(userId, async (tx) => {
+    const [row] = await tx`SELECT name, custom_domain FROM deployments WHERE id = ${deploymentId} AND user_id = ${userId}`;
+    return row ? { name: row.name, customDomain: row.custom_domain || null } : null;
+  });
+}
+
 /** Aynı istek için bekleyen onay varsa yeniden kullanılır. -> { row, created } | { code: "TOO_MANY_PENDING" } */
 export async function createApproval({ userId, token, fingerprint, action }) {
   return withUser(userId, async (tx) => {

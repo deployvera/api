@@ -11,11 +11,23 @@ const SHA = /^[0-9a-f]{7,64}$/i;
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const enc = encodeURIComponent;
 
+// Kimlikler API yoluna eklenir; encodeURIComponent ".." gibi değerleri değiştirmez. Bu yüzden
+// kesin desenlerle doğrulanır (sunucu: UUID ve Coolify deployment_uuid biçimi).
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BUILD_ID = /^[A-Za-z0-9_-]{6,100}$/;
+export const ID_PATTERNS = { UUID, BUILD_ID };
+const projectId = z.string().regex(UUID, "Project id must be a UUID from list_projects.").describe("Project id (UUID) from list_projects.");
+const serviceId = z.string().regex(UUID, "Service id must be a UUID from list_services.").describe("Service id (UUID) from list_services.");
+const BRANCH = /^[a-z0-9][a-z0-9._/-]*$/i;
+const DOMAIN = /^[^\s/?#@:]{3,253}$/;
+const domainName = z.string().regex(DOMAIN, "Domain like example.com (no scheme, path or port).").describe("Domain name, e.g. example.com or app.example.com.");
+const includeWww = z.boolean().optional().describe("Also attach www.<domain>. Defaults to true for a bare domain (example.com), false for a subdomain; use the same value in start_domain_verification and set_domain.");
 const approvalId = z
   .string()
   .regex(/^apr_[A-Za-z0-9_-]{4,128}$/, "Approval id like apr_...")
   .optional()
   .describe("Id of an approved approval request for this exact action.");
+const buildId = z.string().regex(BUILD_ID, "Build id must be 6-100 letters, digits, - or _.").describe("Build id from deploy, get_build or the build history.");
 
 /** Removes anything that looks like a DeployVera token from text. */
 export function redact(text, secrets = []) {
@@ -41,6 +53,7 @@ const fail = (error, secrets = []) => ({
   }],
 });
 
+const PANEL_ORDER = "https://deployvera.com/clientarea";
 const approvalHeaders = (id) => (id ? { "X-DeployVera-Approval": id } : undefined);
 
 /** Tool result (not an error) telling the model to show the approval link and retry with approval_id. */
@@ -93,6 +106,7 @@ function compactProject(row) {
     live_url: liveUrl(row),
     repo: pick(row, "repo_url", "repoUrl"),
     branch: pick(row, "branch"),
+    custom_domain: pick(row, "custom_domain", "customDomain"),
     auto_deploy: pick(row, "auto_deploy", "autoDeploy"),
     last_deployed_at: pick(row, "last_deployed_at", "lastDeployedAt"),
   };
@@ -222,12 +236,117 @@ function tailLines(text, n) {
     description:
       "Returns the last lines of a managed database's sanitized operational log (queries, row data and credentials are redacted).",
     inputSchema: {
+      database_id: z.string().regex(UUID, "Database id must be a UUID from list_databases.").describe("Database id (UUID) from list_databases."),
       tail: z.number().int().min(1).max(500).default(100).describe("Number of last lines (max 500)."),
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ database_id, tail = 100 }) => {
     const res = await client.get(`/managed-databases/${enc(database_id)}/logs`, { lines: tail });
     return ok({ database_id, tail, log: tailLines(typeof res.logs === "string" ? res.logs : "", tail), fetched_at: res.fetchedAt ?? null });
+  });
+
+  tool("list_services", {
+    title: "List services and project capacity",
+    description:
+      "Lists the user's own services (plans that host projects) with id, name, plan, status, app quota, apps used and free slots. Shared services are not included. Use the id as service_id for create_project. Ordering or upgrading a plan is not possible here; it is done in the DeployVera panel.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async () => {
+    const { services } = await client.get("/services");
+    const list = (Array.isArray(services) ? services : []).filter((svc) => svc?.id).map((svc) => {
+      const quota = Number(svc.app_quota);
+      const used = Number(svc.deployment_count ?? 0) || 0;
+      const free = Number.isFinite(quota) ? Math.max(0, quota - used) : null;
+      const usable = svc.status === "ACTIVE" && svc.payment_overdue !== true && (svc.plan_kind === undefined || svc.plan_kind === "CONTAINER");
+      return {
+        id: svc.id,
+        name: pick(svc, "label", "name"),
+        plan: pick(svc, "plan_name"),
+        status: pick(svc, "status"),
+        app_quota: Number.isFinite(quota) ? quota : null,
+        apps_used: used,
+        free_slots: free,
+        can_create_project: usable && free !== null && free > 0,
+      };
+    });
+    const canCreate = list.some((svc) => svc.can_create_project);
+    return ok({
+      count: list.length,
+      services: list,
+    });
+  });
+
+  tool("list_repositories", {
+    title: "List repositories available to deploy",
+    description:
+      "Lists the Git repositories the user can deploy from their connected GitHub, GitLab and (where enabled) Gitea accounts, with provider, full name, URL, default branch and a private flag. Tokens and installation details are never included. Connecting a Git account is done in the DeployVera panel.",
+    inputSchema: {
+      search: z.string().min(1).max(100).optional().describe("Only repositories whose name contains this text."),
+      limit: z.number().int().min(1).max(200).default(100).describe("Maximum repositories to return (max 200)."),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ search, limit = 100 }) => {
+    const providers = [["github", "/github/repositories"], ["gitlab", "/gitlab/repositories"], ["gitea", "/gitea/repositories"]];
+    const results = await Promise.allSettled(providers.map(([, path]) => client.get(path)));
+    const status = {};
+    let repos = [];
+    results.forEach((r, i) => {
+      const provider = providers[i][0];
+      if (r.status === "fulfilled") {
+        status[provider] = "ok";
+        repos.push(...(Array.isArray(r.value.repositories) ? r.value.repositories : []).map((repo) => ({
+          provider,
+          full_name: repo.fullName ?? null,
+          url: repo.htmlUrl ?? null,
+          default_branch: repo.defaultBranch ?? null,
+          private: repo.private === true,
+        })));
+        return;
+      }
+      const err = r.reason;
+      // Token problems apply to every provider: surface them instead of an empty list.
+      if (err instanceof ApiError && ["PAT_INVALID", "PAT_SCOPE_MISSING", "PAT_DISABLED", "AUTH_UNAVAILABLE", "AUTHORIZATION_UNAVAILABLE", "PAT_ROUTE_NOT_ALLOWED", "RATE_LIMITED"].includes(err.code)) throw err;
+      if (!(err instanceof ApiError)) throw err;
+      if (provider === "gitea" && ["INTERNAL_GIT_ACCESS_FORBIDDEN", "GITEA_NOT_CONFIGURED", "PAT_ROUTE_NOT_ALLOWED"].includes(err.code)) return; // not enabled for this account
+      status[provider] = /NOT_CONNECTED|RECONNECT_REQUIRED|REAUTH_REQUIRED/.test(err.code ?? "") ? "not_connected" : "unavailable";
+    });
+    repos = repos.filter((repo) => repo.full_name && repo.url);
+    if (search) repos = repos.filter((repo) => repo.full_name.toLowerCase().includes(search.toLowerCase()));
+    const total = repos.length;
+    return ok({
+      count: Math.min(total, limit),
+      ...(total > limit ? { truncated: true, total } : {}),
+      providers: status,
+      repositories: repos.slice(0, limit),
+    });
+  });
+
+  tool("check_domain", {
+    title: "Check a project's custom domain",
+    description:
+      "Shows whether a custom domain is attached to a project and, with live DNS lookups, whether each of its names currently points to the project. HTTPS certificates are issued automatically and their state is not reported separately. Changes nothing.",
+    inputSchema: { project_id: projectId },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ project_id }) => {
+    const id = enc(project_id);
+    const { deployment } = await client.get(`/deployments/${id}`);
+    const domain = pick(deployment, "custom_domain", "customDomain");
+    if (!domain) {
+      return ok({ attached: false, live_url: liveUrl(deployment ?? {}), next: "No custom domain is attached. Call start_domain_verification with the domain, create the DNS records, then call set_domain." });
+    }
+    const res = await client.post(`/domains/connections/${id}/check`);
+    const names = (Array.isArray(res.checks) ? res.checks : []).map((c) => ({ hostname: c.hostname ?? null, points_to_project: c.pointsToTarget === true }));
+    const allPointing = names.length > 0 && names.every((n) => n.points_to_project);
+    return ok({
+      attached: true,
+      domain: res.hostname ?? domain,
+      names,
+      dns_ok: allPointing,
+      checked_at: res.checkedAt ?? null,
+      next: allPointing
+        ? "DNS points to the project. HTTPS is issued automatically; if the site does not load over HTTPS yet, wait a few minutes and check again."
+        : "At least one name does not point to the project yet. Check its CNAME/A record at the DNS provider and wait for propagation, then check again.",
+    });
   });
 
   tool("get_build", {
@@ -417,6 +536,108 @@ function tailLines(text, n) {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   }, async ({ project_id, build_id, approval_id }) => {
     return ok({ triggered: true, project_status: res.deployment?.status ?? null, next: "Call get_build with wait_seconds=120 (no build_id) to follow the rollback." });
+  });
+
+  tool("create_project", {
+    title: "Create a project from a Git repository",
+    description:
+      "Creates a new project in one of the user's own services from a Git repository (one listed by list_repositories, or a public https URL) and starts its first build. Uses a free app slot of the service; the plan's quota and free-plan rules apply. Environment variables are not accepted here: set them afterwards with set_env_vars, then deploy. Buying or upgrading a plan is only possible in the DeployVera panel. Requires the user's approval in the browser: without an approved approval_id it returns an approval link and approval_id instead of creating.",
+    inputSchema: {
+      service_id: serviceId,
+      repo_url: z.string().regex(/^https:\/\/[^\s?#@]{4,280}$/, "https repository URL without credentials or query, e.g. https://github.com/owner/repo").describe("Repository URL from list_repositories, or a public https repository URL."),
+      source: z.enum(["public", "github", "gitlab", "gitea"]).default("public").describe("Provider of the repository as shown by list_repositories; \"public\" for a public repository that is not from the user's connected accounts."),
+      branch: z.string().max(100).regex(BRANCH, "Valid git branch name").describe("Branch to deploy, e.g. the default_branch from list_repositories."),
+      name: z.string().min(1).max(80).optional().describe("Project name (defaults to the repository name)."),
+      port: z.number().int().min(1).max(65535).optional().describe("Port the app listens on (default 3000)."),
+      build_method: z.enum(["nixpacks", "railpack", "dockerfile", "static"]).optional().describe("Build method (default nixpacks)."),
+      root_directory: z.string().min(1).max(200).optional().describe("Directory of the app inside the repository (monorepo), e.g. /apps/web."),
+      dockerfile_location: z.string().min(1).max(200).optional().describe("Dockerfile path, only with build_method dockerfile."),
+      approval_id: approvalId,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, async ({ service_id, repo_url, source = "public", branch, name, port, build_method, root_directory, dockerfile_location, approval_id }) => {
+    const body = {
+      repoUrl: repo_url,
+      source,
+      branch,
+      ...(name !== undefined ? { name } : {}),
+      ...(port !== undefined ? { port } : {}),
+      ...(build_method !== undefined ? { buildPack: build_method } : {}),
+      ...(root_directory !== undefined ? { baseDirectory: root_directory } : {}),
+      ...(dockerfile_location !== undefined ? { dockerfileLocation: dockerfile_location } : {}),
+    };
+    const res = await client.post(`/services/${enc(service_id)}/deployments`, body, approvalHeaders(approval_id));
+    const project = res.deployment ? compactProject(res.deployment) : null;
+    return ok({
+      created: true,
+      project,
+      build_started: res.buildStarted === true,
+      ...(res.buildStartError ? { build_start_error: String(res.buildStartError).slice(0, 300) } : {}),
+      next: res.buildStarted === true
+        ? "The first build is running. If the app needs environment variables, call set_env_vars (with project_id) and then deploy; otherwise call get_build with wait_seconds=120 to follow it."
+        : "The project exists but its first build has not started. Call set_env_vars if needed, then deploy and get_build with wait_seconds=120.",
+    });
+  });
+
+  tool("start_domain_verification", {
+    title: "Start custom domain verification",
+    description:
+      "Starts ownership verification for a custom domain on a project and returns the exact DNS records the user must create at their DNS provider: a TXT ownership challenge plus the CNAME/A records that point the domain to the project. It changes no live routing and cannot edit DNS itself. After the records exist and have propagated, call set_domain.",
+    inputSchema: { project_id: projectId, domain: domainName, include_www: includeWww },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, async ({ project_id, domain, include_www }) => {
+    const res = await client.post(`/deployments/${enc(project_id)}/domain/verification`, {
+      domain,
+      ...(include_www !== undefined ? { includeWww: include_www } : {}),
+    });
+    const v = res.verification ?? {};
+    const records = (Array.isArray(v.records) ? v.records : []).map((r) => ({
+      type: r.type ?? null, name: r.name ?? null, value: r.value ?? null, purpose: r.purpose ?? null,
+    }));
+    if (v.alreadyVerified) {
+      return ok({ domain: v.domain ?? domain, already_attached: true, next: "This domain is already attached to the project. Call check_domain to see its DNS status." });
+    }
+    const minutes = Number(v.expiresInSeconds) > 0 ? Math.round(Number(v.expiresInSeconds) / 60) : null;
+    return ok({
+      domain: v.domain ?? domain,
+      include_www: v.includeWww ?? null,
+      hostnames: Array.isArray(v.hostnames) ? v.hostnames : [],
+      ownership_inherited: v.ownershipInherited === true,
+      dns_records: records,
+      ...(minutes ? { challenge_valid_minutes: minutes } : {}),
+      next: `Ask the user to create these DNS records at their DNS provider (this tool cannot change DNS). DNS can take a few minutes to propagate${minutes ? `; the TXT challenge stays valid for about ${minutes} minutes` : ""}. Then call set_domain with the same domain${v.includeWww !== undefined ? ` and include_www=${v.includeWww}` : ""}.`,
+    });
+  });
+
+  tool("set_domain", {
+    title: "Attach a verified custom domain",
+    description:
+      "Attaches a custom domain to a project once its DNS records (from start_domain_verification) are verified; this changes the project's live routing. If DNS is not verified yet it returns an error to retry after propagation. Requires the user's approval in the browser: without an approved approval_id it returns an approval link and approval_id instead of attaching.",
+    inputSchema: { project_id: projectId, domain: domainName, include_www: includeWww, approval_id: approvalId },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, async ({ project_id, domain, include_www, approval_id }) => {
+    const res = await client.patch(`/deployments/${enc(project_id)}/domain`, {
+      domain,
+      ...(include_www !== undefined ? { includeWww: include_www } : {}),
+    }, approvalHeaders(approval_id));
+    const dep = res.deployment ?? {};
+    return ok({
+      attached: true,
+      domain: dep.custom_domain ?? domain,
+      include_www: dep.custom_domain_www ?? null,
+      live_url: liveUrl(dep),
+      next: "Call check_domain to confirm the DNS records. HTTPS certificates are issued automatically once the domain points to the project; this can take a few minutes.",
+    });
+  });
+
+  tool("remove_domain", {
+    title: "Remove a custom domain",
+    description:
+      "Detaches the project's custom domain so it is served only on its DeployVera address again; this changes live routing. DNS records at the user's provider are not touched. Requires the user's approval in the browser: without an approved approval_id it returns an approval link and approval_id instead of removing.",
+    inputSchema: { project_id: projectId, approval_id: approvalId },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, async ({ project_id, approval_id }) => {
+    const res = await client.delete(`/deployments/${enc(project_id)}/domain`, approvalHeaders(approval_id));
   });
 
   tool("check_approval", {

@@ -122,6 +122,26 @@ try {
     // Aynı rota JWT ile hâlâ yeniden doğrulama ister
     assert.equal((await api(path, { bearer: alice.jwt })).body?.code, "ACCOUNT_REAUTH_REQUIRED", path);
   }
+  // Proje oluşturma + alan adı: PAT'e açık ama deploy kapsamı + her zaman onay; hizmet satın alma kapalı
+  const [svcB] = await owner`INSERT INTO services (user_id, plan_id, label, status, billing_cycle, unit_price, currency,
+    cpu_limit, memory_mb, disk_gb, app_quota) VALUES (${alice.id}, 'container-basic', 'Pat Roomy', 'ACTIVE', 'MONTHLY', 1, 'TRY', 1, 512, 5, 2) RETURNING id`;
+  const cBody = { repoUrl: "https://github.com/example/pat-new", source: "gitea", branch: "main" };
+  const patCreate = await api(`/services/${svcB.id}/deployments`, { method: "POST", bearer: full.body.token, body: cBody });
+  assert.equal(patCreate.status, 403, JSON.stringify(patCreate.body)); assert.equal(patCreate.body.code, "APPROVAL_REQUIRED");
+  assert.equal(patCreate.body.action.kind, "create_project"); assert.equal(patCreate.body.action.projectName, "Pat Roomy");
+  assert.equal((await owner`SELECT token_kind FROM agent_approvals WHERE id = ${patCreate.body.approvalId}`)[0].token_kind, "pat");
+  const readCreate = await api(`/services/${svcB.id}/deployments`, { method: "POST", bearer: dvp, body: cBody });
+  assert.equal(readCreate.body.code, "PAT_SCOPE_MISSING"); assert.equal(readCreate.body.scope, "deploy");
+  assert.equal((await api(`/services/${svcB.id}/deployments`, { method: "POST", bearer: full.body.token, body: { ...cBody, envVars: [{ key: "A", value: "b" }] } })).body.code, "PAT_FIELD_NOT_ALLOWED");
+  assert.equal((await api(`/services/${svc.id}/deployments`, { method: "POST", bearer: full.body.token, body: cBody })).body.code, "QUOTA_EXCEEDED");
+  const domainRoute = `/deployments/${dep.id}/domain`;
+  assert.equal((await api(domainRoute, { method: "DELETE", bearer: full.body.token })).body.code, "CUSTOM_DOMAIN_NOT_CONNECTED");
+  assert.equal((await api(domainRoute, { method: "DELETE", bearer: dvp })).body.code, "PAT_SCOPE_MISSING");
+  assert.equal((await api(domainRoute, { method: "PATCH", bearer: full.body.token, body: { domain: "bad domain" } })).body.code, "CUSTOM_DOMAIN_INVALID");
+  assert.notEqual((await api(`${domainRoute}/verification`, { method: "POST", bearer: dvp, body: { domain: "app.example.com" } })).body.code, "PAT_ROUTE_NOT_ALLOWED");
+  assert.equal((await api(`${domainRoute}/verification`, { method: "POST", bearer: dvp, body: { domain: "app.example.com" } })).body.code, "PAT_SCOPE_MISSING");
+  for (const path of ["/github/repositories", "/gitlab/repositories"]) assert.notEqual((await api(path, { bearer: dvp })).body?.code, "PAT_ROUTE_NOT_ALLOWED", path);
+  assert.equal((await api("/account-domains", { method: "POST", bearer: full.body.token, body: { domain: "example.com" } })).body.code, "PAT_ROUTE_NOT_ALLOWED");
   assert.equal((await api(`/me/access-tokens/${full.body.accessToken.id}`, { method: "DELETE", bearer: alice.jwt })).status, 204);
 
   // Kapsam eksik / izin dışı rota

@@ -59,6 +59,7 @@ try {
   };
   const http = call(ROOT_ON);
   // Testte çok sayıda değiştirici istek var; kullanıcı başına sınırlayıcıyı sıfırla.
+  const api = async (path, opts) => { if (opts?.method) await resetLimits("deployment-mutation", "environment-mutation", "deployment-create"); return http(`/api${path}`, opts); };
   const httpOff = call(ROOT_OFF);
   const apiOff = async (path, opts) => { if (opts?.method) await resetLimits("deployment-mutation"); return httpOff(`/api${path}`, opts); };
   const mk = async (role) => {
@@ -369,6 +370,139 @@ try {
   const envDel = await api(`/deployments/${dep.id}/envs/${crypto.randomUUID()}`, { method: "DELETE", bearer: envTok });
   assert.equal(envDel.body.code, "APPROVAL_REQUIRED"); assert.equal(envDel.body.action.kind, "delete_env");
 
+  // Proje oluşturma + alan adı (ajan aracı): her zaman onay; onaydan ÖNCE elenen istekler onay üretmez
+  await owner`UPDATE services SET label = 'Alice Starter' WHERE id = ${svc.id}`;
+  const [svc2] = await owner`INSERT INTO services (user_id, plan_id, label, status, billing_cycle, unit_price, currency,
+    cpu_limit, memory_mb, disk_gb, app_quota) VALUES (${alice.id}, 'container-basic', 'Alice Roomy', 'ACTIVE', 'MONTHLY', 1, 'TRY', 1, 512, 5, 3) RETURNING id`;
+  const approvalCount = async (user) => (await owner`SELECT count(*)::int AS n FROM agent_approvals WHERE user_id = ${user.id}`)[0].n;
+  const createPath = (id) => `/services/${id}/deployments`;
+  const createBody = { repoUrl: "https://github.com/example/oauth-new", source: "gitea", branch: "main", name: "new-app" };
+  const before = await approvalCount(alice);
+  const full1 = await api(createPath(svc.id), { method: "POST", bearer: oauthTok, body: createBody });
+  assert.equal(full1.status, 409); assert.equal(full1.body.code, "QUOTA_EXCEEDED", "kota dolu: onay istenmeden hata"); assert.equal(full1.body.used, 1);
+  for (const [bad, code, status] of [
+    [{ ...createBody, envVars: [{ key: "SECRET", value: "x" }] }, "PAT_FIELD_NOT_ALLOWED", 403],
+    [{ ...createBody, previewAuth: { enabled: true } }, "PAT_FIELD_NOT_ALLOWED", 403],
+    [{ ...createBody, accountSubdomain: { label: "x" } }, "PAT_FIELD_NOT_ALLOWED", 403],
+    [{ ...createBody, repoUrl: "http://github.com/example/x" }, "REPO_URL_INVALID", 400],
+    [{ ...createBody, branch: "../x" }, "BRANCH_INVALID", 400],
+  ]) {
+    const r = await api(createPath(svc2.id), { method: "POST", bearer: oauthTok, body: bad });
+    assert.equal(r.status, status, JSON.stringify(r.body)); assert.equal(r.body.code, code);
+  }
+  assert.equal(await approvalCount(alice), before, "elenen istekler onay üretmemeli");
+  assert.equal((await api(createPath(crypto.randomUUID()), { method: "POST", bearer: oauthTok, body: createBody })).status, 404);
+  const foreignSvc = await api(createPath(svc2.id), { method: "POST", bearer: bobTok, body: createBody });
+  assert.equal(foreignSvc.status, 404, "başkasının hizmetine jeton proje oluşturamaz");
+  assert.equal(await approvalCount(bob), 0);
+  const cr1 = await api(createPath(svc2.id), { method: "POST", bearer: oauthTok, body: createBody });
+  assert.equal(cr1.status, 403, JSON.stringify(cr1.body)); assert.equal(cr1.body.code, "APPROVAL_REQUIRED");
+  assert.equal(cr1.body.action.kind, "create_project"); assert.equal(cr1.body.action.projectName, "Alice Roomy");
+  assert.equal(cr1.body.action.repoUrl, "https://github.com/example/oauth-new"); assert.equal(cr1.body.action.branch, "main");
+  assert.match(cr1.body.action.detail, /Alice Roomy/); assert.match(cr1.body.action.detail, /oauth-new/); assert.match(cr1.body.action.detail, /dal: main/);
+  assert.ok(!JSON.stringify(cr1.body).includes("SECRET"));
+  assert.equal((await api(createPath(svc2.id), { method: "POST", bearer: oauthTok, body: createBody })).body.approvalId, cr1.body.approvalId, "aynı istek aynı onayı yeniden kullanır");
+  // Onay bekleyen/başka gövde: APPROVAL_PENDING / APPROVAL_INVALID
+  assert.equal((await api(createPath(svc2.id), { method: "POST", bearer: oauthTok, body: createBody, headers: hdr(cr1.body.approvalId) })).body.code, "APPROVAL_PENDING");
+  await api(`/approvals/${cr1.body.approvalId}/approve`, { method: "POST", bearer: alice.jwt, headers: await reauth(api, alice, "POST", `/approvals/${cr1.body.approvalId}/approve`) });
+  assert.equal((await api(createPath(svc2.id), { method: "POST", bearer: oauthTok, body: { ...createBody, branch: "dev" }, headers: hdr(cr1.body.approvalId) })).body.code, "APPROVAL_INVALID", "gövde onaya bağlı");
+  assert.equal((await api(createPath(svc.id), { method: "POST", bearer: oauthTok, body: createBody, headers: hdr(cr1.body.approvalId) })).status, 409, "başka hizmet: ön kontrol");
+  const crExec = await api(createPath(svc2.id), { method: "POST", bearer: oauthTok, body: createBody, headers: hdr(cr1.body.approvalId) });
+  notApproval(crExec, "onaylı proje oluşturma"); // gerçek oluşturma Gitea yapılandırılmadığı için kaynak denetiminde durur
+  assert.equal((await owner`SELECT status FROM agent_approvals WHERE id = ${cr1.body.approvalId}`)[0].status, "used");
+  assert.equal((await owner`SELECT count(*)::int AS n FROM deployments WHERE service_id = ${svc2.id}`)[0].n, 0);
+  assert.equal((await api(createPath(svc2.id), { method: "POST", bearer: oauthTok, body: createBody, headers: hdr(cr1.body.approvalId) })).body.code, "APPROVAL_INVALID", "tek kullanımlık");
+  // Oturum (JWT) akışı onay istemez ve gövde kısıtı jetona özgüdür
+  notApproval(await api(createPath(svc2.id), { method: "POST", bearer: alice.jwt, body: { ...createBody, envVars: [{ key: "A", value: "b" }] } }), "JWT proje oluşturma");
+  // Salt okunur jeton izin listesindeki rotayı kapsamsız kullanamaz
+  const readTok = await bearerFor({ scopes: ["read"] });
+  assert.equal((await api(createPath(svc2.id), { method: "POST", bearer: readTok, body: createBody })).body.code, "PAT_SCOPE_MISSING");
+  // Hizmet oluşturma/satın alma jetona kapalı
+  assert.equal((await api("/services", { method: "POST", bearer: oauthTok, body: { planId: "container-basic" } })).body.code, "PAT_ROUTE_NOT_ALLOWED");
+  // Jeton için /services yanıtı süzülmüş: iç alanlar yok, kota alanları var
+  const ownServices = (await api("/services", { bearer: oauthTok })).body.services;
+  const roomy = ownServices.find((x) => x.id === svc2.id);
+  assert.equal(roomy.app_quota, 3); assert.equal(roomy.deployment_count, 0); assert.equal(roomy.label, "Alice Roomy");
+  for (const hidden of ["user_id", "unit_price", "plan_id", "coolify_project_uuid"]) assert.equal(hidden in roomy, false, hidden);
+  // Depo listeleri jetona açık ve yalnız süzülmüş alanlar; hesap bağlı değilse okunur bir hata
+  for (const path of ["/github/repositories", "/gitlab/repositories"]) {
+    const r = await api(path, { bearer: oauthTok });
+    assert.notEqual(r.body?.code, "PAT_ROUTE_NOT_ALLOWED", path);
+    assert.notEqual(r.status, 401, path);
+    assert.ok(!JSON.stringify(r.body).includes("token"), `${path} belirteç sızdırmamalı`);
+  }
+
+  // Alan adı: doğrulama başlatma onaysız; bağlama (PATCH) ve kaldırma (DELETE) her zaman onaylı
+  await owner`UPDATE deployments SET domain = 'https://oauth-test.nimbusapp.com' WHERE id = ${dep.id}`;
+  const domainPath = `/deployments/${dep.id}/domain`;
+  const v1 = await api(`${domainPath}/verification`, { method: "POST", bearer: oauthTok, body: { domain: "app.deployvera-agent-test.example", includeWww: false } });
+  assert.equal(v1.status, 200, JSON.stringify(v1.body));
+  assert.equal(v1.body.verification.recordType, "TXT"); assert.match(v1.body.verification.recordValue, /^deployvera-verification=/);
+  assert.ok(v1.body.verification.records.some((r) => r.type === "CNAME" && r.value === "oauth-test.nimbusapp.com"));
+  assert.ok(!JSON.stringify(v1.body).includes("coolify_app_uuid"));
+  assert.equal((await api(`${domainPath}/verification`, { method: "POST", bearer: oauthTok, body: { domain: "app.deployvera-agent-test.example", ownershipProven: true } })).body.code, "PAT_FIELD_NOT_ALLOWED");
+  assert.equal((await api(`${domainPath}/verification`, { method: "POST", bearer: oauthTok, body: { domain: "localhost" } })).body.code, "CUSTOM_DOMAIN_INVALID");
+  assert.equal((await api(`${domainPath}/verification`, { method: "POST", bearer: bobTok, body: { domain: "x.example.com" } })).status, 404);
+  const dBefore = await approvalCount(alice);
+  // DNS/TXT yokken PATCH: onay istenmez, "henüz doğrulanmadı" hatası döner (TXT kaydı yayınlanmadı)
+  const notReady = await api(domainPath, { method: "PATCH", bearer: oauthTok, body: { domain: "app.deployvera-agent-test.example", includeWww: false } });
+  assert.equal(notReady.status, 422, JSON.stringify(notReady.body)); assert.equal(notReady.body.code, "CUSTOM_DOMAIN_OWNERSHIP_NOT_READY");
+  assert.equal((await api(domainPath, { method: "PATCH", bearer: oauthTok, body: { domain: "other.example" } })).body.code, "CUSTOM_DOMAIN_OWNERSHIP_REQUIRED");
+  assert.equal((await api(domainPath, { method: "PATCH", bearer: oauthTok, body: { domain: "a.example", ownershipProven: true } })).body.code, "PAT_FIELD_NOT_ALLOWED");
+  assert.equal(await approvalCount(alice), dBefore, "DNS hazır değilken onay üretilmemeli");
+  assert.equal((await api(domainPath, { method: "PATCH", bearer: bobTok, body: { domain: "x.example.com" } })).status, 404);
+  assert.equal((await api(domainPath, { method: "DELETE", bearer: oauthTok })).body.code, "CUSTOM_DOMAIN_NOT_CONNECTED", "bağlı alan adı yok: onay istenmez");
+  assert.equal(await approvalCount(alice), dBefore);
+  await owner`UPDATE deployments SET custom_domain = 'shop.example.com' WHERE id = ${dep.id}`;
+  const rm1 = await api(domainPath, { method: "DELETE", bearer: oauthTok });
+  assert.equal(rm1.status, 403, JSON.stringify(rm1.body)); assert.equal(rm1.body.code, "APPROVAL_REQUIRED");
+  assert.equal(rm1.body.action.kind, "remove_domain"); assert.equal(rm1.body.action.domain, "shop.example.com"); assert.equal(rm1.body.action.projectName, "oauth-test");
+  assert.equal((await api(domainPath, { method: "DELETE", bearer: bobTok })).status, 404);
+  await api(`/approvals/${rm1.body.approvalId}/approve`, { method: "POST", bearer: alice.jwt, headers: await reauth(api, alice, "POST", `/approvals/${rm1.body.approvalId}/approve`) });
+  notApproval(await api(domainPath, { method: "DELETE", bearer: oauthTok, headers: hdr(rm1.body.approvalId) }), "onaylı alan adı kaldırma");
+  assert.equal((await owner`SELECT status FROM agent_approvals WHERE id = ${rm1.body.approvalId}`)[0].status, "used");
+  assert.equal((await api(domainPath, { method: "DELETE", bearer: oauthTok, headers: hdr(rm1.body.approvalId) })).body.code, "APPROVAL_INVALID");
+  await owner`UPDATE deployments SET custom_domain = NULL WHERE id = ${dep.id}`;
+  // Alan adı kontrolü (okuma kapsamı): bağlı alan adı yokken okunur hata
+  assert.equal((await api(`/domains/connections/${dep.id}/check`, { method: "POST", bearer: readTok })).body.code, "CUSTOM_DOMAIN_NOT_CONNECTED");
+  assert.equal((await api(`/domains/connections/${dep.id}/check`, { method: "POST", bearer: bobTok })).status, 404);
+
+  // set_domain onayı (DNS yayılımı HTTP testinde taklit edilemez): gerçek onay deposu + ara katman, DNS yerine saplama
+  {
+    const { default: express } = await import("express");
+    const { requireApproval } = await import("./agent-approvals-routes.js");
+    const { createAgentProjectGuards } = await import("./agent-project-routes.js");
+    const guards = createAgentProjectGuards({
+      findService: async () => null, countDeployments: async () => 0, resourceUserId: (req) => req.user.id,
+      deployErrorResponse: (res, e) => res.status(422).json({ code: e.code }),
+      setCustomDomain: async (_u, _d, domain, opts) => { assert.equal(opts.dryRun, true); return { dryRun: true, alreadyAttached: domain === "same.example.com", deployment: { id: dep.id, coolify_app_uuid: "hidden" } }; },
+    });
+    const tokenId = crypto.randomUUID();
+    const app = express(); app.use(express.json());
+    const r = express.Router();
+    r.patch("/deployments/:id/domain", (req, _res, next) => { req.user = { id: alice.id }; req.pat = { id: tokenId, kind: "oauth", label: "Test Agent", requireDeployApproval: false }; next(); }, guards.tokenDomainGuard, requireApproval, (_req, res) => res.json({ ok: true, executed: true }));
+    app.use("/api", r);
+    const srv = app.listen(0, "127.0.0.1"); await new Promise((ok) => srv.once("listening", ok));
+    const url = `http://127.0.0.1:${srv.address().port}/api/deployments/${dep.id}/domain`;
+    const send = async (body, headers = {}) => { const x = await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) }); return { status: x.status, body: await x.json() }; };
+    try {
+      const body = { domain: "Shop.Example.com", includeWww: true };
+      const s1 = await send(body);
+      assert.equal(s1.status, 403, JSON.stringify(s1.body)); assert.equal(s1.body.code, "APPROVAL_REQUIRED");
+      assert.equal(s1.body.action.kind, "set_domain"); assert.equal(s1.body.action.domain, "shop.example.com"); assert.equal(s1.body.action.projectName, "oauth-test");
+      assert.match(s1.body.action.detail, /shop\.example\.com/);
+      assert.equal((await send(body, hdr(s1.body.approvalId))).body.code, "APPROVAL_PENDING");
+      await api(`/approvals/${s1.body.approvalId}/approve`, { method: "POST", bearer: alice.jwt, headers: await reauth(api, alice, "POST", `/approvals/${s1.body.approvalId}/approve`) });
+      assert.equal((await send({ domain: "Shop.Example.com", includeWww: false }, hdr(s1.body.approvalId))).body.code, "APPROVAL_INVALID", "includeWww onaya bağlı");
+      assert.equal((await send({ domain: "other.example.com", includeWww: true }, hdr(s1.body.approvalId))).body.code, "APPROVAL_INVALID", "alan adı onaya bağlı");
+      assert.deepEqual((await send(body, hdr(s1.body.approvalId))).body, { ok: true, executed: true });
+      assert.equal((await send(body, hdr(s1.body.approvalId))).body.code, "APPROVAL_INVALID", "tek kullanımlık");
+      // Aynı alan adı zaten bağlıysa onay gerekmeden güvenli yanıt; iç alanlar yok
+      const same = await send({ domain: "same.example.com" });
+      assert.equal(same.status, 200); assert.equal(same.body.deployment.coolify_app_uuid, undefined);
+    } finally { srv.closeAllConnections?.(); srv.close(); }
+  }
+
   // Dağıtım: varsayılan onaysız, requireDeployApproval ile onaylı
   notApproval(await api(`/deployments/${dep.id}/deploy`, { method: "POST", bearer: oauthTok }), "varsayılan deploy");
   const strictTok = await bearerFor({ requireDeployApproval: true });
@@ -418,6 +552,7 @@ try {
   }
   await owner`DELETE FROM oauth_clients WHERE client_name IN ('Test Agent', 'rl')`;
   await owner.end();
+  await (await import("../config/db.js")).default.end({ timeout: 2 }).catch(() => {}); // ara katman testi uygulama havuzunu açar
   for (const name of ["account-reauth", "oauth-register", "oauth-token", "oauth-authorize", "approvals"]) {
     const keys = await redis.keys(`rl:${name}:*`); if (keys.length) await redis.del(keys);
   }

@@ -301,6 +301,21 @@ export async function repositoryCommit(userId, projectId, ref) {
   return toCommit(payload);
 }
 
+/** SHA'nın yapılandırılmış dalda bulunduğunu GitLab'in `refs?type=branch` uç noktasıyla doğrular. */
+export async function commitReachableFromBranch(userId, projectId, sha, branch) {
+  const { token } = await validToken(userId);
+  for (let page = 1; page <= 10; page += 1) {
+    const { payload, headers } = await request(
+      `/projects/${encodeURIComponent(projectId)}/repository/commits/${encodeURIComponent(sha)}/refs?type=branch&per_page=100&page=${page}`,
+      token,
+    );
+    const refs = Array.isArray(payload) ? payload : [];
+    if (refs.some((entry) => entry?.name === branch)) return true;
+    if (!headers?.get?.("x-next-page")) break;
+  }
+  return false;
+}
+
 export async function addDeployKey(userId, projectId, publicKey, title) {
   const { token } = await validToken(userId);
   const { payload } = await request(`/projects/${encodeURIComponent(projectId)}/deploy_keys`, token, {

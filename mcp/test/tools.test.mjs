@@ -5,6 +5,7 @@ import { connect, res, TOKEN } from "./helpers.mjs";
 import { FAILURE_REASONS } from "../src/diagnosis.js";
 import { parseApiUrl, loadConfig, ConfigError } from "../src/config.js";
 
+const row = { id: "11111111-1111-4111-8111-111111111111", name: "shop", status: "LIVE", domain: "shop.nimbusapp.com", custom_domain: null, repo_url: "https://github.com/a/b", branch: "main", auto_deploy: true, coolify_resource_kind: "APPLICATION", latest_build: { id: "b9", status: "finished", commit: "abc1234", finishedAt: "2026-01-01T00:00:00Z" } };
 
 test("list_projects sends bearer auth and returns compact projects", async () => {
   const { call, calls } = await connect(() => res(200, { status: "ok", deployments: [row] }));
@@ -18,12 +19,14 @@ test("list_projects sends bearer auth and returns compact projects", async () =>
 
 test("env values are never returned by list_env_vars", async () => {
   const { call } = await connect(() => res(200, { envs: [{ uuid: "u1", key: "DB", value: "s3cr3t-value", is_buildtime: false, is_multiline: false }] }));
+  const r = await call("list_env_vars", { project_id: "11111111-1111-4111-8111-111111111111" });
   assert.ok(!r.text.includes("s3cr3t-value"));
   assert.equal(JSON.parse(r.text).vars[0].has_value, true);
 });
 
 test("list_env_vars uses has_value from the API and masks a stray value", async () => {
   const { call } = await connect(() => res(200, { envs: [{ uuid: "u1", key: "A", has_value: false, value: "leak1234" }, { uuid: "u2", key: "B", has_value: true }] }));
+  const r = await call("list_env_vars", { project_id: "11111111-1111-4111-8111-111111111111" });
   const v = JSON.parse(r.text).vars;
   assert.equal(v[0].has_value, false);
   assert.equal(v[1].has_value, true);
@@ -35,17 +38,20 @@ test("set_env_vars posts bulk, never echoes values, even from API errors", async
     if (path.endsWith("/envs/bulk")) return res(201, { saved: 2, skipped: [], applyMode: "RESTART", envs: [{ key: "A", value: "topsecret1" }] });
     if (path.endsWith("/envs/apply")) return res(200, { deployment: { status: "QUEUED" } });
   });
+  const r = await call("set_env_vars", { project_id: "11111111-1111-4111-8111-111111111111", vars: { A: "topsecret1", B: "topsecret2" }, apply: true });
   assert.deepEqual(calls[0].body.vars, [{ key: "A", value: "topsecret1" }, { key: "B", value: "topsecret2" }]);
   assert.ok(calls.some((c) => c.path.endsWith("/envs/apply")));
   assert.ok(!r.text.includes("topsecret"));
   assert.equal(JSON.parse(r.text).applied, true);
 
+  const bad = await (await connect(() => res(400, { status: "bad value topsecret1 here", code: "X" }))).call("set_env_vars", { project_id: "11111111-1111-4111-8111-111111111111", vars: { A: "topsecret1" } });
   assert.ok(bad.isError);
   assert.ok(!bad.text.includes("topsecret1"));
 });
 
 test("set_env_vars with rebuild scope does not call apply; build_time is forwarded", async () => {
   const { call, calls } = await connect(({ path }) => path.endsWith("/bulk") ? res(201, { saved: 1, skipped: [], applyMode: "REBUILD" }) : undefined);
+  const r = await call("set_env_vars", { project_id: "11111111-1111-4111-8111-111111111111", vars: { NEXT_PUBLIC_X: "v" }, build_time: true, apply: true });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.vars[0].buildTime, true);
   assert.match(JSON.parse(r.text).note, /deploy/);
@@ -53,14 +59,18 @@ test("set_env_vars with rebuild scope does not call apply; build_time is forward
 
 test("set_env_vars rejects invalid key names client-side", async () => {
   const { call, calls } = await connect(() => res(200, {}));
+  const r = await call("set_env_vars", { project_id: "11111111-1111-4111-8111-111111111111", vars: { "1BAD": "x" } });
   assert.ok(r.isError);
   assert.equal(calls.length, 0);
 });
 
 test("delete_env_var resolves key to uuid then deletes", async () => {
   const { call, calls } = await connect(({ method }) => method === "GET" ? res(200, { envs: [{ uuid: "u-7", key: "FOO", value: "v" }] }) : res(200, { envs: [] }));
+  const r = await call("delete_env_var", { project_id: "11111111-1111-4111-8111-111111111111", key: "FOO" });
   assert.equal(calls[1].method, "DELETE");
+  assert.equal(calls[1].path, "/deployments/11111111-1111-4111-8111-111111111111/envs/u-7");
   assert.ok(!r.isError);
+  const miss = await (await connect(() => res(200, { envs: [] }))).call("delete_env_var", { project_id: "11111111-1111-4111-8111-111111111111", key: "NOPE" });
   assert.ok(miss.isError);
 });
 
@@ -70,27 +80,40 @@ test("deploy triggers and discovers the new build id; commit_sha uses the commit
     if (method === "POST") { deployed = true; return res(200, { status: "Deployment triggered", deployment: { status: "QUEUED" } }); }
     return res(200, { builds: [{ id: deployed ? "new1" : "old1", status: deployed ? "queued" : "finished" }] });
   });
+  const out = JSON.parse((await call("deploy", { project_id: "11111111-1111-4111-8111-111111111111" })).text);
   assert.equal(out.build_id, "new1");
+  assert.ok(calls.some((c) => c.method === "POST" && c.path === "/deployments/11111111-1111-4111-8111-111111111111/deploy"));
+  await call("deploy", { project_id: "11111111-1111-4111-8111-111111111111", commit_sha: "abc1234" });
+  assert.ok(calls.some((c) => c.path === "/deployments/11111111-1111-4111-8111-111111111111/repository-commits/abc1234/deploy"));
+  const bad = await call("deploy", { project_id: "11111111-1111-4111-8111-111111111111", commit_sha: "zz; rm" });
   assert.ok(bad.isError);
 });
 
 test("get_build wait polling terminates on terminal state", async () => {
   const seq = ["queued", "in_progress", "finished"];
   const { call, sleeps } = await connect(({ path }) => {
+    if (path === "/deployments/11111111-1111-4111-8111-111111111111/builds") return res(200, { builds: [{ id: "buildone01" }] });
+    return res(200, { build: { id: "buildone01", status: seq.length > 1 ? seq.shift() : seq[0] } });
   });
+  const out = JSON.parse((await call("get_build", { project_id: "11111111-1111-4111-8111-111111111111", wait_seconds: 120 })).text);
   assert.equal(out.build.status, "finished");
   assert.equal(out.terminal, true);
   assert.deepEqual(sleeps, [5000, 5000]);
 });
 
 test("get_build wait polling stops at the timeout", async () => {
+  const { call, sleeps } = await connect(() => res(200, { build: { id: "buildone01", status: "in_progress" } }));
+  const out = JSON.parse((await call("get_build", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildone01", wait_seconds: 12 })).text);
   assert.equal(out.timed_out, true);
   assert.deepEqual(sleeps, [5000, 5000, 2000]);
 });
 
 test("get_build_logs tails lines", async () => {
   const log = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
+  const { call } = await connect(({ path }) => path.endsWith("/builds") ? res(200, { builds: [{ id: "buildone01" }] }) : res(200, { build: { id: "buildone01", status: "failed", log } }));
+  const out = JSON.parse((await call("get_build_logs", { project_id: "11111111-1111-4111-8111-111111111111", tail: 3 })).text);
   assert.equal(out.log, "line 47\nline 48\nline 49");
+  const over = await call("get_build_logs", { project_id: "11111111-1111-4111-8111-111111111111", tail: 5000 });
   assert.ok(over.isError);
 });
 
@@ -129,25 +152,38 @@ test("explain_build_failure maps every code in the API diagnosis", async () => {
     assert.ok(FAILURE_REASONS[code], `no explanation for ${code}`);
     const log = "step 1\nstep 2\nboom";
     const { call } = await connect(({ path }) => path.endsWith("/builds")
+      ? res(200, { builds: [{ id: "buildone01" }] })
+      : res(200, { build: { id: "buildone01", status: "failed", failureDiagnosis: { code, confidence: "detected" }, log } }));
+    const out = JSON.parse((await call("explain_build_failure", { project_id: "11111111-1111-4111-8111-111111111111" })).text);
     assert.equal(out.reason.code, code);
     assert.ok(out.reason.cause.length > 20);
     assert.ok(out.reason.fix_steps.length >= 2);
     assert.match(out.log_tail, /boom/);
   }
   // Unknown future code falls back; non-failed build is not "explained".
+  const { call } = await connect(({ path }) => res(200, { build: { id: "buildone01", status: "failed", failureDiagnosis: { code: "brand_new" }, log: "" } }));
+  assert.equal(JSON.parse((await call("explain_build_failure", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildone01" })).text).reason.code, "unknown");
+  const fine = await (await connect(() => res(200, { build: { id: "buildone01", status: "finished" } }))).call("explain_build_failure", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildone01" });
   assert.equal(JSON.parse(fine.text).failed, false);
 });
 
 test("get_project merges project, latest build and commit status", async () => {
   const { call } = await connect(({ path }) => {
     if (path.endsWith("/commit-status")) return res(200, { state: "behind", latest: "aaa", deployed: "bbb", branch: "main" });
+    if (path.endsWith("/builds")) return res(200, { builds: [{ id: "buildone01", status: "finished" }] });
     return res(200, { deployment: row });
   });
+  const out = JSON.parse((await call("get_project", { project_id: "11111111-1111-4111-8111-111111111111" })).text);
   assert.equal(out.commit_status.state, "behind");
+  assert.equal(out.latest_build.id, "buildone01");
 });
 
 test("rollback and cancel_build call the right routes", async () => {
   const { call, calls } = await connect(() => res(200, { deployment: { status: "QUEUED" } }));
+  await call("rollback", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildone01" });
+  await call("cancel_build", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildtwo02" });
+  assert.equal(calls[0].path, "/deployments/11111111-1111-4111-8111-111111111111/builds/buildone01/rollback");
+  assert.equal(calls[1].path, "/deployments/11111111-1111-4111-8111-111111111111/builds/buildtwo02/cancel");
 });
 
 test("tool annotations", async () => {
@@ -184,6 +220,7 @@ test("every tool has a title, explicit hints and openWorldHint=false", async () 
   for (const n of ["rollback", "delete_env_var", "deploy", "set_env_vars", "cancel_build"]) { assert.equal(by[n].readOnlyHint, false, n); assert.equal(by[n].destructiveHint, true, n); }
 });
 
+const dbRow = { id: "22222222-2222-4222-8222-222222222222", service_id: "s1", name: "main-db", engine: "POSTGRESQL", database_name: "app", status: "RUNNING", created_at: "2026-01-01T00:00:00Z",
   internal_endpoint: "abc.internal:5432", password: "pw-leak-123", url: "postgres://u:pw-leak-123@h/db", connection_string: "postgres://x", username: "root" };
 
 test("list_databases aggregates per service and never returns secret fields", async () => {
@@ -203,6 +240,8 @@ test("list_databases aggregates per service and never returns secret fields", as
 
 test("get_database_logs tails sanitized logs and passes lines", async () => {
   const { call, calls } = await connect(() => res(200, { status: "ok", logs: "a\nb\nc\nd", lines: 2, fetchedAt: "2026-01-01T00:00:00Z" }));
+  const r = await call("get_database_logs", { database_id: "22222222-2222-4222-8222-222222222222", tail: 2 });
+  assert.equal(calls[0].path, "/managed-databases/22222222-2222-4222-8222-222222222222/logs");
   assert.match(calls[0].query, /lines=2/);
   assert.equal(JSON.parse(r.text).log, "c\nd");
   assert.ok(!r.text.includes(TOKEN));
@@ -210,8 +249,29 @@ test("get_database_logs tails sanitized logs and passes lines", async () => {
 
 test("get_project includes compact databases without secrets", async () => {
   const { call } = await connect(({ path }) => {
+    if (path === "/deployments/11111111-1111-4111-8111-111111111111") return res(200, { deployment: { ...row, service_id: "s1" } });
     if (path === "/services/s1/managed-databases") return res(200, { databases: [dbRow] });
     return res(404, { code: "X", status: "x" });
   });
+  const r = await call("get_project", { project_id: "11111111-1111-4111-8111-111111111111" });
+  assert.deepEqual(JSON.parse(r.text).databases, [{ id: "22222222-2222-4222-8222-222222222222", name: "main-db", engine: "POSTGRESQL", status: "RUNNING" }]);
   assert.ok(!r.text.includes("pw-leak-123") && !r.text.includes("internal"));
+});
+
+// Güvenlik: kimlikler API yoluna eklenmeden önce kesin desenle doğrulanır (".." yolu değiştirmemeli).
+test("ids are validated strictly so path segments cannot be reshaped", async () => {
+  const { call, calls } = await connect(() => res(200, { build: { id: "x", status: "finished" } }));
+  const D = "11111111-1111-4111-8111-111111111111";
+  for (const bad of ["..", "../admin", "a/b", "d1", "%2e%2e", "", D + "/../x"]) {
+    for (const tool of ["get_project", "get_build", "deploy", "list_env_vars"]) {
+      const out = await call(tool, { project_id: bad });
+      assert.match(out.text, /Project id must be a UUID|Invalid arguments|Input validation/, `${tool} ${bad}`);
+    }
+  }
+  for (const bad of ["..", "a/b", "b1", "x".repeat(101), "id with space", "../../x"]) {
+    assert.match((await call("get_build", { project_id: D, build_id: bad })).text, /Build id must be|Input validation|Invalid arguments/, bad);
+    assert.match((await call("rollback", { project_id: D, build_id: bad })).text, /Build id must be|Input validation|Invalid arguments/, bad);
+  }
+  assert.match((await call("get_database_logs", { database_id: ".." })).text, /UUID|Input validation|Invalid arguments/);
+  assert.equal(calls.length, 0, "geçersiz kimlikle hiçbir API isteği atılmamalı");
 });

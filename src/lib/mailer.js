@@ -329,6 +329,28 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
   return { delivered: true };
 }
 
+/**
+ * Yeni ajan erişimi (kişisel erişim anahtarı ya da OAuth bağlantısı) bildirimi: kullanıcının
+ * haberi olmadan oluşturulan bir jetonu erken fark etmesini sağlar.
+ */
+export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
+  const oauth = kind === "oauth";
+  const text = `${title}\n\n${what}\n\n${warn}\n`;
+  const html = layout({
+    theme,
+    lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(what)}</p>
+  });
+  return { subject: title, text, html };
+}
+
+  const { subject, text, html } = agentAccessGrantedTemplate({ lang, theme, kind, label: String(label).slice(0, 80) });
+    return { delivered: false };
+  }
+  return { delivered: true };
+}
+
 /** Başarılı yeni oturum bildirimi: hesap ele geçirmeyi erken fark ettirir. */
   const locale = lang === "de" ? "de-DE" : lang === "fr" ? "fr-FR" : lang === "zh" ? "zh-CN" : lang === "en" ? "en-US" : "tr-TR";
   const copy = lang === "zh"
@@ -650,6 +672,9 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 
 
 
+
+    ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
+    : `DeployVera replied to your ticket ${number}, “${ticket.subject}”.`);
   const text = `${title}\n\n${lead}\n\n${reply}\n\n${panelUrl}\n`;
   const html = layout({
     theme,

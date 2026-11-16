@@ -7,6 +7,10 @@ import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
 import { scheduleLogArchivePurge } from "./lib/log-archive-retention.js";
 import {withUser} from "./lib/db-context.js";
+import { checkDbRoleSubjectToRls } from "./lib/db-role-check.js";
+import { redactRuntimeLogs } from "./lib/build-log-sanitizer.js";
+import { revokeAllAgentCredentials } from "./lib/agent-credentials-revocation.js";
+import { stripInternalDeploymentFields, ownDeploymentsOnly } from "./lib/customer-deployment-view.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
 import {makePublicPorts} from "./lib/public-ports.js";
@@ -24,6 +28,8 @@ import crypto from "crypto";
 import sql from "./config/db.js";
 import { createOauthPublicRouter, createAgentOAuthSessionRouter } from "./lib/agent-oauth-routes.js";
 import { requireApproval, createApprovalsRouter } from "./lib/agent-approvals-routes.js";
+import { createAgentProjectGuards } from "./lib/agent-project-routes.js";
+import { publicRepositories, publicServiceRow } from "./lib/agent-project-tools.js";
 import { patStore, listActiveTokens, createToken, revokeToken } from "./lib/pat-store.js";
 import {
   agentTokensEnabled, isPatCandidate, validateCreateInput, publicAccessToken, stripEnvValues, stripDatabaseSecrets,
@@ -74,6 +80,7 @@ import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
+import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
 import * as admin from "./lib/admin.js";
@@ -195,6 +202,9 @@ dotenv.config();
 setPatStore(patStore);
 
 const app = express();
+// Yönlendirme büyük/küçük harfe duyarlı: `/api/Deployments/...` gibi biçimler paylaşım katmanını
+// atlatamaz (panel yalnız küçük harfli yolları çağırır).
+app.set("case sensitive routing", true);
 
 // İstemci IP'si yalnızca gerçekten önümüzde duran vekil sayısı kadar
 // X-Forwarded-For halkasından okunur. Aksi hâlde saldırgan başlığı kendi
@@ -470,6 +480,7 @@ app.use((req, res, next) => {
   next();
 });
 
+const router = Router({ caseSensitive: true });
 app.use("/api", router);
 const port = process.env.PORT || 3000;
 
@@ -778,6 +789,11 @@ router.post("/webhooks/gitea/deploy", giteaDeployWebhookLimiter, async (req, res
   }
   // Kullanıcı depolarındaki hook'lar depoya özel türetilmiş sırla imzalanır; paylaşılan
   // sistem sırrı yalnız yönetici tarafından kurulan sistem webhook'u içindir.
+  const signature = req.get("X-Gitea-Signature");
+  const repositoryId = Number(payload?.repository?.id);
+  const repositorySigned = verifyGiteaWebhookSignature(rawBody, signature, giteaOAuth.pushWebhookSecret(repositoryId));
+  const systemSigned = !repositorySigned && verifyGiteaWebhookSignature(rawBody, signature, process.env.GITEA_DEPLOY_WEBHOOK_SECRET || "");
+  if (!repositorySigned && !systemSigned) {
     return res.status(401).json({ status: "Invalid webhook signature", code: "WEBHOOK_SIGNATURE_INVALID" });
   }
   if (req.get("X-Gitea-Event") !== "push") return res.status(202).json({ status: "Ignored event" });
@@ -789,6 +805,8 @@ router.post("/webhooks/gitea/deploy", giteaDeployWebhookLimiter, async (req, res
     return res.status(400).json({ status: "Invalid delivery id", code: "WEBHOOK_DELIVERY_INVALID" });
   }
   try {
+    // Depoya özel imza: yalnız imzalanan repository.id ile eşleşen dağıtımlar tetiklenir.
+    const result = await deployGiteaPush({ ...push, deliveryId, signedRepositoryId: repositorySigned ? repositoryId : null });
     if (result.failed > 0) {
       return res.status(503).json({
         status: "Some deployments could not be queued", code: "DEPLOYMENT_BACKEND_UNAVAILABLE",
@@ -1367,6 +1385,9 @@ router.post("/logout", async (req, res) => {
         revokeAllAccessTokensForUser(userId),
         mfa.revokeUnlock(userId),
         mfa.revokeReauth(userId),
+        // Ajan anahtarları ve OAuth bağlantıları çıkışta korunur: çıkış bir
+        // ele geçirilme işareti değildir. Şifre sıfırlama/değiştirme, 2FA
+        // kapatma ve hesap durumu değişikliğinde iptal edilirler.
       ]);
     }
   } catch (error) {
@@ -1540,6 +1561,8 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
   try {
     await mfa.verify(req.user.id, req.body.code);
     await mfa.disable(req.user.id);
+    // MFA kapanınca parola+MFA ile üretilmiş ajan erişimi artık geçerli güvence taşımaz.
+    await revokeAllAgentCredentials(req.user.id);
     res.json({ status: "Two-factor disabled" });
   } catch (error) {
     if (error instanceof mfa.MfaError) {
@@ -1889,6 +1912,15 @@ router.get("/plans", async (req, res) => {
 router.use(makeSharedServiceMiddleware({authenticate:requireAuth,resolve:async(actor,kind,id,method)=>{
  const [row]=await withUser(actor,tx=>tx`SELECT shared_resource_owner(${kind},${id}::uuid,${method}) AS owner`);
 }}));
+
+// Derinlemesine savunma: erişim jetonu rota eşleşmesinden sonra da yalnız KENDİ kaynak kimliğine dokunabilir.
+const resolveSharedOwner = async (actor, kind, id, method) => {
+ const [row]=await withUser(actor,tx=>tx`SELECT shared_resource_owner(${kind},${id}::uuid,${method}) AS owner`);
+ return row?.owner??null;
+};
+const tokenResourceGuard = makeTokenResourceGuard({ authenticate: requireAuth, resolve: resolveSharedOwner });
+router.param("id", tokenResourceGuard);
+router.param("deploymentId", tokenResourceGuard);
 
 router.get("/services", requireAuth, async (req, res) => {
   try {
@@ -2395,12 +2427,9 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
     return res.sendStatus(200);
   }
 
-  if (body.iyziEventType !== "CHECKOUT_FORM_AUTH" || !body.token) {
-    return res.sendStatus(200);
   }
 
   try {
-    await completeIyzicoCheckout(body.token, {});
   } catch (error) {
     return res.status(503).json({ status: "Webhook processing deferred", code: "WEBHOOK_RETRY" });
   }
@@ -2924,7 +2953,14 @@ router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   }
 });
 
+// Depo listeleri yalnız jetonlarda sınırlanır (sağlayıcı API'sini taramak pahalı); panel akışı değişmez.
+const agentRepoListLimiter = rateLimit({ name: "agent-repo-list", max: 30, windowSeconds: 60, keyFrom: (req) => req.user.id });
+const limitTokenRepoList = (req, res, next) => (req.pat ? agentRepoListLimiter(req, res, next) : next());
+const patRepos = (req, repositories) => (req.pat ? publicRepositories(repositories) : repositories);
+
+router.get("/github/repositories", requireAuth, requirePrivilegedAccountUnlock, limitTokenRepoList, async (req, res) => {
   try {
+    res.json({ status: "ok", repositories: patRepos(req, await github.listRepositories(req.user.id)) });
   } catch (error) {
     githubErrorResponse(res, error);
   }
@@ -2967,7 +3003,9 @@ router.get("/gitlab/callback", gitlabCallbackLimiter, async (req, res) => {
   }
 });
 
+router.get("/gitlab/repositories", requireAuth, requirePrivilegedAccountUnlock, limitTokenRepoList, async (req, res) => {
   try {
+    res.json({ status: "ok", repositories: patRepos(req, await gitlab.listRepositories(req.user.id)) });
   } catch (error) {
     gitlabErrorResponse(res, error);
   }
@@ -3011,6 +3049,7 @@ async function requireGiteaConnector(req, res, next) {
 
 // A Gitea connection belongs to the signed-in user, not to the unlocked admin
 // workspace. Each user authorizes their own Gitea account and repository access.
+router.post("/gitea/connect", requireAuth, requireGiteaConnector, requirePrivilegedAccountUnlock, giteaConnectLimiter, async (req, res) => {
   try { res.json({ status: "ok", url: await giteaOAuth.startOAuth(req.user.id, req.body?.allowLegacyAccess === true) }); }
   catch (error) { giteaOAuthErrorResponse(res, error); }
 });
@@ -3039,11 +3078,15 @@ router.get("/gitea/callback", giteaCallbackLimiter, async (req, res) => {
   }
 });
 
+router.get("/gitea/repositories", requireAuth, requireGiteaConnector, limitTokenRepoList, async (req, res) => {
+  try { res.json({ status: "ok", repositories: patRepos(req, await giteaOAuth.listRepositories(req.user.id, {
     category: req.query.category === "public" ? "public" : "account",
     search: typeof req.query.q === "string" ? req.query.q.slice(0, 100) : "",
+  })) }); }
   catch (error) { giteaOAuthErrorResponse(res, error); }
 });
 
+router.delete("/gitea", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, async (req, res) => {
   try { await giteaOAuth.disconnect(req.user.id); res.json({ status: "Gitea disconnected" }); }
   catch (error) { giteaOAuthErrorResponse(res, error); }
 });
@@ -3136,6 +3179,18 @@ async function tryAutoAssignAccountSubdomain(userId, deployment, requested) {
   }
 }
 
+// Jeton istekleri için proje oluşturma/alan adı ön katmanları (onaydan ÖNCE; bkz. agent-project-routes.js).
+const { tokenCreateGuard, tokenDomainGuard, tokenDomainBodyGuard } = createAgentProjectGuards({
+  findService,
+  countDeployments: async (userId, serviceId) => (await withUser(userId, (tx) => tx`SELECT count(*)::int AS count FROM deployments WHERE service_id = ${serviceId}`))[0].count,
+  setCustomDomain,
+  deployErrorResponse,
+  resourceUserId,
+});
+// Jeton yanıtlarında sağlayıcı iç alanları (Coolify kimlikleri, webhook gizli özeti) çıkarılır.
+const patDeployment = (req, deployment) => (req.pat ? stripInternalDeploymentFields(deployment) : deployment);
+
+router.post("/services/:id/deployments", requireAuth, requirePrivilegedAccountUnlock, deploymentCreateLimiter, reqBody(["repoUrl"]), tokenCreateGuard, requireApproval, async (req, res) => {
   let idempotencyClaim = null;
   try {
     idempotencyClaim = await claimIdempotencyRequest(
@@ -3148,8 +3203,11 @@ async function tryAutoAssignAccountSubdomain(userId, deployment, requested) {
       return res.status(idempotencyClaim.status).json(idempotencyClaim.body);
     }
     let deployment = await createDeployment(resourceUserId(req), req.params.id, req.body);
+    // Jeton: hesap alan adından otomatik alt alan adı atanmaz (yönlendirme yalnız set_domain onayıyla değişir).
+    deployment = await tryAutoAssignAccountSubdomain(resourceUserId(req), deployment, req.pat ? null : req.body?.accountSubdomain);
     const body = {
       status: firstBuild.buildStarted ? "Deployment created and build started" : "Deployment created",
+      deployment: patDeployment(req, firstBuild.deployment),
       buildStarted: firstBuild.buildStarted,
       ...(firstBuild.buildStartError ? { buildStartError: firstBuild.buildStartError } : {}),
     };
@@ -3292,6 +3350,7 @@ router.put("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAcco
 
   try {
     const deployment = await setCustomDomain(resourceUserId(req), req.params.id, req.body.domain, { includeWww: req.body.includeWww });
+    res.json({ status: "Custom domain updated", deployment: patDeployment(req, deployment) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -3434,6 +3493,7 @@ router.post("/dns/check", requireAuth, dnsCheckLimiter, reqBody(["target"]), asy
 
   try {
     const deployment = await removeCustomDomain(resourceUserId(req), req.params.id);
+    res.json({ status: "Custom domain removed", deployment: patDeployment(req, deployment) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -3483,6 +3543,7 @@ router.post("/deployments/:id/workspace",requireAuth,requirePrivilegedAccountUnl
 router.get("/deployments/:id/logs", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentProviderReadLimiter, async (req, res) => {
   try {
     const lines = Math.min(Number(req.query.lines) || 200, 1000);
+    res.json({ status: "ok", logs: redactRuntimeLogs(await deploymentLogs(resourceUserId(req), req.params.id, lines)) });
   } catch (error) {
     deployErrorResponse(res, error);
   }
@@ -3780,10 +3841,15 @@ router.post(
  */
 router.get("/deployments", requireAuth, async (req, res) => {
   try {
+    // Jeton yalnız kendi dağıtımlarını görür: paylaşılan (collaborator) satırlar, Coolify
+    // senkronizasyonundan ÖNCE elenir.
     const deployments =
       req.query.sync === "1"
+        ? await syncDeployments(resourceUserId(req), { ownOnly })
         : await listDeployments(resourceUserId(req));
+    const visible = ownOnly ? ownDeploymentsOnly(deployments, req.user.id) : deployments;
 
+    res.json({ status: "ok", deployments: stripInternalDeploymentFields(visible) });
   } catch (error) {
     console.error("[deployments] liste yüklenemedi:", error);
     res.status(500).json({
@@ -3840,6 +3906,10 @@ router.post("/me/access-tokens", agentTokensGate, requireAuth, async (req, res, 
     if (created.code === "TOKEN_LIMIT") {
       return res.status(409).json({ status: "Active access token limit reached", code: "TOKEN_LIMIT" });
     }
+    // Güvenlik bildirimi: hesap sahibi yeni anahtarı fark edebilsin (en iyi çaba; yanıtı geciktirmez).
+    void sendAgentAccessGrantedMail({ to: req.user.email, kind: "pat", label: input.name }).catch((error) => {
+      console.warn(`[mail] ajan erişimi bildirimi gönderilemedi: ${error.message}`);
+    });
     res.set("Cache-Control", "no-store");
     res.status(201).json({ token: created.token, accessToken: publicAccessToken(created.row) });
   } catch (error) {
@@ -4102,6 +4172,15 @@ app.use((error, _req, res, next) => {
   // Açılışta bir kez sınanıyor; başarısızlık sunucuyu düşürmüyor ama
   // üretimde kaydın çalışmayacağı yüksek sesle söyleniyor.
   void verifyConnection();
+  // Uygulama rolü RLS'e tabi olmalı; değilse kritik günlük + yönetici uyarısı (başlatma engellenmez).
+  void checkDbRoleSubjectToRls({
+    query: () => sql`SELECT (rolsuper OR rolbypassrls) AS bypasses_rls, rolname AS role FROM pg_roles WHERE rolname = current_user`,
+    log: (message) => console.error(message),
+    alert: () => sendAdminOperationalErrorMail({
+      code: "DB_ROLE_BYPASSES_RLS", customerEmail: "platform", serviceId: "", poolState: "CRITICAL",
+      poolError: "Uygulama veritabani rolu superuser veya BYPASSRLS; RLS izolasyonu uygulanmiyor.", action: "startup",
+    }),
+  });
   scheduleBillingCron();
   scheduleJourneyPruning();
   scheduleCriticalSecurityMail();

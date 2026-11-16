@@ -16,3 +16,4 @@ USER node
 # Açılışta önce migration'lar (bkz. scripts/migrate-remote.mjs — taze bir
 # veritabanında rol/DB'yi de kendisi hazırlıyor), sonra sunucu. İkisi de
 # idempotent; her yeniden başlatmada güvenle tekrar çalışır.
+# Sahip (DDL) kimlik bilgileri yalnız migration sürecinde gerekir; API sürecine geçmez.

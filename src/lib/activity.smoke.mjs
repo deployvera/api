@@ -26,3 +26,7 @@ console.log("activity smoke: routes are classified without query/body data");
 
 const {readFileSync}=await import('node:fs');const {runInNewContext}=await import('node:vm');
 const source=readFileSync(new URL('./activity.js',import.meta.url),'utf8').match(/export (function userActivityMiddleware[\s\S]*)/)[1];
+const { requestPath: realRequestPath, activityAction: realAction, activityTarget: realTarget } = await import("./activity-classification.js");
+assert.equal(realRequestPath({ originalUrl: "/API/Deployments//abc/Stop?x=1" }), "/deployments/abc/Stop");
+assert.equal(realAction("/deployments/abc/STOP"), "DEPLOYMENT_CONTROL");
+assert.equal(realTarget({ params: {} }, realRequestPath({ originalUrl: "/api/Deployments/abc/stop" })).type, "deployment");
