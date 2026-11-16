@@ -132,6 +132,7 @@ import {
   completeIdempotencyRequest,
   IdempotencyError,
 } from "./lib/idempotency.js";
+import { getDeploymentSecurity } from "./lib/image-scan.js";
 import { startFirstBuild } from "./lib/first-build.js";
 import { unlockAfterAccountReauth } from "./lib/account-reauth-unlock.js";
 import { inspectRepository, repositoryBranches } from "./lib/repository-inspection.js";
@@ -3289,6 +3290,14 @@ router.patch("/deployments/:id/auto-deploy", requireAuth, requirePrivilegedAccou
 router.get("/deployments/:id/runtime-diagnosis", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try { res.json({ diagnosis: await getRuntimeDiagnosis(resourceUserId(req), req.params.id) }); }
   catch (error) { deployErrorResponse(res, error); }
+});
+
+router.get("/deployments/:id/security", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try {
+    const result = await getDeploymentSecurity(resourceUserId(req), req.params.id);
+    if (!result.found) return res.status(404).json({ code: "DEPLOYMENT_NOT_FOUND" });
+    res.json({ status: "ok", security: { latest: result.latest, history: result.history } });
+  } catch (error) { deployErrorResponse(res, error); }
 });
 
 router.get("/deployments/:id/build-settings", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
