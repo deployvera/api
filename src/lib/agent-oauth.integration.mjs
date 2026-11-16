@@ -14,6 +14,7 @@ const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_
 function start(port, oauth) {
   const child = spawn(process.execPath, ["src/index.js"], {
     env: { ...process.env, PORT: String(port), AGENT_TOKENS_ENABLED: "true", AGENT_OAUTH_ENABLED: oauth,
+      PANEL_URL: "https://deployvera.com", BILLING_CRON_ENABLED: "false", ADMIN_PUSH_ENABLED: "false" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.logs = "";
@@ -297,6 +298,7 @@ try {
   const oauthTok = await bearerFor();
   const req1 = await api(rollbackPath(buildA), { method: "POST", bearer: oauthTok });
   assert.equal(req1.status, 403); assert.equal(req1.body.code, "APPROVAL_REQUIRED");
+  assert.match(req1.body.approvalId, /^apr_/); assert.equal(req1.body.approvalUrl, `https://deployvera.com/approve/${req1.body.approvalId}`);
   assert.ok(new Date(req1.body.expiresAt) > new Date()); assert.equal(req1.body.action.kind, "rollback");
   assert.equal(req1.body.action.projectName, "oauth-test"); assert.match(req1.body.action.detail, new RegExp(buildA.slice(0, 8)));
   const approvalId = req1.body.approvalId;

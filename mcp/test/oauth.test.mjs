@@ -7,6 +7,7 @@ import { connect, res, BASE } from "./helpers.mjs";
 
 const PRM_URL = "https://mcp.deployvera.com/.well-known/oauth-protected-resource";
 const OAUTH = "dvo_OAUTHTOKENAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const APR = { code: "APPROVAL_REQUIRED", approvalId: "apr_abc123", approvalUrl: "https://deployvera.com/approve/apr_abc123", expiresAt: "2026-11-15T12:10:00Z", action: { kind: "rollback", projectName: "my-app", detail: "Build abc1234 sürümüne geri dönülecek" } };
 
 async function boot(routes) {
   const calls = [];
@@ -72,6 +73,7 @@ test("a dvo_ token is accepted and works; other API errors stay tool errors (HTT
 test("approval fallback: result (not error) with URL, expiry and approval_id; no server->client elicitation", async () => {
   const { call, calls } = await connect(() => res(403, APR));
   assert.ok(!r.isError);
+  assert.match(r.text, /https:\/\/deployvera\.com\/approve\/apr_abc123/);
   assert.match(r.text, /2026-11-15T12:10:00Z/);
   assert.match(r.text, /approval_id="apr_abc123"/);
   assert.match(r.text, /Bu işlem için kullanıcı onayı gerekiyor/);

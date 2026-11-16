@@ -103,7 +103,9 @@ assert.equal(validateRegistration({ redirect_uris: ["https://a.example/cb"], tok
 assert.equal(validateRegistration({ redirect_uris: ["javascript:1"] }).error, "invalid_redirect_uri");
 
 // --- AS meta verisi ---
+const metadata = authorizationServerMetadata({ PANEL_URL: "https://deployvera.com" });
 assert.equal(metadata.issuer, "https://api.deployvera.com");
+assert.equal(metadata.authorization_endpoint, "https://deployvera.com/oauth/authorize");
 assert.deepEqual(metadata.code_challenge_methods_supported, ["S256"]);
 assert.equal(metadata.client_id_metadata_document_supported, true);
 assert.equal(metadata.token_endpoint, "https://api.deployvera.com/oauth/token");

@@ -80,6 +80,7 @@ Typical flow after pushing code: `deploy`, then `get_build` with `wait_seconds=1
 
 
 1. The tool returns a normal result (not an error) with an approval link, its expiry (10 minutes) and an `approval_id`.
+2. The agent shows the link to you. Approval links open on `https://deployvera.com/approve/…`. Check that the address bar shows `deployvera.com` before you enter your password, then confirm (or deny) with your password and TOTP.
 3. The agent calls the same tool again with the same arguments plus `approval_id`; the server sends it as `X-DeployVera-Approval`. `check_approval` shows the status meanwhile.
 
 
