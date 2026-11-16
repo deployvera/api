@@ -3218,6 +3218,10 @@ export async function deploymentCommitStatus(userId, deploymentId, { refresh = f
     const commits = source.status === "fulfilled" ? source.value : [];
     const builds = history.status === "fulfilled" ? history.value : [];
     const sourceError = source.status === "rejected" ? commitSourceError(source.reason?.code) : null;
+    // Erişim/yeniden bağlanma/hız sınırı gibi kaynak sorunları 200 + sourceError olarak döner: panel bu
+    // yoklamayı arka planda yapar, 403/429 her seferinde tarayıcı konsoluna hata olarak düşüyordu.
+    const quietSourceError = ["GIT_RECONNECT_REQUIRED", "GIT_ACCESS_FORBIDDEN", "GIT_RATE_LIMITED"].includes(sourceError);
+    if (source.status === "rejected" && history.status === "rejected" && !quietSourceError) throw source.reason;
     const latest = commits[0]?.sha ?? null;
     const deployed = recorded ?? builds.find(build => build.status === "finished" && /^[a-f\d]{7,40}$/i.test(build.commit || ""))?.commit ?? null;
     let state = commitRelation(latest, deployed, commits);
