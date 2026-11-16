@@ -12,15 +12,26 @@ export function buildFailureDiagnosis(raw) {
     ["dns", /\bEAI_AGAIN\b|\bENOTFOUND\b|getaddrinfo/i],
     ["database_unreachable", /\bECONNREFUSED\b|\bETIMEDOUT\b|\bEHOSTUNREACH\b|\bENETUNREACH\b/i],
     ["database_schema", /relation .* does not exist|\bP202[12]\b|no such table|Unknown column/i],
+    // Prisma migrate satırları: P1001/P1000 yalnız `prisma migrate` bağlamında sınıflanır (git "Authentication failed" ile çakışmasın).
+    ["database_unreachable", /^(?=[\s\S]*prisma migrate)[\s\S]*?(?:\bP1001\b|Can't reach database server)/i],
+    ["database_credentials", /^(?=[\s\S]*prisma migrate)[\s\S]*?(?:\bP1000\b|Authentication failed)/i],
     ["port", /\bEADDRINUSE\b|listen EACCES/i],
     ["disk", /\bENOSPC\b|no space left on device/i],
+    ["permissions", /\bEACCES\b|\bEPERM\b|\bEROFS\b|Read-only file system|cannot create .*: Permission denied/i],
     ["source_transfer", /RPC failed|curl \d+ .*transfer closed|early EOF|fetch-pack: invalid index-pack output|unexpected disconnect while reading sideband packet|connection (?:reset|timed out).*git|unable to read data from the transport connection/i],
     ["native_dependency", /Cannot find native binding|Cannot find module ['"]@(?:rolldown|rollup)\/(?:binding|rollup)-|Failed to load SWC binary/i],
     ["missing_start", /Missing script:\s*["']?start|No start command (?:could be )?found|(?:ba|da|z|k)?sh: -c: (?:option )?requires an argument|exec: "": executable file not found|exec: no command specified|OCI runtime .*exec: ""/i],
     ["memory", /JavaScript heap out of memory|Allocation failed.*heap|(?:exit|exited|exit code)\s*:?\s*137\b|OOMKilled|\bKilled\b|out of memory/i],
     ["source_access", /Authentication failed|Permission denied \(publickey\)|Repository not found|could not read Username|fatal:.*(?:unable to access|could not read)/i],
     ["dependencies", /npm (?:ERR!|error) code (?:ERESOLVE|ETARGET|EINTEGRITY|ELOCKVERIFY)|npm ci.*(?:only install|in sync)|ERR_PNPM_OUTDATED_LOCKFILE|frozen.lockfile.*(?:fail|outdated)/i],
+    ["configuration", /(?:Missing|required|not set).*environment variable|environment variable.*(?:missing|required|not set)|Invalid environment variables|Missing required env\b|Eksik ortam de\S*kenleri|Remote branch .* not found in upstream|cat: can't open .*No such file or directory|COPY failed: file not found|failed to compute cache key:.*not found/i],
     ["compile", /Type error:|error TS\d+|Failed to compile|Module not found:|Could not resolve|SyntaxError:|Build failed with \d+ error/i],
+    // Sarmalayıcı satırlar: kök neden bulunamazsa kullanılır.
+    ["database_schema", /^(?=[\s\S]*prisma migrate)/i],
+    ["port", /New container is not healthy, rolling back to the old container/i],
+    ["missing_start", /New container exited or is restart-looping[^\n]*exit code=0/i],
+    ["native_dependency", /process "[^"\n]*apt-get install[^"\n]*" did not complete successfully|E: Unable to locate package/],
+    ["compile", /process "[^"\n]*\b(?:npm|yarn|pnpm)(?:\s+run)?\s+build\b[^"\n]*" did not complete successfully/i],
   ];
   const match = patterns.find(([, pattern]) => pattern.test(text));
   return { code: match?.[0] || "unknown", confidence: match ? "detected" : "possible" };
