@@ -66,6 +66,8 @@ claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
 | `list_projects` | read | Projects with status, live URL, repo/branch, last build |
 | `get_project` | read | Details, latest build, and whether the live commit is behind the branch |
 | `get_build` | read | Build status (latest by default); `wait_seconds` (0-120) polls every 5 s until it ends |
+| `list_databases` | read | Managed databases (id, name, engine, status, project). Never connection details or credentials |
+| `get_database_logs` | read | Tail (default 100, max 500) of a managed database's sanitized operational log |
 | `get_build_logs` | read | Tail (default 200, max 1000) of the sanitized build log, or `source: "runtime"` |
 | `explain_build_failure` | read | Reason code, plain-English cause, concrete fix steps and the last ~40 log lines |
 | `list_env_vars` | env | Keys and flags only (build-time, multiline). Values are never returned |

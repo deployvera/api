@@ -183,3 +183,35 @@ test("every tool has a title, explicit hints and openWorldHint=false", async () 
   // Directory rule: every tool that modifies or deletes data is destructiveHint=true (always prompts in Claude).
   for (const n of ["rollback", "delete_env_var", "deploy", "set_env_vars", "cancel_build"]) { assert.equal(by[n].readOnlyHint, false, n); assert.equal(by[n].destructiveHint, true, n); }
 });
+
+  internal_endpoint: "abc.internal:5432", password: "pw-leak-123", url: "postgres://u:pw-leak-123@h/db", connection_string: "postgres://x", username: "root" };
+
+test("list_databases aggregates per service and never returns secret fields", async () => {
+  const { call, calls } = await connect(({ path }) => {
+    if (path === "/services") return res(200, { services: [{ id: "s1", label: "Shop", status: "ACTIVE" }, { id: "s2", label: "Blog", status: "ACTIVE" }] });
+    if (path === "/services/s1/managed-databases") return res(200, { databases: [dbRow], quota: { used: 1, limit: 3 } });
+    if (path === "/services/s2/managed-databases") return res(404, { code: "SERVICE_NOT_FOUND", status: "x" });
+  });
+  const r = await call("list_databases");
+  const out = JSON.parse(r.text);
+  assert.equal(out.count, 1);
+  assert.deepEqual(Object.keys(out.databases[0]).sort(), ["created_at", "database_name", "engine", "id", "name", "service_id", "service_name", "service_status", "status"]);
+  assert.equal(out.databases[0].service_name, "Shop");
+  for (const leak of ["pw-leak-123", "postgres://", "internal", "root"]) assert.ok(!r.text.includes(leak), leak);
+  assert.ok(calls.every((c) => c.method === "GET"));
+});
+
+test("get_database_logs tails sanitized logs and passes lines", async () => {
+  const { call, calls } = await connect(() => res(200, { status: "ok", logs: "a\nb\nc\nd", lines: 2, fetchedAt: "2026-01-01T00:00:00Z" }));
+  assert.match(calls[0].query, /lines=2/);
+  assert.equal(JSON.parse(r.text).log, "c\nd");
+  assert.ok(!r.text.includes(TOKEN));
+});
+
+test("get_project includes compact databases without secrets", async () => {
+  const { call } = await connect(({ path }) => {
+    if (path === "/services/s1/managed-databases") return res(200, { databases: [dbRow] });
+    return res(404, { code: "X", status: "x" });
+  });
+  assert.ok(!r.text.includes("pw-leak-123") && !r.text.includes("internal"));
+});

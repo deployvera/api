@@ -64,6 +64,9 @@ const ALLOWLIST = new Map([
   ["GET /deployments/:id/commit-status", "read"],
   ["GET /deployments/:id/repository-commits", "read"],
   ["GET /deployments/:id/rollback-options", "read"],
+  // Yönetilen veritabanı görünürlüğü (salt okunur): bağlantı/oturum/parola rotaları ASLA listeye eklenmez.
+  ["GET /services/:id/managed-databases", "read"],
+  ["GET /managed-databases/:id/logs", "read"],
   ["POST /deployments/:id/deploy", "deploy"],
   ["POST /deployments/:id/repository-commits/:sha/deploy", "deploy"],
   ["POST /deployments/:id/builds/:buildId/cancel", "deploy"],
@@ -167,4 +170,21 @@ export function stripEnvValues(envs) {
   return envs.map(({ value, ...rest }) => ({
     ...rest,
   }));
+}
+
+const PAT_DATABASE_FIELDS = [
+  "id", "service_id", "name", "engine", "database_name", "status", "created_at", "updated_at",
+  "service_label", "service_status",
+];
+
+/**
+ * PAT yanıtlarında yönetilen veritabanı satırları izin listesiyle süzülür:
+ * iç uç nokta (internal_endpoint), kullanıcı, parola, bağlantı dizesi gibi alanlar
+ * (bugün veya ileride eklense de) jetona asla ulaşmaz.
+ */
+export function stripDatabaseSecrets(databases) {
+  if (!Array.isArray(databases)) return databases;
+  return databases.map((row) => Object.fromEntries(
+    PAT_DATABASE_FIELDS.filter((key) => row?.[key] !== undefined).map((key) => [key, row[key]]),
+  ));
 }

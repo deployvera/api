@@ -28,6 +28,7 @@ const expected = {
     ["GET", "/deployments/:id/builds/:buildId"], ["GET", "/deployments/:id/logs"],
     ["GET", "/deployments/:id/runtime-diagnosis"], ["GET", "/deployments/:id/commit-status"],
     ["GET", "/deployments/:id/repository-commits"], ["GET", "/deployments/:id/rollback-options"],
+    ["GET", "/services/:id/managed-databases"], ["GET", "/managed-databases/:id/logs"],
   ],
   deploy: [
     ["POST", "/deployments/:id/deploy"], ["POST", "/deployments/:id/repository-commits/:sha/deploy"],
@@ -52,6 +53,12 @@ for (const [method, route] of [
   ["GET", "/me"], ["GET", "/me/access-tokens"], ["POST", "/me/access-tokens"], ["DELETE", "/me/access-tokens/:id"],
   ["GET", "/deployments/:id/builds/:buildId/resource-usage"], ["PUT", "/deployments/:id/envs"],
   ["GET", "/deployments/:id/preview-auth"], ["POST", "/deployments/:id/workspace"],
+  ["GET", "/managed-databases"], ["POST", "/services/:id/managed-databases"], ["DELETE", "/managed-databases/:id"],
+  ["GET", "/managed-databases/:id/connection"], ["POST", "/managed-databases/:id/session"],
+  ["POST", "/managed-databases/:id/mongo-session"], ["POST", "/managed-databases/:id/redis-session"],
+  ["GET", "/managed-databases/:id/compass"], ["POST", "/managed-databases/:id/compass"],
+  ["GET", "/managed-databases/:id/explorer"], ["POST", "/managed-databases/:id/explorer"],
+  ["GET", "/services/:id/database-connections"], ["POST", "/database-connections/:id/session"],
 ]) {
   const result = pat.checkPatAccess({ method, baseUrl: "/api", routePath: route, scopes: ["read", "deploy", "env"] });
   assert.equal(result.ok, false, `${method} ${route}`);
@@ -202,3 +209,19 @@ console.log("✓ PAT: ön süzgeç ve çift geçiş");
   assert.equal(pat.stripEnvValues(undefined), undefined);
 }
 console.log("✓ PAT: env değerleri soyuluyor");
+
+// Veritabanı yanıtlarında sır/bağlantı alanı PAT'a ulaşmaz (izin listesiyle süzülür)
+{
+  const out = pat.stripDatabaseSecrets([{
+    id: "d1", service_id: "s1", name: "db", engine: "POSTGRESQL", database_name: "app", status: "RUNNING",
+    created_at: "t", updated_at: "t", service_label: "Shop", service_status: "ACTIVE",
+    internal_endpoint: "abc.internal:5432", password: "pw-leak", url: "postgres://u:pw@h/db",
+    connection_string: "postgres://x", username: "root", coolify_uuid: "cu",
+  }]);
+  const text = JSON.stringify(out);
+  for (const leak of ["internal", "pw-leak", "postgres://", "root", "cu\""]) assert.equal(text.includes(leak), false, leak);
+  assert.equal(out[0].status, "RUNNING");
+  assert.equal(out[0].engine, "POSTGRESQL");
+  assert.equal(pat.stripDatabaseSecrets(undefined), undefined);
+}
+console.log("✓ PAT: veritabanı alanları süzülüyor");

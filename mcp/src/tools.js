@@ -98,6 +98,28 @@ function compactProject(row) {
   };
 }
 
+
+/** Allowlisted, secret-free database row. Anything not named here is dropped. */
+function compactDatabase(row, service) {
+  return {
+    id: row.id,
+    name: pick(row, "name"),
+    database_name: pick(row, "database_name"),
+    engine: pick(row, "engine"),
+    status: pick(row, "status"),
+    service_id: pick(row, "service_id") ?? service?.id ?? null,
+    service_name: pick(row, "service_label") ?? pick(service, "label", "name"),
+    service_status: pick(row, "service_status") ?? pick(service, "status"),
+    created_at: pick(row, "created_at"),
+  };
+}
+
+async function listServiceDatabases(client, service) {
+  const res = await client.get(`/services/${enc(service.id)}/managed-databases`);
+  const rows = Array.isArray(res.databases) ? res.databases : [];
+  return { rows: rows.map((row) => compactDatabase(row, service)), quota: res.quota ?? null };
+}
+
 async function latestBuildId(client, id) {
   const { builds } = await client.get(`/deployments/${enc(id)}/builds`, { take: 1 });
   return Array.isArray(builds) && builds[0]?.id ? builds[0].id : null;
@@ -151,16 +173,61 @@ function tailLines(text, n) {
       client.get(`/deployments/${id}/builds`, { take: 1 }),
       client.get(`/deployments/${id}/commit-status`),
     ]);
+    const serviceId = dep.status === "fulfilled" ? dep.value.deployment?.service_id ?? dep.value.deployment?.serviceId : null;
+    const dbs = serviceId
+      ? await listServiceDatabases(client, { id: serviceId }).then((r) => r.rows.map(({ id: dbId, name, engine, status }) => ({ id: dbId, name, engine, status })), () => null)
+      : null;
     if (dep.status === "rejected") throw dep.reason;
     const latest = builds.status === "fulfilled" ? builds.value.builds?.[0] : null;
     const c = commit.status === "fulfilled" ? commit.value : null;
     return ok({
       project: compactProject(dep.value.deployment),
       latest_build: compactBuild(latest),
+      ...(dbs && dbs.length ? { databases: dbs } : {}),
       commit_status: c
         ? { state: c.state ?? null, latest_commit: c.latest ?? null, deployed_commit: c.deployed ?? null, branch: c.branch ?? null, source_error: c.sourceError ?? null }
         : { unavailable: commit.reason?.message ?? "not available" },
     });
+  });
+
+  tool("list_databases", {
+    title: "List managed databases",
+    description:
+      "Lists the user's managed databases across all projects with id, name, engine, status, and the project they belong to. Connection details and credentials are never included.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async () => {
+    const { services } = await client.get("/services");
+    const list = (Array.isArray(services) ? services : []).filter((svc) => svc?.id).slice(0, 50);
+    const results = await Promise.allSettled(list.map((svc) => listServiceDatabases(client, svc)));
+    const databases = [];
+    const quotas = {};
+    let unavailable = 0;
+    results.forEach((r, i) => {
+      if (r.status === "fulfilled") {
+        databases.push(...r.value.rows);
+        if (r.value.quota) quotas[list[i].id] = r.value.quota;
+      } else if (!(r.reason instanceof ApiError) || r.reason.status !== 404) unavailable += 1;
+    });
+    return ok({
+      count: databases.length,
+      databases,
+      ...(Object.keys(quotas).length ? { quota_per_project: quotas } : {}),
+      ...(unavailable ? { unavailable_projects: unavailable } : {}),
+    });
+  });
+
+  tool("get_database_logs", {
+    title: "Get managed database logs",
+    description:
+      "Returns the last lines of a managed database's sanitized operational log (queries, row data and credentials are redacted).",
+    inputSchema: {
+      tail: z.number().int().min(1).max(500).default(100).describe("Number of last lines (max 500)."),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ database_id, tail = 100 }) => {
+    const res = await client.get(`/managed-databases/${enc(database_id)}/logs`, { lines: tail });
+    return ok({ database_id, tail, log: tailLines(typeof res.logs === "string" ? res.logs : "", tail), fetched_at: res.fetchedAt ?? null });
   });
 
   tool("get_build", {

@@ -34,3 +34,19 @@
         }
       ]
     }
+  ],
+  "icons": [
+    {
+      "src": "https://deployvera.com/brand/icons/deployvera-app-icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "512x512"
+      ]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/deployvera/deployvera-mcp",
+    "source": "github",
+    "id": "1458682301"
+  }
+}

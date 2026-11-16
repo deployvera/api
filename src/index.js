@@ -26,6 +26,7 @@ import { createOauthPublicRouter, createAgentOAuthSessionRouter } from "./lib/ag
 import { requireApproval, createApprovalsRouter } from "./lib/agent-approvals-routes.js";
 import { patStore, listActiveTokens, createToken, revokeToken } from "./lib/pat-store.js";
 import {
+  agentTokensEnabled, isPatCandidate, validateCreateInput, publicAccessToken, stripEnvValues, stripDatabaseSecrets,
 } from "./lib/personal-access-tokens.js";
 import emailFeedbackStore from "./lib/email-feedback-store.js";
 import { createSesFeedbackRouter } from "./lib/ses-feedback-route.js";
@@ -2482,6 +2483,7 @@ router.get("/managed-databases", requireAuth, async (req, res) => {
 router.get("/services/:id/managed-databases", requireAuth, async (req, res) => {
   try {
     const result = await listManagedDatabases(resourceUserId(req), req.params.id);
+    res.json({ status: "ok", ...result, ...(req.pat ? { databases: stripDatabaseSecrets(result.databases) } : {}) });
   } catch (error) {
     managedDatabaseErrorResponse(res, error);
   }
