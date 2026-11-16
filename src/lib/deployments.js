@@ -487,7 +487,6 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
-async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -701,6 +700,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
+  let source = String(input.source || "public").toLowerCase();
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
   // `publicOnly` (yönetici müşteri adına oluşturma): müşterinin bağlı Gitea jetonu asla kullanılmaz.
@@ -1740,6 +1740,7 @@ export async function applyRuntimeEnvironment(userId, deploymentId) {
         await redisClient.del(deliveryKey).catch(() => {});
         continue;
       }
+      if (queued.ignored) { await redisClient.del(deliveryKey).catch(() => {}); continue; }
       result.queued += 1;
       // Aynı GitHub teslimatının yeniden gönderilmesi ikinci build açmasın.
       await redisClient.set(deliveryKey, "queued", { EX: 86_400 }).catch((error) => {

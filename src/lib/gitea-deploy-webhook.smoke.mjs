@@ -29,5 +29,9 @@ assert.match(dep, /giteaTargetMatchesSignedRepository\(target, signedRepositoryI
 const giteaPush = dep.slice(dep.indexOf("export async function deployGiteaPush"), dep.indexOf("export async function recoverMissedGitHubPushes"));
 assert.doesNotMatch(giteaPush, /\bdeliveryKey\b/);
 assert.match(dep, /if \(queued\.ignored\) \{ await redisClient\.del\(key\); continue; \}/);
+// GitHub yolu: tanımsız `key` ReferenceError üretip webhook'u 503 yapıyordu.
+const githubPush = dep.slice(dep.indexOf("export async function deployGitHubPush"), dep.indexOf("export async function deployGiteaPush"));
+assert.doesNotMatch(githubPush, /redisClient\.(del|set)\(key\b/);
+assert.match(githubPush, /if \(queued\.ignored\) \{ await redisClient\.del\(deliveryKey\)/);
 assert.match(fs.readFileSync(new URL("../../db/148_gitea_push_targets_repository_id.sql", import.meta.url), "utf8"), /source_project_id BIGINT/);
 console.log("✓ Gitea deploy webhook verification smoke test passed");
