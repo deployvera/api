@@ -1,4 +1,6 @@
 import express, { Router } from "express";
+import sql from "../config/db.js";
+import { sendAgentAccessGrantedMail } from "./mailer.js";
 import {
   OAUTH_ACCESS_TTL_SECONDS, OAUTH_GRANT_DAYS, OAUTH_DEFAULT_GRANT_DAYS, OAUTH_MAX_ACTIVE_GRANTS,
   agentOAuthEnabled, authorizationServerMetadata, buildRedirect, canonicalResource, generateAccessToken,
@@ -126,7 +128,18 @@ async function exchangeCode(str, res) {
   });
   if (!issued) return oauthError(res, 400, "invalid_grant");
   await markCodeUsed(code, { userId: record.userId, grantId: issued.grantId });
+  // Güvenlik bildirimi (en iyi çaba): hesap sahibi yeni OAuth bağlantısını fark edebilsin.
+  void notifyGrantCreated(record.userId, record.clientName);
   return tokenResponse(res, { access, refresh, expiresAt: issued.accessExpiresAt, scopes: record.scopes });
+}
+
+async function notifyGrantCreated(userId, clientName) {
+  try {
+    const [user] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+    if (user?.email) await sendAgentAccessGrantedMail({ to: user.email, kind: "oauth", label: clientName });
+  } catch (error) {
+    console.warn(`[mail] OAuth bağlantı bildirimi gönderilemedi: ${error.message}`);
+  }
 }
 
 async function exchangeRefresh(str, res) {

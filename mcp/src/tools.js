@@ -11,11 +11,18 @@ const SHA = /^[0-9a-f]{7,64}$/i;
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const enc = encodeURIComponent;
 
+// Kimlikler API yoluna eklenir; encodeURIComponent ".." gibi değerleri değiştirmez. Bu yüzden
+// kesin desenlerle doğrulanır (sunucu: UUID ve Coolify deployment_uuid biçimi).
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BUILD_ID = /^[A-Za-z0-9_-]{6,100}$/;
+export const ID_PATTERNS = { UUID, BUILD_ID };
+const projectId = z.string().regex(UUID, "Project id must be a UUID from list_projects.").describe("Project id (UUID) from list_projects.");
 const approvalId = z
   .string()
   .regex(/^apr_[A-Za-z0-9_-]{4,128}$/, "Approval id like apr_...")
   .optional()
   .describe("Id of an approved approval request for this exact action.");
+const buildId = z.string().regex(BUILD_ID, "Build id must be 6-100 letters, digits, - or _.").describe("Build id from deploy, get_build or the build history.");
 
 /** Removes anything that looks like a DeployVera token from text. */
 export function redact(text, secrets = []) {
@@ -222,6 +229,7 @@ function tailLines(text, n) {
     description:
       "Returns the last lines of a managed database's sanitized operational log (queries, row data and credentials are redacted).",
     inputSchema: {
+      database_id: z.string().regex(UUID, "Database id must be a UUID from list_databases.").describe("Database id (UUID) from list_databases."),
       tail: z.number().int().min(1).max(500).default(100).describe("Number of last lines (max 500)."),
     },
     annotations: { readOnlyHint: true, openWorldHint: false },

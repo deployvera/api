@@ -19,3 +19,14 @@ export function giteaPushCoordinates(payload) {
   if (!branch || branch.length > 100 || !/^[a-z0-9][a-z0-9._/-]*$/i.test(branch) || branch.includes("..") || branch.includes("//") || branch.endsWith("/") || branch.endsWith(".")) return null;
   return { fullName, branch, commit };
 }
+
+/**
+ * Depoya özel sırla imzalanmış istekte (signedRepositoryId != null) imzalanan repository.id ile
+ * hedefin source_project_id değeri eşleşmelidir; full_name saldırgan denetimindedir. Paylaşılan
+ * sistem sırrıyla imzalı (yalnız yönetici sistem webhook'u) istekte signedRepositoryId null kalır.
+ */
+export function giteaTargetMatchesSignedRepository(target, signedRepositoryId) {
+  if (signedRepositoryId === null || signedRepositoryId === undefined) return true;
+  return String(target?.source_provider || "").toUpperCase() === "GITEA"
+    && Number(target.source_project_id) === Number(signedRepositoryId);
+}

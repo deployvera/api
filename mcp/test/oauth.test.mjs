@@ -72,6 +72,7 @@ test("a dvo_ token is accepted and works; other API errors stay tool errors (HTT
 
 test("approval fallback: result (not error) with URL, expiry and approval_id; no server->client elicitation", async () => {
   const { call, calls } = await connect(() => res(403, APR));
+  const r = await call("rollback", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildone01" });
   assert.ok(!r.isError);
   assert.match(r.text, /https:\/\/deployvera\.com\/approve\/apr_abc123/);
   assert.match(r.text, /2026-11-15T12:10:00Z/);
@@ -85,17 +86,22 @@ test("approval fallback: result (not error) with URL, expiry and approval_id; no
 test("approval fallback works for delete_env_var and deploy", async () => {
   const envs = res(200, { envs: [{ key: "DATABASE_URL", uuid: "u1" }] });
   const a = await connect((c) => (c.method === "GET" ? envs : res(403, APR)));
+  assert.match((await a.call("delete_env_var", { project_id: "11111111-1111-4111-8111-111111111111", key: "DATABASE_URL" })).text, /apr_abc123/);
   const b = await connect((c) => (c.method === "GET" ? res(200, { builds: [] }) : res(403, APR)));
+  assert.match((await b.call("deploy", { project_id: "11111111-1111-4111-8111-111111111111" })).text, /apr_abc123/);
 });
 
 test("retry with approval_id sends X-DeployVera-Approval", async () => {
   const mk = (extra) => (c) => (c.method === "GET" ? res(200, { builds: [{ id: "b9" }], envs: [{ key: "K", uuid: "u1" }] }) : res(200, { deployment: { status: "QUEUED" }, ...extra }));
   const r = await connect(mk());
+  const out = await r.call("rollback", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildone01", approval_id: "apr_abc123" });
   assert.ok(!out.isError);
   assert.equal(r.calls.at(-1).headers["X-DeployVera-Approval"], "apr_abc123");
   const d = await connect(mk());
+  await d.call("deploy", { project_id: "11111111-1111-4111-8111-111111111111", approval_id: "apr_abc123" });
   assert.equal(d.calls.find((c) => c.method === "POST").headers["X-DeployVera-Approval"], "apr_abc123");
   const e = await connect(mk());
+  await e.call("delete_env_var", { project_id: "11111111-1111-4111-8111-111111111111", key: "K", approval_id: "apr_abc123" });
   assert.equal(e.calls.find((c) => c.method === "DELETE").headers["X-DeployVera-Approval"], "apr_abc123");
 });
 
@@ -103,6 +109,7 @@ test("approval error codes map to clear messages", async () => {
   const cases = { APPROVAL_PENDING: /still pending/, APPROVAL_DENIED: /denied/, APPROVAL_EXPIRED: /expired/, APPROVAL_INVALID: /does not match/ };
   for (const [code, re] of Object.entries(cases)) {
     const { call } = await connect(() => res(403, { code }));
+    const r = await call("rollback", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildone01", approval_id: "apr_abc123" });
     assert.ok(r.isError, code);
     assert.match(r.text, re, code);
   }
@@ -110,6 +117,7 @@ test("approval error codes map to clear messages", async () => {
 
 test("COMMIT_DEPLOY_UNSUPPORTED maps to a clear message", async () => {
   const { call } = await connect(() => res(409, { code: "COMMIT_DEPLOY_UNSUPPORTED" }));
+  const r = await call("deploy", { project_id: "11111111-1111-4111-8111-111111111111", commit_sha: "abcdef1" });
   assert.ok(r.isError);
   assert.match(r.text, /public repository source.*without commit_sha/);
 });

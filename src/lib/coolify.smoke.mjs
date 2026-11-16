@@ -383,9 +383,12 @@ for (const scenario of [
     coolify_app_uuid: "app", status: "FAILED",
   };
   const writes = [];
+  const actingChecks = [];
   let dbWrites = 0;
   const update = runInNewContext(`(${updateSource})`, {
     authenticatedResourceActor: () => "actual-actor",
+    // Bulgu 8: gerçek işlemi yapan kullanıcı da (sahibe ek olarak) doğrulanır.
+    assertActingUserRepositoryAccess: async (provider, owner, url) => { actingChecks.push([provider, owner, url]); },
     URL,
     findDeployment: async () => deployment,
     normalizeDeploymentName: value => value,
@@ -395,6 +398,7 @@ for (const scenario of [
     installationId: value => String(value),
     internalGiteaCloneUrl: () => null,
     github: {
+      assertRepositoryAccess: async (actor) => { assert.equal(actor, "user", "Coolify bağlaması için sahip kurulumu"); return { installationId: scenario.installation }; },
       GitHubError: class extends Error {},
     },
     coolify: {
@@ -418,6 +422,10 @@ for (const scenario of [
     assert.equal(dbWrites, 0);
   } else {
     await update("user", "deployment", input);
+    if (scenario.provider === "GITHUB" && (scenario.repo !== deployment.repo_url || scenario.branch)) {
+      assert.equal(actingChecks.length, 1, "repo/dal değişiminde actor da doğrulanır");
+      assert.equal(actingChecks[0][1], "user");
+    }
     assert.equal(dbWrites, 1);
     assert.equal(writes.length, scenario.nameOnly ? 0 : 1);
     if (scenario.provider === "GITHUB" && !scenario.nameOnly) assert.equal(writes[0].repoUrl, "TailGrids/tailgrids");

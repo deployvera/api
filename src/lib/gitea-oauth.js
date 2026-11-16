@@ -340,6 +340,8 @@ export async function repositoryCloneUrl(userId, repositoryId) {
 }
 
 export async function cloneRepository(userId, repositoryId, authorization, operation, { method, body, signal, protocol }) {
+  // Önce klon kimlik bilgisi: URL'deki userId ile validToken (OAuth yenileme + DB yazımı) tetiklenmez
+  // ve bağlantı durumu (bağlı/bağlı değil) yetkisiz çağırana sızmaz.
   if (!validCloneAuthorization(authorization, userId, repositoryId)) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
   if (method === "GET") url.searchParams.set("service", "git-upload-pack");
     headers: { Authorization: `Basic ${Buffer.from(`${row.gitea_username}:${token}`).toString("base64")}`,

@@ -7,6 +7,7 @@ import { sendResetMail, sendPasswordChangedMail } from "./mailer.js";
 import { MIN_LENGTH, minLengthForRole, minLengthForUser } from "./password-policy.js";
 import { revokeAllAccessTokensForUser } from "./access-token-revocation.js";
 import { revokeUnlock, revokeReauth } from "./mfa.js";
+import { revokeAllAgentCredentials } from "./agent-credentials-revocation.js";
 import { internalMode } from "./internal-mode.js";
 
 /**
@@ -35,6 +36,8 @@ async function revokePasswordSessions(userId) {
     revokeAllAccessTokensForUser(userId),
     revokeUnlock(userId),
     revokeReauth(userId),
+    // Ajan erişim anahtarları (dvp_) ve OAuth bağlantıları (dvo_) da parola olayında düşer.
+    revokeAllAgentCredentials(userId),
   ]);
   return Number(revoked ?? 0);
 }

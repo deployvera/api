@@ -50,3 +50,15 @@ export function sanitizeBuildLog(value) {
   // kilitlenmesini önle. Son kısım genellikle gerçek hata sebebini taşır.
   return text.length > 500_000 ? `[...log truncated...]\n${text.slice(-500_000)}` : text;
 }
+
+/**
+ * Çalışma zamanı (runtime) log yanıtı: Coolify'dan dönen metin ya da `{ logs }` / alt-konteyner
+ * dizileri içindeki TÜM metinler sır maskelemeden geçer (jeton ve müşteri yanıtları dahil).
+ * Yapı korunur; kısaltma yapılmaz.
+ */
+export function redactRuntimeLogs(value, depth = 0) {
+  if (typeof value === "string") return redactBuildLog(value);
+  if (depth > 6 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => redactRuntimeLogs(item, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactRuntimeLogs(item, depth + 1)]));
+}

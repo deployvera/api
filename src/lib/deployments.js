@@ -1,6 +1,9 @@
 import { cachedCommitStatus } from "./commit-status-cache.js";
 import { snapshotLinkedResourceMoves, moveLinkedResources, linkedResourceMovesVerified } from "./linked-resource-move.js";
 import { environmentScope, validateDatabaseProtocol } from "./environment-scope.js";
+import {authenticatedResourceActor,isTokenRequest} from "./shared-service-context.js";
+import {giteaTargetMatchesSignedRepository} from "./gitea-deploy-webhook.js";
+import {assertActorRepositoryAccess} from "./source-actor-access.js";
 import {previewCredentials,PreviewAuthError} from "./preview-auth.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
 import { validateInitialEnv } from "./initial-env.js";
@@ -508,6 +511,21 @@ const installationId = (value) => {
  * yetkisiyle doğrular. Coolify'daki başka bir müşteriye ait kaynak bu
  * kontrolde hiçbir zaman yetki kanıtı sayılmaz.
  */
+/** Sahip adına çalışan collaborator isteğinde GERÇEK kullanıcının da depoya erişimini doğrular. */
+async function assertActingUserRepositoryAccess(provider, ownerId, repoUrl) {
+  try {
+    await assertActorRepositoryAccess({
+      provider, ownerId, actorId: authenticatedResourceActor(), repoUrl,
+      providers: { github, gitlab, gitea: giteaOAuth },
+    });
+  } catch (error) {
+    if (error instanceof DeployError) throw error;
+    if (error instanceof github.GitHubError) throw new DeployError(error.code, error.message, rateLimitDetails(error));
+    if (error instanceof gitlab.GitLabError || error instanceof giteaOAuth.GiteaOAuthError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+}
+
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   try {
     if (provider !== "GITEA" && internalGiteaCloneUrl(deployment.repo_url)) {
@@ -653,6 +671,7 @@ async function planComposeCreation({ userId, input, sourceLocation, branch, repo
   return { location: composeLocationFor(file), service, port: service ? (ports.length === 1 ? ports[0] : Number(input.port)) : null, sha: checked.sha };
 }
 
+export async function createDeployment(userId, serviceId, input, { publicOnly = false } = {}) {
   const sourceLocation = sourceLocationFor(input, buildPack);
   let initialEnv;
   try { initialEnv = validateInitialEnv(input.envVars); }
@@ -682,9 +701,10 @@ async function planComposeCreation({ userId, input, sourceLocation, branch, repo
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
-  let source = String(input.source || "public").toLowerCase();
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
+  // `publicOnly` (yönetici müşteri adına oluşturma): müşterinin bağlı Gitea jetonu asla kullanılmaz.
+  if (!publicOnly && source === "public" && internalGiteaCloneUrl(repoUrl) && (await giteaOAuth.status(userId)).connected) source = "gitea";
   const githubSource = source === "github";
   const gitlabSource = source === "gitlab";
   const giteaSource = source === "gitea";
@@ -708,6 +728,7 @@ async function planComposeCreation({ userId, input, sourceLocation, branch, repo
     try {
       const repository = await github.assertRepositoryAccess(userId, repoUrl);
       githubInstallationId = repository.installationId;
+      await assertActingUserRepositoryAccess("GITHUB", userId, repoUrl);
     } catch (error) {
       if (error instanceof DeployError) throw error;
       if (error instanceof github.GitHubError) throw new DeployError(error.code, error.message, rateLimitDetails(error));
@@ -721,6 +742,7 @@ async function planComposeCreation({ userId, input, sourceLocation, branch, repo
     }
     try {
       gitlabRepository = await gitlab.assertRepositoryAccess(userId, repoUrl);
+      await assertActingUserRepositoryAccess("GITLAB", userId, repoUrl);
     } catch (error) {
       if (error instanceof gitlab.GitLabError) throw new DeployError(error.code, error.message);
       throw error;
@@ -735,6 +757,7 @@ async function planComposeCreation({ userId, input, sourceLocation, branch, repo
     }
     try {
       giteaRepository = await giteaOAuth.assertRepositoryAccess(userId, repoUrl);
+      await assertActingUserRepositoryAccess("GITEA", userId, repoUrl);
     } catch (error) {
       if (error instanceof giteaOAuth.GiteaOAuthError) throw new DeployError(error.code, error.message);
       throw error;
@@ -966,6 +989,9 @@ export async function updateDeployment(userId, deploymentId, input) {
         throw new DeployError("GITHUB_REPO_FORBIDDEN", "GitHub projesi yalnız GitHub deposu kullanabilir");
       }
       try {
+        // Hem sahip (Coolify GitHub bağlaması için kurulum kimliği) hem gerçek işlemi yapan kullanıcı doğrulanır.
+        const repository = await github.assertRepositoryAccess(userId, repoUrl);
+        await assertActingUserRepositoryAccess("GITHUB", userId, repoUrl);
         githubInstallationId = repository.installationId;
         // Coolify's application PATCH cannot change its GitHub App binding.
         // Keep the existing installation and reject a switch before any write.
@@ -993,9 +1019,17 @@ export async function updateDeployment(userId, deploymentId, input) {
         "Özel GitLab projesinde farklı repo için yeni dağıtım oluşturun",
       );
     }
+    if (branchChanged) {
+      await assertDeploymentSourceAccess(userId, deployment);
+      await assertActingUserRepositoryAccess("GITLAB", userId, deployment.repo_url);
+    }
   } else if (provider === "GITEA") {
     if (repoChanged) {
       throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Özel Gitea deposunda farklı repo için yeni dağıtım oluşturun");
+    }
+    if (branchChanged) {
+      await assertDeploymentSourceAccess(userId, deployment);
+      await assertActingUserRepositoryAccess("GITEA", userId, deployment.repo_url);
     }
   } else if (provider !== "PUBLIC") {
     throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu kaynak türünde depo değiştirilemiyor");
@@ -1596,7 +1630,9 @@ export function assertServiceOperable(deployment) {
   // tarafından askıya alınmış olabilir. Bu hesaplar zaten MFA yönetim
   // kilidinden geçiyor; yalnızca böyle bir SUSPENDED hizmet için istisna
   // tanıyoruz. Deneme, iptal ve kalıcı kapatma asla bu yolla açılamaz.
+  // Erişim jetonu (PAT/OAuth) isteklerinde bu istisna UYGULANMAZ: jeton yönetici kilidinden geçmedi.
   const adminSuspensionOverride =
+    !isTokenRequest() &&
     deployment.user_is_admin === true &&
     deployment.service_status === "SUSPENDED" &&
     deployment.service_is_trial !== true;
@@ -1736,12 +1772,15 @@ export async function applyRuntimeEnvironment(userId, deploymentId) {
 }
 
 /** İmzalı Gitea push'u aynı repo+dalı kullanan yetkili dağıtımlara iletir. */
+export async function deployGiteaPush({ fullName, branch, commit, deliveryId, signedRepositoryId = null }) {
   // Stored repo_url values use either the Internal public origin or the connector origin.
   const origins = [...new Set([process.env.INTERNAL_GITEA_PUBLIC_ORIGIN, giteaOAuth.origin()].filter(Boolean))];
   if (!origins.length) return { matched: 0, queued: 0, duplicates: 0, failed: 0 };
   const targetsById = new Map();
   for (const origin of origins) {
     const repoUrl = new URL(`/${fullName}`, origin).toString().replace(/\/$/, "");
+    for (const target of await sql`SELECT * FROM gitea_push_deployment_targets_v2(${repoUrl}, ${branch}, ${internalMode()})`) {
+      if (!giteaTargetMatchesSignedRepository(target, signedRepositoryId)) continue;
       targetsById.set(target.deployment_id, target);
     }
   }
@@ -1758,6 +1797,7 @@ export async function applyRuntimeEnvironment(userId, deploymentId) {
       const deployment = await findDeployment(target.user_id, target.deployment_id);
       if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND");
       await assertDeploymentSourceAccess(target.user_id, deployment, { repairLegacy: true });
+      if (queued.ignored) { await redisClient.del(key); continue; }
       await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
         console.warn(`[gitea-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
       });
@@ -2529,6 +2569,11 @@ async function runLifecycleAction(deployment, dependencies, action) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (GATED_ACTIONS.has(action)) {
     assertServiceOperable(deployment);
+    // Coolify'da start/restart git'ten tam bir yeniden derleme kuyruğa alır (bkz. aşağıdaki not):
+    // deploy() gibi, ÖZEL kaynak erişimi herhangi bir Coolify çağrısından ÖNCE yeniden doğrulanır.
+    if (deployment.coolify_resource_kind !== "SERVICE") {
+      await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
+    }
   }
 
   if (action !== "stop") await acquireBuildSlot(userId, deploymentId);
@@ -2858,6 +2903,8 @@ async function syncRows(userId, rows) {
   return listDeployments(userId);
 }
 
+/** `ownOnly`: yalnız user_id'si userId olan satırlar Coolify ile eşitlenir (jeton istekleri). */
+export async function syncDeployments(userId, { ownOnly = false } = {}) {
   const token = crypto.randomUUID();
   let acquired;
   try {
@@ -2871,6 +2918,8 @@ async function syncRows(userId, rows) {
   if (acquired !== "OK") return listDeployments(userId);
 
   try {
+    const rows = await listDeployments(userId);
+    return await syncRows(userId, ownOnly ? rows.filter((row) => row.user_id === userId) : rows);
   } finally {
     await redisClient.eval(`
       if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -3235,6 +3284,26 @@ async function resolveRepositoryCommit(userId, deployment, ref) {
  * commit pinini yalnız kuyruğa alma süresince değiştiriyoruz; Coolify kuyruğu
  * tam SHA'yı kendi kaydına aldıktan sonra önceki değer hemen geri yükleniyor.
  */
+/**
+ * SHA yapılandırılmış dalın geçmişinde olmalı: GitHub'da fork'larla paylaşılan nesne deposu
+ * yüzünden yalnız fork'ta bulunan SHA da çözülebilir. GitHub (compare) ve GitLab (refs?type=branch)
+ * için doğrulanır; Gitea depoları nesne deposu paylaşmadığı ve eşdeğer ata sorgusu sunmadığı için
+ * Gitea'da yalnız depo-içi çözümleme (`resolveRepositoryCommit`) geçerlidir.
+ */
+async function assertCommitOnConfiguredBranch(userId, deployment, sha) {
+  const provider = commitProvider(deployment);
+  let reachable = true;
+  try {
+    if (provider === "GITHUB") reachable = await github.commitReachableFromBranch(userId, deployment.repo_url, sha, deployment.branch);
+    else if (provider === "GITLAB") reachable = await gitlab.commitReachableFromBranch(userId, deployment.source_project_id, sha, deployment.branch);
+  } catch (error) {
+    if (error instanceof github.GitHubError) throw new DeployError(error.code, error.message, rateLimitDetails(error));
+    if (error instanceof gitlab.GitLabError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
+  if (!reachable) throw new DeployError("COMMIT_NOT_ON_BRANCH", "Commit yapılandırılmış dalın geçmişinde değil");
+}
+
 export async function deployRepositoryCommit(userId, deploymentId, ref) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -3251,6 +3320,8 @@ export async function deployRepositoryCommit(userId, deploymentId, ref) {
   if (!/^[0-9a-f]{40}$/i.test(target.sha)) {
     throw new DeployError("COMMIT_NOT_FOUND", "Commit bulunamadı");
   }
+
+  await assertCommitOnConfiguredBranch(userId, deployment, target.sha);
 
   await acquireBuildSlot(userId, deploymentId);
   let queued = false;

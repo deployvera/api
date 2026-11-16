@@ -189,6 +189,7 @@ export function captureBeforeRemoval(deployment, {
 
 // ------------------------------------------------------------- yaşam döngüsü ---
 
+const lifecycleRulesSource = [
   ["POST", /^\/services\/([^/]+)\/deployments$/, "DEPLOYMENT_CREATE", "service"],
   ["POST", /^\/deployments\/([^/]+)\/deploy$/, "DEPLOY", "deployment"],
   ["POST", /^\/deployments\/([^/]+)\/start$/, "START", "deployment"],
@@ -210,6 +211,8 @@ export function captureBeforeRemoval(deployment, {
   ["DELETE", /^\/services\/([^/]+)$/, "SERVICE_DELETE", "service"],
 ];
 
+const lifecycleRules = lifecycleRulesSource.map(([method, pattern, action, type]) => [method, new RegExp(pattern.source, "i"), action, type]);
+
 /**
  * Yol + yöntemden yaşam döngüsü eylemi. Gövde/sorgu değerleri ASLA kopyalanmaz;
  * tek istisna `force` bayrağıdır (deploy -> REDEPLOY).
@@ -218,6 +221,8 @@ export function lifecycleFromRequest(method, path, body = null) {
   const verb = String(method || "").toUpperCase();
   for (const [ruleMethod, pattern, action, targetType] of lifecycleRules) {
     if (ruleMethod !== verb) continue;
+    // Yol büyük/küçük harf ve tekrarlı eğik çizgi varyantlarından bağımsız eşleşir.
+    const match = pattern.exec(String(path).replace(/\/{2,}/g, "/"));
     if (!match) continue;
     const id = match[1];
     return {
@@ -281,12 +286,19 @@ export function captureLifecycle(event, {
 export function captureLifecycleFromRequest(req, statusCode, path, ip, options) {
   const parsed = lifecycleFromRequest(req.method, path, req.body);
   if (!parsed || !req.user) return Promise.resolve(false);
+  // Zincir (deployment:<id>) yalnız sahiplik/paylaşım sahibi çözülmüş VE istek başarılıysa kullanılır.
+  // Aksi hâlde (404/429/başarısız denemeler, rastgele UUID'ler) kayıt aktörün KENDİ kullanıcı zincirine
+  // düşer; URL'deki kimlik başkasının zincirine kayıt eklemek için kullanılamaz.
+  const resolved = Boolean(req.resourceOwnerId) && statusCode < 400;
   return captureLifecycle({
     ...parsed,
+    deploymentId: resolved ? parsed.deploymentId : null,
+    targetId: String(parsed.targetId ?? "").slice(0, 64),
     source: "http",
     result: statusCode < 400 ? "SUCCESS" : "FAILED",
     httpStatus: statusCode,
     actor: { id: req.user.id, email: req.user.email, role: req.user.role || "user" },
+    ownerUserId: resolved ? req.resourceOwnerId : req.user.id,
     ip,
     userAgent: req.headers?.["user-agent"] ?? null,
     detail: parsed.action === "REDEPLOY" ? { force: true } : null,
