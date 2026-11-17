@@ -34,6 +34,8 @@ const actionRulesSource = [
   [/^\/tickets\/[^/]+\/messages$/, "TICKET_REPLY"],
   [/^\/me\/access-tokens$/, "ACCESS_TOKEN_CREATE"],
   [/^\/me\/access-tokens\/[^/]+$/, "ACCESS_TOKEN_REVOKE"],
+  [/^\/assistant-tokens$/, "ASSISTANT_TOKEN_CREATE"],
+  [/^\/assistant-tokens\/[^/]+$/, "ASSISTANT_TOKEN_REVOKE"],
   [/^\/me$/, "PROFILE_UPDATE"],
 ];
 
@@ -61,6 +63,7 @@ export function activityTarget(req, path = requestPath(req)) {
   if (path.startsWith("/tickets/")) return { type: "ticket", id };
   if (path.startsWith("/managed-databases/")) return { type: "database", id };
   if (path.startsWith("/sessions/")) return { type: "session", id };
+  if (path.startsWith("/assistant-tokens")) return { type: "assistant_token", id };
   return { type: null, id: null };
 }
 

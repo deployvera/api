@@ -11,6 +11,9 @@ import { checkDbRoleSubjectToRls } from "./lib/db-role-check.js";
 import { redactRuntimeLogs } from "./lib/build-log-sanitizer.js";
 import { revokeAllAgentCredentials } from "./lib/agent-credentials-revocation.js";
 import { stripInternalDeploymentFields, ownDeploymentsOnly } from "./lib/customer-deployment-view.js";
+import { makeAssistantTokenStore, makeRequireAssistantToken } from "./lib/assistant-tokens.js";
+import { makeAssistantTokenRouter } from "./lib/assistant-token-routes.js";
+import { makeAssistantApi } from "./lib/assistant-api.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
 import {makePublicPorts} from "./lib/public-ports.js";
@@ -499,6 +502,14 @@ app.use((req, res, next) => {
 });
 
 const router = Router({ caseSensitive: true });
+// Veyra salt okunur API'si: yalnız asistan jetonu, tarayıcı CORS'u yok (sunucudan sunucuya).
+const assistantTokenStore = makeAssistantTokenStore({ sql, withUser });
+app.use("/api/assistant/v1", makeAssistantApi({
+  data: assistantData,
+  requireAssistantToken: makeRequireAssistantToken({ store: assistantTokenStore }),
+  preAuthLimiter: rateLimit({ name: "assistant-ip", max: 300, windowSeconds: 60, keyFrom: clientIp }),
+  tokenLimiter: rateLimit({ name: "assistant-token", max: 60, windowSeconds: 60, keyFrom: (req) => req.assistant.tokenId }),
+}));
 app.use("/api", router);
 const port = process.env.PORT || 3000;
 
@@ -1782,6 +1793,15 @@ async function requireAccountReauth(req, res, next) {
   }
 }
 
+// Asistan jetonu yönetimi: oturum + tek kullanımlık hesap yeniden doğrulaması.
+router.use("/assistant-tokens", makeAssistantTokenRouter({
+  store: assistantTokenStore,
+  requireAuth,
+  requireAccountReauth,
+  readLimiter: rateLimit({ name: "assistant-token-read", max: 30, windowSeconds: 600, keyFrom: (req) => req.user.id }),
+  writeLimiter: rateLimit({ name: "assistant-token-write", max: 20, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
+}));
+
 /** Şifre politikası durumu ve kullanıcı tercihi. */
 router.get("/password-policy", requireAuth, async (req, res) => {
   try {
@@ -1812,7 +1832,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 /**
  */
-  }
 
 });
 });

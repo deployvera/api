@@ -4,6 +4,7 @@ import {
   agentTokensEnabled, checkPatAccess, checkPatPathPrefilter, hashPatToken, isPatCandidate, parsePatToken, patDisplayPrefix,
 } from "./personal-access-tokens.js";
 import { agentOAuthEnabled, isOauthAccessCandidate, parseOauthAccessToken } from "./agent-oauth.js";
+import { carriesAssistantScheme } from "./assistant-tokens.js";
 
 dotenv.config();
 
@@ -187,6 +188,13 @@ export async function requireAuth(req, res, next, ...options) {
     ? options[0]
     : () => res.status(401).json({ status: "Unauthorized", code: "NO_SESSION" });
   const header = req.headers.authorization || "";
+  // Veyra asistan jetonu (dvra_...) yalnız /api/assistant/v1 için geçerlidir;
+  // oturum gerektiren hiçbir uçta, özellikle durum değiştirenlerde, kabul edilmez.
+  if (carriesAssistantScheme(header)) {
+    return options[0]
+      ? reject()
+      : res.status(401).json({ status: "Unauthorized", code: "ASSISTANT_TOKEN_NOT_ACCEPTED" });
+  }
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
   if (isPatCandidate(token) || isOauthAccessCandidate(token)) return authenticatePat(req, res, next, token);
   const payload = token ? verifyToken(token) : null;

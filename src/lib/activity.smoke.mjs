@@ -19,6 +19,9 @@ const request = (method, url, params = {}) => ({
 assert.equal(activityAction("/change-password"), "PASSWORD_CHANGE");
 assert.equal(activityAction("/admin/users"), "ADMIN_ACCESS_DENIED");
 assert.equal(activityAction("/deployments/x/envs/bulk"), "ENV_UPDATE");
+assert.equal(activityAction("/assistant-tokens"), "ASSISTANT_TOKEN_CREATE");
+assert.equal(activityAction("/assistant-tokens/abc"), "ASSISTANT_TOKEN_REVOKE");
+assert.deepEqual(activityTarget({ params: { id: "abc" } }, "/assistant-tokens/abc"), { type: "assistant_token", id: "abc" });
 assert.equal(activityAction("/unknown-write"), "USER_MUTATION");
 assert.equal(requestPath({ originalUrl: "/api/me?password=secret" }), "/me");
 

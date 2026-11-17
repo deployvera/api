@@ -13,6 +13,7 @@ export async function recordUserActivity(req, statusCode) {
   await sql`
     SELECT record_user_activity(
       ${req.user.id}, ${req.user.email}, ${req.user.role || "user"},
+      ${req.activityAction ?? activityAction(path)}, ${target.type}, ${target.id},
       ${statusCode < 400}, ${statusCode}, ${req.method}, ${activityRoute(req, path)},
       ${clientIp(req)}, ${req.headers["user-agent"] || null}
     )
