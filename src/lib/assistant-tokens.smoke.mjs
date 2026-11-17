@@ -248,6 +248,29 @@ function fakeStore(records) {
   assert.equal(await store.revoke(USER_ID, "tok-1"), true);
   queue = [[{ revoked: false }]];
   assert.equal(await store.revoke(USER_ID, "tok-1"), false);
+
+  // Listede dahili (Veyra ask) jetonlar görünmez; sorgu bunu veritabanında süzer.
+  assert.match(seen.find((entry) => entry.text?.includes("FROM assistant_tokens t"))?.text ?? "", /NOT t\.internal/);
+
+  // Dahili jeton: sahip bağlamında (RLS), yalnız özet + kısa TTL veritabanına gider, düz metin yalnız çağırana döner.
+  seen.length = 0;
+  queue = [[{ out_id: "int-1", out_created_at: new Date(NOW), out_expires_at: new Date(NOW + 30 * 60_000) }]];
+  const internal = await store.createInternal(USER_ID, 30);
+  assert.match(internal.token, /^dvra_[A-Za-z0-9_-]{43}$/);
+  assert.equal(internal.expiresAt, new Date(NOW + 30 * 60_000).toISOString());
+  assert.deepEqual(Object.keys(internal).sort(), ["expiresAt", "token"]);
+  const internalCall = seen.find((entry) => entry.text?.includes("assistant_token_create_internal"));
+  assert.ok(internalCall.values.includes(hashToken(internal.token)) && internalCall.values.includes(30));
+  assert.ok(!internalCall.values.includes(internal.token), "düz metin veritabanına gitmez");
+  assert.equal(seen[0].userId, USER_ID, "dahili jeton sahip bağlamında üretilir");
+  const internalFailing = makeAssistantTokenStore({ sql, withUser: async () => { throw Object.assign(new Error("ASSISTANT_TOKEN_ADMIN_FORBIDDEN"), { code: "P0001" }); } });
+  await assert.rejects(internalFailing.createInternal(USER_ID, 30), (e) => e instanceof AssistantTokenError && e.status === 403);
+
+  // Temizlik: kullanıcı bağlamı gerekmez; silinen satır sayısı döner.
+  seen.length = 0;
+  queue = [[{ purged: 7 }]];
+  assert.equal(await store.purgeInternal(), 7);
+  assert.ok(seen[0].text.includes("assistant_token_purge_internal") && seen[0].direct);
 }
 
 // -------------------------------------------------- yönetim uçları (sahte kapılar)

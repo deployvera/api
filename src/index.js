@@ -14,6 +14,10 @@ import { stripInternalDeploymentFields, ownDeploymentsOnly } from "./lib/custome
 import { makeAssistantTokenStore, makeRequireAssistantToken } from "./lib/assistant-tokens.js";
 import { makeAssistantTokenRouter } from "./lib/assistant-token-routes.js";
 import { makeAssistantApi } from "./lib/assistant-api.js";
+import { loadVeyraConfig, VEYRA_TIMEOUT_MS } from "./lib/veyra-config.js";
+import { makeVeyraAskRouter, buildVeyraLimiters } from "./lib/veyra-ask.js";
+import { makeInternalTokenProvider } from "./lib/veyra-internal-token.js";
+import { makeStreamGate } from "./lib/veyra-stream-gate.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
 import {makePublicPorts} from "./lib/public-ports.js";
@@ -504,6 +508,8 @@ app.use((req, res, next) => {
 const router = Router({ caseSensitive: true });
 // Veyra salt okunur API'si: yalnız asistan jetonu, tarayıcı CORS'u yok (sunucudan sunucuya).
 const assistantTokenStore = makeAssistantTokenStore({ sql, withUser });
+// Veyra "ask" proxy'si (docs/veyra-ask.md). VEYRA_ENABLED açıkken eksik/hatalı ayar burada, açılışta durdurur.
+const veyraConfig = loadVeyraConfig();
 app.use("/api/assistant/v1", makeAssistantApi({
   data: assistantData,
   requireAssistantToken: makeRequireAssistantToken({ store: assistantTokenStore }),
@@ -1802,6 +1808,15 @@ router.use("/assistant-tokens", makeAssistantTokenRouter({
   writeLimiter: rateLimit({ name: "assistant-token-write", max: 20, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
 }));
 
+// Veyra "ask" proxy'si: oturum + Origin politikası bu yolda da geçerli (genel CORS ara katmanı). Kapalıyken yalnız 503/{enabled:false}.
+router.use("/assistant", makeVeyraAskRouter({
+  config: veyraConfig,
+  requireAuth,
+  limiters: buildVeyraLimiters(rateLimit),
+  streamGate: makeStreamGate({ redis: redisClient, ttlMs: VEYRA_TIMEOUT_MS + 30_000 }),
+  tokens: makeInternalTokenProvider({ store: assistantTokenStore }),
+}));
+
 /** Şifre politikası durumu ve kullanıcı tercihi. */
 router.get("/password-policy", requireAuth, async (req, res) => {
   try {
@@ -1828,14 +1843,21 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+  try {
+    res.json({
+    });
+  }
+});
 
+router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
+  res.set("Cache-Control","no-store");
+  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
+});
 
-/**
- */
+  }
 
 });
 });
-}
 
 /** Public campaign capacity; contains no customer identity. */
 router.get("/design-partner-pilot", async (_req, res) => {
@@ -1869,6 +1891,8 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
 
   try {
 });
+
+  try {
 
 });
 
@@ -4027,6 +4051,16 @@ function scheduleJourneyPruning() {
   setInterval(run, 24 * 60 * 60 * 1000).unref();
 }
 
+/** Süresi dolmuş dahili Veyra jetonlarını temizler (yalnız VEYRA_ENABLED iken; silme idempotenttir). */
+const VEYRA_TOKEN_PURGE_INTERVAL_MS = 15 * 60 * 1000;
+function scheduleVeyraInternalTokenPurge() {
+  if (!veyraConfig.enabled) return;
+  const run = () => assistantTokenStore.purgeInternal().catch((error) =>
+    console.warn(`[veyra] süresi dolan dahili jetonlar temizlenemedi: ${error.code ?? error.name}`));
+  void run();
+  setInterval(run, VEYRA_TOKEN_PURGE_INTERVAL_MS).unref();
+}
+
 const DEPLOYMENT_MONITOR_ENABLED = process.env.DEPLOYMENT_MONITOR_ENABLED !== "false";
 const deploymentMonitorInterval = Number(process.env.DEPLOYMENT_MONITOR_INTERVAL_MS || 30_000);
 const DEPLOYMENT_MONITOR_INTERVAL_MS = Number.isFinite(deploymentMonitorInterval)
@@ -4208,6 +4242,7 @@ app.use((error, _req, res, next) => {
   scheduleCriticalSecurityMail();
   scheduleOnboardingNudges();
   scheduleLogArchivePurge();
+  scheduleVeyraInternalTokenPurge();
   adminPush.scheduleAdminPush();
   scheduleDeploymentMonitor();
   scheduleDeploymentResourceReconciler();

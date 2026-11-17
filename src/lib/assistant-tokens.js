@@ -197,6 +197,29 @@ export function makeAssistantTokenStore({ sql, withUser }) {
       return rows.map(toListItem);
     },
 
+    /**
+     * Veyra "ask" için dahili jeton (migration 151): kullanıcının o anki dağıtımlarına bağlı, salt okunur,
+     * günlüksüz ve kısa ömürlü. Listede ve 5 jeton sınırında görünmez. Düz metin yalnız çağırana döner.
+     */
+    async createInternal(userId, ttlMinutes) {
+      const { token, hash, prefix } = generateToken();
+      let row;
+      try {
+        [row] = await withUser(userId, (tx) => tx`
+          SELECT * FROM assistant_token_create_internal(${hash}, ${prefix}, ${ttlMinutes})
+        `);
+      } catch (error) {
+        throw translateDatabaseError(error);
+      }
+      return { token, expiresAt: iso(row.out_expires_at) };
+    },
+
+    /** Süresi dolmuş dahili jetonları siler; silinen satır sayısını döndürür. */
+    async purgeInternal() {
+      const [row] = await sql`SELECT assistant_token_purge_internal() AS purged`;
+      return Number(row?.purged ?? 0);
+    },
+
     async revoke(userId, tokenId) {
       const [row] = await withUser(userId, (tx) => tx`SELECT assistant_token_revoke(${tokenId}) AS revoked`);
       return row?.revoked === true;

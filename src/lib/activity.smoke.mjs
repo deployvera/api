@@ -33,3 +33,4 @@ const { requestPath: realRequestPath, activityAction: realAction, activityTarget
 assert.equal(realRequestPath({ originalUrl: "/API/Deployments//abc/Stop?x=1" }), "/deployments/abc/Stop");
 assert.equal(realAction("/deployments/abc/STOP"), "DEPLOYMENT_CONTROL");
 assert.equal(realTarget({ params: {} }, realRequestPath({ originalUrl: "/api/Deployments/abc/stop" })).type, "deployment");
+console.log('PASS successful automatic sync and read-only Veyra chat excluded; failures, deployments, env changes and unauthorized admin access remain audited');

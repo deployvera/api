@@ -32,6 +32,8 @@ export function userActivityMiddleware(req, res, next) {
     // The UI polls this POST endpoint; a successful refresh is not a user
     // mutation. Keep failures and actual deployment/settings actions audited.
     if (req.method === "POST" && /^\/deployments\/[^/]+\/sync$/i.test(path) && res.statusCode < 400) return;
+    // Veyra sohbeti salt okunurdur; her mesaj kullanıcı etkinlik akışına/denetim arşivine "değişiklik" olarak yazılmaz.
+    if (req.method === "POST" && /^\/assistant\/ask$/i.test(path)) return;
     if (/^\/deployments\/[^/]+\/workspace$/i.test(path) && ["terminalRead","terminalWrite","terminalResize","list"].includes(req.body?.action) && res.statusCode < 400) return;
     const deniedAdminAccess = path.startsWith("/admin/") && req.user && !req.admin;
     if (!req.user || (!MUTATING_METHODS.has(req.method) && !deniedAdminAccess) || (path.startsWith("/admin/") && req.admin)) return;
