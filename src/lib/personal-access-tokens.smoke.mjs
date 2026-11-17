@@ -57,6 +57,7 @@ for (const [scope, routes] of Object.entries(expected)) {
 for (const [method, route] of [
   ["POST", "/services"], ["POST", "/services/trial"], ["POST", "/services/free"], ["POST", "/services/internal-project"], ["PATCH", "/me"],
   ["GET", "/me"], ["GET", "/me/access-tokens"], ["POST", "/me/access-tokens"], ["DELETE", "/me/access-tokens/:id"],
+  ["GET", "/admin/users"], ["POST", "/admin/users/:id/status"], ["GET", "/admin/mcp-approvals/:id"], ["POST", "/admin/mcp-approvals/:id/approve"], ["POST", "/admin/mcp-approvals/:id/deny"], ["GET", "/mobile/admin/dashboard"],
   ["DELETE", "/deployments/:id"], ["DELETE", "/services/:id"], ["PATCH", "/services/:id"], ["POST", "/account-domains"], ["POST", "/deployments/:id/domain"],
   ["POST", "/domains/connections/:deploymentId"], ["POST", "/dns/auto-setup"], ["POST", "/account-domains/:id/assign"],
   ["GET", "/deployments/:id/builds/:buildId/resource-usage"], ["PUT", "/deployments/:id/envs"],
@@ -180,6 +181,9 @@ console.log("✓ PAT: biçim, izin listesi, kapsam, bayrak, kapalı-başarısız
   assert.equal(f("DELETE", "/api/deployments/abc", ["read", "deploy", "env"]).code, "PAT_ROUTE_NOT_ALLOWED");
   assert.equal(f("GET", "/api/deployments/abc/builds/b/resource-usage", ["read"]).code, "PAT_ROUTE_NOT_ALLOWED");
   assert.equal(f("GET", "/api/admin/users", ["read"]).code, "PAT_ROUTE_NOT_ALLOWED");
+  for (const [m, p] of [["GET", ""], ["POST", "/approve"], ["POST", "/deny"]]) {
+    assert.equal(f(m, `/api/admin/mcp-approvals/apr_admin_abcdefghijklmnopqrstuv${p}`, ["read", "deploy", "env"]).code, "PAT_ROUTE_NOT_ALLOWED", `${m} ${p}`);
+  }
   assert.equal(f("GET", "/api/services/abc/../x", ["read"]).code, "PAT_ROUTE_NOT_ALLOWED");
   // Proje oluşturma + alan adı: deploy kapsamı; hizmet oluşturma/satın alma ve hesap alan adları kapalı
   assert.equal(f("POST", "/api/services/abc/deployments", ["read"]).code, "PAT_SCOPE_MISSING");
