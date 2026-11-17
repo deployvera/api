@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { createClient } from "./client.js";
@@ -8,6 +9,18 @@ export const MAX_BODY_BYTES = 1024 * 1024;
 export const REQUEST_TIMEOUT_MS = 150_000;
 
 const TOKEN_RE = /^Bearer (dv[po]_[A-Za-z0-9_.~-]{8,256})$/;
+
+// Brand icons served from mcp/public (static, public, no auth). Read once at startup.
+const ICON_CACHE_CONTROL = "public, max-age=86400";
+const STATIC_ASSETS = new Map(
+  [
+    ["/favicon.ico", "favicon.ico", "image/x-icon"],
+    ["/favicon.png", "deployvera-app-icon.png", "image/png"],
+    ["/apple-touch-icon.png", "deployvera-app-icon.png", "image/png"],
+    ["/icon.svg", "deployvera-profile.svg", "image/svg+xml"],
+  ].map(([route, file, type]) => [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]),
+);
+
 
 const AUTH_HELP =
   "A DeployVera access token is required. OAuth-capable clients sign in through the browser automatically; otherwise create a personal access token in the " +
@@ -144,6 +157,10 @@ function readBody(req) {
     res.on("close", finish);
 
     try {
+      if (asset) {
+        res.writeHead(200, { "Content-Type": asset.type, "Content-Length": asset.body.length, "Cache-Control": ICON_CACHE_CONTROL });
+        return res.end(asset.body);
+      }
       if (path === "/healthz" && method === "GET") return sendJson(res, 200, { status: "ok", version: VERSION });
       if (path === "/" && method === "GET") {
       }

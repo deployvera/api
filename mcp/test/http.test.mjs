@@ -76,6 +76,33 @@ test("/healthz, / , GET/DELETE /mcp, unknown path", async () => {
   } finally { await h.close(); }
 });
 
+test("brand icons are public, cacheable, and / links them", async () => {
+  const h = await boot();
+  try {
+    for (const [path, type] of [["/favicon.ico", "image/x-icon"], ["/favicon.png", "image/png"], ["/apple-touch-icon.png", "image/png"], ["/icon.svg", "image/svg+xml"]]) {
+      const r = await fetch(`${h.url}${path}`);
+      assert.equal(r.status, 200, path);
+      assert.equal(r.headers.get("content-type"), type, path);
+      assert.equal(r.headers.get("cache-control"), "public, max-age=86400", path);
+      assert.ok((await r.arrayBuffer()).byteLength > 0, path);
+    }
+    const ico = Buffer.from(await (await fetch(`${h.url}/favicon.ico`)).arrayBuffer());
+    assert.deepEqual([...ico.subarray(0, 4)], [0, 0, 1, 0]);
+    const root = await fetch(`${h.url}/`);
+    const html = await root.text();
+    assert.match(root.headers.get("content-type"), /^text\/html/);
+    assert.match(html, /<title>DeployVera MCP<\/title>/);
+    assert.match(html, /<link rel="icon" href="\/favicon\.png" sizes="512x512">/);
+    assert.match(html, /<link rel="icon" href="\/icon\.svg" type="image\/svg\+xml">/);
+    assert.match(html, /https:\/\/deployvera\.com\/docs\/en\/mcp/);
+    // /mcp is unchanged: still auth-gated with the same challenge.
+    const mcp = await fetch(`${h.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
+    assert.equal(mcp.status, 401);
+    assert.match(mcp.headers.get("www-authenticate"), /resource_metadata=/);
+    assert.equal(h.apiCalls.length, 0);
+  } finally { await h.close(); }
+});
+
 test("body over 1 MB -> 413", async () => {
   const h = await boot();
   try {
