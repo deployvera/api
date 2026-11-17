@@ -1115,6 +1115,9 @@ export function deleteResourceEnv(kind, uuid, envUuid) {
   return request(`${resourcePath(kind, uuid)}/envs/${encodeURIComponent(envUuid)}`, { method: "DELETE" });
 }
 
+/** Read-only: Coolify version string for the operator health check. */
+export const getCoolifyVersion = () => request("/version", { timeoutMs: 5_000 });
+
 /** Names only, for admin monitoring; never forward provider configs or secrets. */
 export async function listApplicationNames() {
   const applications = await request("/applications");
