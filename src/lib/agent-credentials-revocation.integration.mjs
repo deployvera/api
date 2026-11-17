@@ -22,12 +22,19 @@ try {
     return u.id;
   };
   const victim = await mk(), bystander = await mk();
+  // Gitea klon önbelleği: iptal olayı yerel girişi düşürür ve Redis epoch işaretini yazar.
+  const { cloneCache } = await import("./gitea-clone-state.js");
+  assert.equal(await cloneCache.remember(victim, "token", async () => "cached"), "cached");
+  assert.equal(await cloneCache.remember(victim, "token", async () => "reloaded"), "cached");
   const result = await revokeAllAgentCredentials(victim);
   assert.deepEqual(result, { tokens: 1, grants: 1 });
   const live = async (id) => ({
     pat: (await owner`SELECT 1 FROM personal_access_tokens WHERE user_id = ${id} AND revoked_at IS NULL`).length,
     grant: (await owner`SELECT 1 FROM oauth_grants WHERE user_id = ${id} AND revoked_at IS NULL`).length,
   });
+  assert.ok(Number(await redis.get(`gitea:clone:epoch:${victim}`)) > 0, "Redis epoch işareti yazıldı");
+  assert.equal(await cloneCache.remember(victim, "token", async () => "reloaded"), "reloaded", "iptal sonrası TTL içinde önbellek kullanılmaz");
+  await redis.del(`gitea:clone:epoch:${victim}`);
   assert.deepEqual(await live(victim), { pat: 0, grant: 0 });
   assert.deepEqual(await live(bystander), { pat: 1, grant: 1 }, "başka kullanıcı etkilenmemeli");
   assert.deepEqual(await revokeAllAgentCredentials(victim), { tokens: 0, grants: 0 }, "idempotent");

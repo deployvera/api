@@ -36,3 +36,21 @@ export function buildFailureDiagnosis(raw) {
   const match = patterns.find(([, pattern]) => pattern.test(text));
   return { code: match?.[0] || "unknown", confidence: match ? "detected" : "possible" };
 }
+
+const AUTH_SIGNATURE = /Authentication failed|Permission denied \(publickey\)|Repository not found|could not read Username|returned error: 40[0-9]/i;
+const PLATFORM_SIGNATURE = /returned error: 50[234]\b|\b50[234]\b.*(?:Gateway|Service Unavailable|Time-?out)|Failed to connect to .* port \d+|Couldn't connect to server|Connection (?:timed out|refused|reset by peer)|Operation timed out|Could not resolve host|GITEA_UNAVAILABLE/i;
+
+/**
+ * `source_access` hatası platform tarafında mı (iç Gitea proxy 5xx / bağlantı kurulamadı;
+ * docs/kb/deployvera-build-hatalari.json `source_access_platform`)? Kimlik/yetki imzası varsa
+ * (Authentication failed, Repository not found, 401/403/404 ...) asla platform sayılmaz.
+ */
+export function isPlatformSourceAccessFailure(raw) {
+  if (buildFailureDiagnosis(raw).code !== "source_access") return false;
+  let entries = raw;
+  if (typeof raw === "string") {
+    try { entries = JSON.parse(raw); } catch { /* Plain text logs. */ }
+  }
+  const text = Array.isArray(entries) ? entries.map((entry) => entry?.output || "").join("\n") : String(entries || "");
+  return !AUTH_SIGNATURE.test(text) && PLATFORM_SIGNATURE.test(text);
+}

@@ -46,6 +46,7 @@
     "nodemailer": "^10.0.13",
     "postgres": "^3.4.9",
     "redis": "^6.2.1",
+    "undici": "^8.12.4",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

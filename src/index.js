@@ -22,6 +22,7 @@ import express from "express";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { cloneOperation } from "./lib/gitea-clone-auth.js";
+import { isTransientError as isTransientGiteaError } from "./lib/gitea-upstream.js";
 import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
@@ -361,10 +362,19 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), 300_000);
     res.on("close", () => abort.abort());
+    const startedAt = Date.now();
+    // Geçici Gitea/ağ hatası: Coolify/git istemcisi kimlik hatası sanmasın, 30 sn sonra yeniden denesin.
+    const unavailable = (body = "GITEA_UNAVAILABLE: Git server is temporarily unreachable; retry shortly.") =>
+      res.set("Retry-After", "30").status(503).type("text/plain").send(body);
     try {
       if (!giteaOAuth.isConfigured()) return res.sendStatus(503);
       const upstream = await giteaOAuth.cloneRepository(req.params.userId, req.params.repositoryId, req.get("Authorization"), operation,
         { method: req.method, body: req.body, signal: abort.signal, protocol: req.get("Git-Protocol") });
+      if (!upstream.ok) {
+        await upstream.body?.cancel();
+        if ([502, 503, 504].includes(upstream.status)) return unavailable();
+        return res.sendStatus(upstream.status === 401 ? 403 : upstream.status);
+      }
       const type = upstream.headers.get("content-type") || "";
       if (!type.startsWith("application/x-git-upload-pack-")) { await upstream.body?.cancel(); return res.sendStatus(502); }
       res.set({ "Content-Type": type, "Cache-Control": "no-store" });
@@ -372,9 +382,16 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
     } catch (error) {
       if (!res.headersSent) {
         const reconnect = ["GITEA_RECONNECT_REQUIRED", "GITEA_NOT_CONNECTED"].includes(error?.code);
+        if (isTransientGiteaError(error)) unavailable();
+        else res.status(error instanceof giteaOAuth.GiteaOAuthError ? 403 : 502).type("text/plain").send(
         );
       }
       else res.destroy();
+    } finally {
+      clearTimeout(timeout);
+      // Kimlik/token/depo numarası yazılmaz; yalnız aşama, durum ve süre.
+      console.log(JSON.stringify({ evt: "gitea_clone", phase: operation === "info/refs" ? "info_refs" : "upload_pack", status: res.statusCode, ms: Date.now() - startedAt }));
+    }
   });
 
 // SNS uses text/plain JSON by default. Keep this signed provider route ahead
@@ -1791,38 +1808,15 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-router.get("/security-notices", requireAuth, rateLimit({
-  name: "customer-security-notices", max: 30, windowSeconds: 60, keyFrom: req => req.user.id,
-}), async (req, res) => {
-  res.set("Cache-Control", "no-store");
-  try {
-    const notices = await withUser(req.user.id, tx => tx`
-      SELECT d.id AS "deploymentId", d.name AS "deploymentName", n.state,
-             n.detected_at AS "detectedAt", n.updated_at AS "updatedAt",
-             CASE WHEN n.advisory_reviewed_at >= n.detected_at THEN
-               jsonb_build_object('cve', n.advisory_cve, 'component', n.advisory_component,
-                                  'fixedVersion', n.advisory_fixed_version)
-             END AS advisory
-      FROM deployment_security_notices n
-      JOIN deployments d ON d.id = n.deployment_id
-      WHERE d.user_id = ${req.user.id}
-        AND (n.state <> 'RESOLVED' OR n.updated_at > now() - interval '7 days')
-      ORDER BY (n.state = 'RESOLVED'), n.updated_at DESC, d.id
-      LIMIT 20`);
-  } catch {
-    res.status(503).json({ code: "SECURITY_NOTICES_UNAVAILABLE" });
-  }
-});
 
-router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
-  res.set("Cache-Control","no-store");
-  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
-});
 
+/**
+ */
   }
 
 });
 });
+}
 
 /** Public campaign capacity; contains no customer identity. */
 router.get("/design-partner-pilot", async (_req, res) => {

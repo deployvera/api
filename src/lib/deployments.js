@@ -7,6 +7,8 @@ import {assertActorRepositoryAccess} from "./source-actor-access.js";
 import {previewCredentials,PreviewAuthError} from "./preview-auth.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
 import { validateInitialEnv } from "./initial-env.js";
+import { buildFailureDiagnosis, isPlatformSourceAccessFailure } from "./build-failure-diagnosis.js";
+import { sourceAccessRetryStep } from "./source-access-retry.js";
 import { runtimeFailureConfirmed } from "./runtime-failure-confirmation.js";
 import { buildTrigger } from "./build-trigger.js";
 import { buildTriggerSources } from "./build-trigger-store.js";
@@ -89,6 +91,8 @@ const customDomainChallengeKey = (userId, deploymentId) =>
   `custom-domain:challenge:${userId}:${deploymentId}`;
 const sourceRetryKey = (deploymentId, buildId) =>
   `deploy:source-retry:${deploymentId}:${buildId}`;
+const sourcePlatformRetryKey = (deploymentId, buildId) =>
+  `deploy:source-platform-retry:${deploymentId}:${buildId}`;
 const CUSTOM_DOMAIN_CHALLENGE_TTL_SECONDS = 30 * 60;
 const SOURCE_RETRY_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -487,6 +491,7 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
+async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -2837,6 +2842,21 @@ export async function syncStatus(userId, deploymentId) {
           return updateStatus("QUEUED", { lastError: null });
         } catch (error) {
           console.warn(`[deploy] kaynak aktarımı otomatik tekrar başlatılamadı (${deploymentId}): ${error.message}`);
+        }
+      }
+    }
+    // Platform kaynaklı kaynak erişimi hatası (Gitea proxy 5xx/bağlantı): ~30 sn sonra TEK kez yeniden dene.
+    // Kimlik/yetki hataları isPlatformSourceAccessFailure tarafından dışarıda bırakılır.
+    if (diagnosis.code === "source_access" && COOLIFY_BUILD_ID.test(buildId) && isPlatformSourceAccessFailure(latest?.logs)) {
+      const step = await sourceAccessRetryStep(redisClient, sourcePlatformRetryKey(deploymentId, buildId));
+      if (step === "wait") return updateStatus("QUEUED", { lastError: null });
+      if (step === "fire") {
+        try {
+          await coolify.triggerDeploy(deployment.coolify_app_uuid, { source: "MANUAL", actorUserId:userId });
+          await recordEvent(userId, deploymentId, "SOURCE_RETRY", "QUEUED", buildId);
+          return updateStatus("QUEUED", { lastError: null });
+        } catch (error) {
+          console.warn(`[deploy] platform kaynak erişimi otomatik tekrar başlatılamadı (${deploymentId}): ${error.message}`);
         }
       }
     }

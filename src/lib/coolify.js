@@ -1,5 +1,6 @@
 import { applicationAccessSettings } from "./service-network.js";
 import { assertComposeDeployable, composeDeploymentsEnabled, ComposeRejectedError } from "./compose-guard.js";
+import { appsNoindexDomains, applicationDomains, sameDomainSet } from "./apps-noindex.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -447,6 +448,9 @@ export const deleteManagedDatabase = (uuid) =>
 const memoryLimit = (megabytes) => (megabytes ? `${megabytes}M` : undefined);
 const cpuLimit = (cpus) => (cpus ? String(Number(cpus)) : undefined);
 /**
+ * `no-new-privileges` izolasyon için KALIR. Coolify 4.3.x'in tireli `security-opt` değerini `no` diye
+ * kesen hatası yukarı akışta düzeltildi (4.5.3 ve sonrası, canlı 4.7.5'te doğrulandı); bu yüzden eski
+ * onarım yaması kaldırılmıştır. Bayrak, `COOLIFY_SECURITY_OPT_SUPPORTED=true` ile açılır.
  */
 const runtimeHardening = ({ resourcePool = false, cgroupParent } = {}) => {
   const poolOption = resourcePoolDockerOption({ resourcePool, cgroupParent });
@@ -571,6 +575,39 @@ export function applicationMetadata(application) {
   };
 }
 
+/**
+ * Coolify'ın yerel `noindex_domains` alanı: yalnız `*.apps.deployvera.com` alt alanları noindex olur,
+ * müşterinin kendi alan adı asla (src/lib/apps-noindex.js). Alan adı değiştiren her PATCH, aynı istekte
+ * uygulamanın apps alt alanlarını gönderir; böylece alan adı ve noindex hiçbir zaman ayrışmaz.
+ */
+export const noindexFields = (domains) => ({ noindex_domains: appsNoindexDomains(domains) });
+
+/** Coolify kaydındaki noindex durumunu hesaplanan kuralla eşitler (idempotent; değişiklik yoksa yazmaz). */
+export async function ensureApplicationNoindex(uuid, application) {
+  const current = application?.fqdn !== undefined ? application : await getApplication(uuid);
+  const desired = appsNoindexDomains(applicationDomains(current));
+  if (sameDomainSet(desired, current?.noindex_domains)) return { changed: false, desired };
+  await request(`/applications/${uuid}`, { method: "PATCH", body: { noindex_domains: desired } });
+  return { changed: true, desired };
+}
+
+/** Yalnız noindex_domains yazar (geri doldurma betiği; başka alana dokunmaz). */
+export const setApplicationNoindex = (uuid, domains) =>
+  request(`/applications/${uuid}`, { method: "PATCH", body: { noindex_domains: appsNoindexDomains(domains) } });
+
+/**
+ * Oluşturma yanıtına noindex uygular. Oluşturma uçları noindex_domains değerini normalleştirmediği için
+ * (otomatik üretilen alan adı da burada bilinmez) kayıt oluşunca PATCH ile eşitlenir. Hata oluşturmayı
+ * bozmaz: sahipsiz uygulama bırakmak daha kötüdür; kaçanı scripts/ops/backfill-apps-noindex.mjs yakalar.
+ */
+async function withNoindex(created) {
+  if (created?.uuid) {
+    try { await ensureApplicationNoindex(created.uuid); }
+    catch (error) { console.warn(`[coolify] noindex_domains ayarlanamadı (${created.uuid}): ${error.message}`); }
+  }
+  return created;
+}
+
 /** Yeni bir kaynak adayı, çalışan uygulamanın derleme modunu aynen kullanır. */
 export function applicationBuildSettings(application) {
   const isStatic = (application?.is_static ?? application?.settings?.is_static) === true;
@@ -593,6 +630,7 @@ export function applicationBuildSettings(application) {
  * tetikliyoruz. Aksi halde derleme başlar ama bizde karşılığı olmayabilir
  * ve ortada sahipsiz bir konteyner kalır.
  */
+export async function createPublicApplication({
   projectUuid,
   name,
   repoUrl,
@@ -614,6 +652,7 @@ export function applicationBuildSettings(application) {
   cgroupParent,
   autoDeploy = true,
 }) {
+  return withNoindex(await request("/applications/public", {
     method: "POST",
     body: {
       project_uuid: projectUuid,
@@ -632,9 +671,11 @@ export function applicationBuildSettings(application) {
       docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP,
       is_auto_deploy_enabled: Boolean(autoDeploy),
     },
+  }));
 }
 
 /** Coolify'da tanımlı GitHub App üzerinden özel ya da genel depo oluşturur. */
+export async function createPrivateGitHubApplication({
   projectUuid,
   githubAppUuid,
   name,
@@ -658,6 +699,7 @@ export function applicationBuildSettings(application) {
 }) {
   if (!githubAppUuid) throw new CoolifyError(0, "Coolify GitHub App kaynağı seçilmedi");
   const repository = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+  return withNoindex(await request("/applications/private-github-app", {
     method: "POST",
     body: {
       project_uuid: projectUuid,
@@ -677,12 +719,15 @@ export function applicationBuildSettings(application) {
       // doğrulayan webhook katmanından geçer; Coolify doğrudan tetiklemez.
       is_auto_deploy_enabled: false,
     },
+  }));
 }
 
 /** Sağlayıcıdan bağımsız, tek repoya özel SSH deploy key ile uygulama. */
+export async function createPrivateDeployKeyApplication({
   port = 3000, isStatic = false, isSpa = false, publishDirectory, baseDirectory, dockerfileLocation,
   composeLocation, composeDomains, domain, exposure = "PUBLIC", cpus, memoryMb, diskGb, resourcePool = false, cgroupParent,
 }) {
+  return withNoindex(await request("/applications/private-deploy-key", {
     method: "POST",
     body: {
       project_uuid: projectUuid,
@@ -701,6 +746,7 @@ export function applicationBuildSettings(application) {
       // GitLab webhook'u da güncel müşteri erişimini API'de doğrular.
       is_auto_deploy_enabled: false,
     },
+  }));
 }
 
 export const createPrivateKey = (name, privateKey) =>
@@ -776,7 +822,6 @@ export const moveResource = (kind, uuid, environmentUuid) =>
     method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
   });
 
-/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
   uuid,
     method: "PATCH",
     body: {
@@ -786,6 +831,7 @@ export const moveResource = (kind, uuid, environmentUuid) =>
 export const setApplicationDomains = (uuid, domains) =>
   request(`/applications/${uuid}`, {
     method: "PATCH",
+    body: { domains: Array.isArray(domains) ? domains.join(",") : String(domains), ...noindexFields(domains) },
   });
 /** Private apps have neither proxy domains, published host ports nor previews. */
 export const setApplicationBuildSettings = (uuid, settings, domains) =>
@@ -802,12 +848,14 @@ export const setApplicationBuildSettings = (uuid, settings, domains) =>
       build_command: settings.buildCommand || null,
       start_command: settings.startCommand || null,
       domains: String(domains || ""),
+      ...noindexFields(domains),
       instant_deploy: false,
     },
   });
 
 export const setApplicationAccess = (uuid, domains, exposure) =>
   request(`/applications/${uuid}`, {
+    method: "PATCH", body: { ...applicationAccessSettings(domains, exposure), ...noindexFields(exposure === "PRIVATE" ? [] : domains) },
   });
 
 export const deleteApplication = (uuid) =>

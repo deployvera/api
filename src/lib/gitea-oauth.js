@@ -6,6 +6,8 @@ import { encrypt, decrypt } from "../config/crypto.js";
 import { withUser } from "./db-context.js";
 import { clonePassword, validCloneAuthorization } from "./gitea-clone-auth.js";
 import { internalMode } from "./internal-mode.js";
+import { giteaFetch, retryIdempotent } from "./gitea-upstream.js";
+import { cloneCache, invalidateGiteaCloneAccess } from "./gitea-clone-state.js";
 
 dotenv.config();
 
@@ -49,6 +51,7 @@ async function supportsGranularScopes() {
   if (Date.now() - scopeSupportCache.checkedAt < 60_000) return scopeSupportCache.supported;
   let supported = false;
   try {
+    const response = await giteaFetch(new URL("/api/v1/version", ORIGIN), { signal: AbortSignal.timeout(5_000) });
     const payload = await response.json().catch(() => ({}));
     const match = response.ok && String(payload.version || "").match(/^(\d+)\.(\d+)/);
     supported = Boolean(match && (Number(match[1]) > 1 || (Number(match[1]) === 1 && Number(match[2]) >= 23)));
@@ -77,8 +80,15 @@ async function parse(response) {
   return payload;
 }
 
+async function request(path, token, { retry = false, timeoutMs = 15_000, ...options } = {}) {
   if (!ORIGIN) throw new GiteaOAuthError("GITEA_NOT_CONFIGURED");
+  // retry yalnız idempotent GET için: geçici hatada (502/503/504, bağlantı) en çok 2 kez yeniden dener.
+  if (retry) {
+    if (options.method && options.method !== "GET") throw new Error("retry yalnız GET için");
+    return retryIdempotent(() => request(path, token, { ...options, timeoutMs }), { signal: options.signal });
+  }
   try {
+    const response = await giteaFetch(new URL(`/api/v1${path}`, ORIGIN), {
       ...options,
       headers: {
         Accept: "application/json",
@@ -86,6 +96,7 @@ async function parse(response) {
         ...(options.body ? { "Content-Type": "application/json" } : {}),
         ...options.headers,
       },
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
     return { payload: await parse(response), headers: response.headers };
   } catch (error) {
@@ -143,6 +154,8 @@ async function saveConnection(userId, tokens, account) {
       access_token_expires_at = EXCLUDED.access_token_expires_at,
       updated_at = NOW()
   `);
+  // Yeniden yetkilendirme/yeni token: önbellekteki eski token kararı düşer.
+  await invalidateGiteaCloneAccess(userId);
 }
 
 const connection = async (userId) =>
@@ -339,15 +352,38 @@ export async function repositoryCloneUrl(userId, repositoryId) {
   return url.toString();
 }
 
+// Token kararı, geçerlilik (yenileme eşiği: bitişten 60 sn önce) dolmadan da en çok 60 sn tutulur.
+const tokenTtl = ({ row }) => row?.access_token_expires_at
+  ? new Date(row.access_token_expires_at).getTime() - Date.now() - 60_000
+  : Infinity;
+
 export async function cloneRepository(userId, repositoryId, authorization, operation, { method, body, signal, protocol }) {
   // Önce klon kimlik bilgisi: URL'deki userId ile validToken (OAuth yenileme + DB yazımı) tetiklenmez
   // ve bağlantı durumu (bağlı/bağlı değil) yetkisiz çağırana sızmaz.
   if (!validCloneAuthorization(authorization, userId, repositoryId)) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
+  // Token kararı ve repositoryId -> full_name 60 sn önbelleklenir; iptal olayları (bağlantı kesme/yenileme,
+  // ajan kimlik bilgisi iptali) önbelleği hemen düşürür (gitea-clone-state.js).
+  const { token, row } = await cloneCache.remember(userId, "token", () => validToken(userId), { ttlFor: tokenTtl });
+  const fullName = await cloneCache.remember(userId, `repo:${repositoryId}`, async () => {
+    // Yalnız idempotent GET; kısa zaman aşımı, en çok 2 yeniden deneme.
+    const { payload: repo } = await request(`/repositories/${repositoryId}`, token, { retry: true, timeoutMs: 10_000, signal });
+    if (Number(repo.id) !== Number(repositoryId) || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repo.full_name || "")) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
+    return repo.full_name;
+  });
+  const url = new URL(`/${fullName.split("/").map(encodeURIComponent).join("/")}.git/${operation}`, ORIGIN);
   if (method === "GET") url.searchParams.set("service", "git-upload-pack");
+  const send = () => giteaFetch(url, { method, redirect: "error", signal,
     headers: { Authorization: `Basic ${Buffer.from(`${row.gitea_username}:${token}`).toString("base64")}`,
       ...(method === "POST" ? { "Content-Type": "application/x-git-upload-pack-request" } : {}),
       ...(protocol === "version=2" ? { "Git-Protocol": protocol } : {}) },
     ...(method === "POST" ? { body } : {}) });
+  try {
+    // git-upload-pack POST asla yeniden denenmez (gövde tüketilir, istek idempotent değildir).
+    return method === "GET" ? await retryIdempotent(send, { signal }) : await send();
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new GiteaOAuthError("GITEA_UNAVAILABLE", error?.message || "Gitea erişilemiyor");
+  }
 }
 
 /** Read only package.json from a repository authorized by this Gitea user. */
@@ -485,4 +521,5 @@ export async function disconnect(userId) {
     WHERE source_provider = 'GITEA'
   `);
   await withUser(userId, (tx) => tx`DELETE FROM gitea_connections`);
+  await invalidateGiteaCloneAccess(userId);
 }
