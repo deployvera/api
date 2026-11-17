@@ -3,6 +3,7 @@ import { createServer as createHttpServer } from "node:http";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { createClient } from "./client.js";
 import { createServer } from "./server.js";
+import { renderRootHtml, pickLanguage } from "./landing.js";
 
 export const MAX_BODY_BYTES = 1024 * 1024;
 // get_build can hold a request for up to 120 s.
@@ -21,6 +22,16 @@ const STATIC_ASSETS = new Map(
   ].map(([route, file, type]) => [route, { body: readFileSync(new URL(`../public/${file}`, import.meta.url)), type }]),
 );
 
+// Bağlantı sayfası: dil başına bir kez üretilir (statik).
+const ROOT_PAGES = { en: renderRootHtml("en"), tr: renderRootHtml("tr") };
+const ROOT_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Cache-Control": "public, max-age=300",
+  Vary: "Accept-Language",
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+};
 
 const AUTH_HELP =
   "A DeployVera access token is required. OAuth-capable clients sign in through the browser automatically; otherwise create a personal access token in the " +
@@ -163,6 +174,8 @@ function readBody(req) {
       }
       if (path === "/healthz" && method === "GET") return sendJson(res, 200, { status: "ok", version: VERSION });
       if (path === "/" && method === "GET") {
+        res.writeHead(200, { ...ROOT_HEADERS, "Content-Length": Buffer.byteLength(page) });
+        return res.end(page);
       }
       if ((path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp") && method === "GET") {
         return sendJson(res, 200, prm, { "Cache-Control": "public, max-age=300" });

@@ -103,6 +103,33 @@ test("brand icons are public, cacheable, and / links them", async () => {
   } finally { await h.close(); }
 });
 
+test("root connect page: EN default, TR via Accept-Language or ?lang, no external resources", async () => {
+  const h = await boot();
+  try {
+    const en = await fetch(`${h.url}/`);
+    const enHtml = await en.text();
+    assert.equal(en.status, 200);
+    assert.match(en.headers.get("content-type"), /^text\/html/);
+    assert.equal(en.headers.get("set-cookie"), null);
+    assert.match(enHtml, /<html lang="en">/);
+    assert.match(enHtml, /claude mcp add --transport http deployvera https:\/\/mcp\.deployvera\.com\/mcp/);
+    assert.match(enHtml, /status\.deployvera\.com/);
+    assert.match(enHtml, /docs\/en\/mcp/);
+    assert.ok(!/(src|href)="https?:\/\/[^"]*\.(js|css|woff2?)"/.test(enHtml));
+    assert.ok(!/<script[^>]+src=/.test(enHtml));
+    const trAccept = await (await fetch(`${h.url}/`, { headers: { "accept-language": "tr-TR,tr;q=0.9,en;q=0.8" } })).text();
+    assert.match(trAccept, /<html lang="tr">/);
+    assert.match(trAccept, /docs\/tr\/mcp/);
+    const trQuery = await (await fetch(`${h.url}/?lang=tr`)).text();
+    assert.match(trQuery, /<html lang="tr">/);
+    const enForced = await (await fetch(`${h.url}/?lang=en`, { headers: { "accept-language": "tr" } })).text();
+    assert.match(enForced, /<html lang="en">/);
+    const mcp = await fetch(`${h.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
+    assert.equal(mcp.status, 401);
+    assert.equal(h.apiCalls.length, 0);
+  } finally { await h.close(); }
+});
+
 test("body over 1 MB -> 413", async () => {
   const h = await boot();
   try {
