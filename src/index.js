@@ -84,6 +84,7 @@ import {
 } from "./lib/cookies.js";
 
 import { runExclusiveTick } from "./lib/tick-lock.js";
+import { rateLimit, clientIp, ipAndEmail, normalizedEmail, bodyToken } from "./lib/rate-limit.js";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
@@ -1282,6 +1283,8 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
  * gerekli — bu olmadan kullanıcının kodu kaybetmesi çıkmaz sokak oluyor.
  */
 const resendIpLimiter = rateLimit({ name: "resend-ip", max: 5, windowSeconds: 3600, keyFrom: clientIp });
+// IP + e-posta anahtarı: anonim bir istek sahibin sayacını tüketemez (denetim: recipient-budget-unauthenticated-exhaustion).
+const resendAccountLimiter = rateLimit({ name: "resend-account", max: 2, windowSeconds: 3600, keyFrom: ipAndEmail });
 
   const { email } = req.body;
   const purpose = "REGISTER";
@@ -1611,6 +1614,7 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
 // ------------------------------------------------------- şifre sıfırlama ---
 
 const resetRequestIpLimiter = rateLimit({ name: "reset-request-ip", max: 5, windowSeconds: 3600, keyFrom: clientIp });
+const resetRequestAccountLimiter = rateLimit({ name: "reset-request-account", max: 2, windowSeconds: 3600, keyFrom: ipAndEmail });
 const resetCompleteIpLimiter = rateLimit({ name: "reset-complete-ip", max: 20, windowSeconds: 3600, keyFrom: clientIp });
 const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("token") });
 
@@ -1890,10 +1894,11 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   }
 });
 
-  try {
-});
+
 
   try {
+
+});
 
 });
 

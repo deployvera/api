@@ -21,3 +21,14 @@ let deadMutations=0,deadSends=0,deadBudget=0;
 assert.equal((await dead({email:'user@nomail.example'},'REGISTER',{ip:'1.2.3.4'})).otpDelivered,false);assert.deepEqual([deadMutations,deadSends,deadBudget],[0,0,0]);
 const reset=fs.readFileSync(new URL('./password-reset.js',import.meta.url),'utf8');assert.ok(reset.indexOf('reserveAuthMail(user.email, ip)')<reset.indexOf('SELECT auth_reset_invalidate'));
 console.log('PASS shared auth-mail budgets, normalized private keys, fail-closed storage, recipient-only rejection backoff, and blocked resend preserves valid OTP/reset tokens');
+// Denetim auth-mail-guard/recipient-budget-unauthenticated-exhaustion: tek anonim IP, sahibin alıcı bütçesini tüketememeli.
+{
+  const { AUTH_MAIL_LIMITS } = await import('./auth-mail-guard.js');
+  const max = name => Number(source.match(new RegExp(`name: "${name}", max: (\\d+)`))[1]);
+  assert.ok(AUTH_MAIL_LIMITS[0][0] > max('auth-mail-request-ip'), 'saatlik alıcı bütçesi IP başına saatlik sınırdan büyük olmalı');
+  assert.ok(AUTH_MAIL_LIMITS[1][0] > max('auth-mail-request-ip-day'), 'günlük alıcı bütçesi IP başına günlük sınırdan büyük olmalı');
+  assert.ok(AUTH_MAIL_LIMITS[0][0] > AUTH_MAIL_LIMITS[2][0] && AUTH_MAIL_LIMITS[1][0] > AUTH_MAIL_LIMITS[3][0], 'alıcı bütçesi guard içindeki IP bütçesinden büyük olmalı');
+  for (const name of ['reset-request-account', 'resend-account'])
+    assert.match(source, new RegExp(`name: "${name}"[^\\n]*keyFrom: ipAndEmail`), `${name} sınırlayıcısı yalnız e-postaya değil IP+e-postaya anahtarlanmalı`);
+}
+console.log('PASS anonymous single-IP requests cannot exhaust a victim recipient budget or email-keyed limiter');

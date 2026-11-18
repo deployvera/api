@@ -168,6 +168,12 @@ export async function rotateSession(rawToken, { userAgent, ip }) {
   if (sinceRevoke <= REUSE_GRACE_SECONDS) {
     // Sekme yarışı: kazanan sekme çerezi zaten yeniledi.
     if (row.status !== "ACTIVE") return { outcome: REFRESH_OUTCOME.INACTIVE, user };
+    // Çıkış / şifre sıfırlama / cihaz düşürme ailenin son jetonunu iptal ettiyse
+    // eski (ROTATED) jeton artık yarış sayılmaz: oturum bitmiştir.
+    const [{ auth_refresh_family_active: familyActive }] = await sql`
+      SELECT auth_refresh_family_active(${row.family_id})
+    `;
+    if (!familyActive) return { outcome: REFRESH_OUTCOME.INVALID };
     return { outcome: REFRESH_OUTCOME.RACE, user };
   }
 

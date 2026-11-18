@@ -18,6 +18,10 @@ end
 return 'ALLOWED'`;
 
 // Default budgets: [limit, ttlSeconds] for recipient hour/day, IP hour/day, global hour/day.
+// The recipient budget is deliberately larger than the route-level per-IP mail limiters
+// (6/h, 15/day in index.js): a single anonymous IP must never be able to exhaust a victim's
+// recovery/OTP budget (audit auth-mail-guard/recipient-budget-unauthenticated-exhaustion).
+export const AUTH_MAIL_LIMITS = [[8,3600],[20,86400],[5,3600],[12,86400],[100,3600],[500,86400]];
 // Newsletter confirmation mail lives in its own key space and budget so bot
 // traffic on the public footer form can never exhaust OTP/reset capacity.
 export const NEWSLETTER_CONFIRM_LIMITS = [[1,3600],[2,86400],[5,3600],[12,86400],[60,3600],[300,86400]];

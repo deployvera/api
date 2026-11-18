@@ -34,6 +34,7 @@
     "test:public-ports": "node src/lib/public-ports.smoke.mjs && node src/lib/public-ports.integration.mjs",
     "test:client-ip-mode": "node src/lib/client-ip-mode.smoke.mjs && node src/lib/client-ip-mode.integration.mjs",
     "test:ses": "node src/lib/ses-feedback.smoke.mjs",
+    "test:refresh-race": "node src/lib/refresh-race-revocation.integration.mjs",
   },
   "keywords": [],
   "author": "",
