@@ -53,15 +53,31 @@ export function requireAdmin(req, res, next) {
 }
 
 /**
+ * Her okuma denetim kaydına yazılmaya devam eder (logAdmin).
+ */
+
+/**
+ * Yazma ve hassas okuma için ikinci kapı: geçerli oturumun ÜSTÜNE taze kod
+ * (30 dakikalık yönetim kilidi).
  *
  * Girişteki doğrulama, jetonu çalınan bir yöneticiyi korumaz — jeton
+ * zaten "giriş yapılmış" demek. Bu yüzden değiştiren uçlar kısa ömürlü,
  * yalnızca burada geçerli ayrı bir kilit istiyor.
  *
+ * Kilitsiz yönetici 403 + ADMIN_UNLOCK_REQUIRED alıyor: panel bu kodu
+ * görünce kilit penceresini açıp işlemi kendiliğinden sürdürüyor.
+ * Yönetici olmayan requireAdmin'de zaten 404 alıyor; yani 403 yönetim
+ * alanının varlığını yalnız doğrulanmış yöneticiye gösteriyor.
  */
 export function requireAdminUnlocked(req, res, next) {
   requireAdmin(req, res, async () => {
     const token = req.headers["x-admin-unlock"];
 
+    console.warn(`[admin] kilitsiz işlem denemesi: ${req.user.email} → ${req.originalUrl}`);
+    return res.status(403).json({
+      status: "Admin account must unlock the management area first",
+      code: "ADMIN_UNLOCK_REQUIRED",
+    });
   });
 }
 

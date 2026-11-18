@@ -1848,21 +1848,14 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-  try {
-    res.json({
-    });
-  }
-});
 
-router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
-  res.set("Cache-Control","no-store");
-  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
-});
 
-  }
+/**
+ */
 
 });
 });
+}
 
 /** Public campaign capacity; contains no customer identity. */
 router.get("/design-partner-pilot", async (_req, res) => {
@@ -1896,8 +1889,6 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
 
   try {
 });
-
-  try {
 
 });
 
