@@ -705,6 +705,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
+  let source = String(input.source || "public").toLowerCase();
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
   // `publicOnly` (yönetici müşteri adına oluşturma): müşterinin bağlı Gitea jetonu asla kullanılmaz.
@@ -2652,6 +2653,23 @@ export async function stopAllForService(userId, serviceId) {
   results.forEach((result, index) => {
     if (result.status === "rejected") {
       console.warn(`[deploy] durdurulamadı (${targets[index].id}): ${result.reason?.message}`);
+    }
+  });
+  return results;
+}
+
+/**
+ * Askıya alınan/engellenen hesapla ilişkili TÜM çalışan dağıtımları durdurur: hesabın kendi projeleri (başka
+ * birinin paylaşılan hizmetinde olsa da) ve hesabın sahibi olduğu hizmetlerdeki collaborator projeleri.
+ * Bulma RLS'ten bağımsız yönetici fonksiyonuyla yapılır; durdurma dağıtımın kendi sahibi adına çalışır.
+ * Yalnız o hesaba bağlı dağıtımlara dokunur; zaten durmuş olanlar dönmediği için tekrar çağrılabilir.
+ * Denetim: suspension/collaborator-projects-not-stopped.
+ */
+export async function stopAllForAccount(accountId) {
+  const results = await Promise.allSettled(rows.map((d) => control(d.user_id, d.id, "stop")));
+  results.forEach((result, index) => {
+    if (result.status === "rejected") {
+      console.warn(`[deploy] durdurulamadı (${rows[index].id}): ${result.reason?.message}`);
     }
   });
   return results;

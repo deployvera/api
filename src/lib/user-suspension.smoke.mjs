@@ -56,4 +56,19 @@ assert.match(statusFails.warnings.join("\n"), /askıya alınamadı \(s1\): db do
 // Hizmeti olmayan hesap sorunsuz geçer.
 assert.deepEqual(await suspendServicesForUser("u3", "SUSPENDED", fakeDeps({ services: [] }).deps), []);
 
+// Denetim suspension/collaborator-projects-not-stopped: hizmet sahipliğinden bağımsız hesap süpürmesi, hedef hesap için bir kez çalışır.
+{
+  const sweep = fakeDeps({ services: [] });
+  const swept = [];
+  sweep.deps.stopAccountDeployments = async (userId) => { swept.push(userId); };
+  await suspendServicesForUser("u7", "BANNED", sweep.deps);
+  assert.deepEqual(swept, ["u7"], "yalnız askıya alınan hesap için çağrılır (hizmeti olmasa da)");
+  await suspendServicesForUser("u7", "ACTIVE", sweep.deps);
+  assert.deepEqual(swept, ["u7"], "hesap yeniden açılırken çağrılmaz");
+  const failing = fakeDeps();
+  failing.deps.stopAccountDeployments = async () => { throw new Error("coolify down"); };
+  assert.deepEqual(await suspendServicesForUser("u1", "SUSPENDED", failing.deps), ["s1", "s2"], "süpürme hatası askıyı bozmaz");
+  assert.match(failing.warnings.join("\n"), /hesap dağıtımları durdurulamadı \(u1\): coolify down/);
+}
+
 console.log("✓ user suspension: owned ACTIVE services are suspended and stopped; reopening the account changes nothing");

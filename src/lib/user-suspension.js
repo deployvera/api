@@ -39,5 +39,14 @@ export async function suspendServicesForUser(userId, userStatus, deps) {
       }
     }
   }
+  // Paylaşımlı hizmette collaborator projeleri sahip/hesap RLS'iyle görünmez: hesapla ilişkili kalan çalışan
+  // dağıtımlar yönetici sorgusuyla bulunup durdurulur. Denetim: suspension/collaborator-projects-not-stopped.
+  if (deps.stopAccountDeployments) {
+    try {
+      await deps.stopAccountDeployments(userId);
+    } catch (error) {
+      logger.warn(`[admin] hesap dağıtımları durdurulamadı (${userId}): ${error?.message ?? error}`);
+    }
+  }
   return suspended;
 }
