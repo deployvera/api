@@ -1,5 +1,6 @@
 import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
 import { shouldMailAdmin } from "./lib/admin-mail-policy.js";
+import { coolifyErrorResponse } from "./lib/coolify-error.js";
 import { reserveAuthMail, recordAuthMailFailure, reserveNewsletterConfirmMail } from "./lib/auth-mail-guard.js";
 import { checkEmailDomain } from "./lib/email-domain.js";
 import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
@@ -1892,7 +1893,6 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   try {
 });
 
-  try {
 
 });
 
@@ -2465,12 +2465,19 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
     return res.sendStatus(200);
   }
 
+  if (body.iyziEventType !== "CHECKOUT_FORM_AUTH" || !body.token) {
+    return res.sendStatus(200);
   }
 
   try {
+    await completeIyzicoCheckout(body.token, {});
   } catch (error) {
+    console.error("[iyzico] webhook işlenemedi:", error.message);
+    // Geçici sağlayıcı/veritabanı arızasında 5xx dönmeliyiz ki iyzico
+    // bildirimi tekrar denesin. İmzasız/bilinmeyen olaylar yukarıda 200'dür.
     return res.status(503).json({ status: "Webhook processing deferred", code: "WEBHOOK_RETRY" });
   }
+  return res.sendStatus(200);
 });
 
 /** Ayrı Veritabanları ekranındaki bütün harici bağlantılar. */
@@ -2820,6 +2827,9 @@ function deployErrorResponse(res, error) {
   }
   if (error.name === "CoolifyError") {
     console.error(`[coolify] ${error.status} ${error.message}`, error.body ?? "");
+    const mapped = coolifyErrorResponse(error);
+    for (const [name, value] of Object.entries(mapped.headers)) res.set?.(name, value);
+    return res.status(mapped.status).json(mapped.body);
   }
   console.error("[deploy]", error);
   return res.status(500).json({ status: "Deployment error", code: "DEPLOY_FAILED" });
@@ -2847,6 +2857,9 @@ function managedDatabaseErrorResponse(res, error) {
     // Sağlayıcı bazı doğrulama hatalarında gönderilen alanları geri
     // yansıtabiliyor; veritabanı parolasını günlük gövdesine yazma.
     console.error(`[coolify-database] ${error.status} ${error.message}`);
+    const mapped = coolifyErrorResponse(error, { unavailableCode: "DATABASE_BACKEND_UNAVAILABLE", unavailableStatus: "Database backend unavailable" });
+    for (const [name, value] of Object.entries(mapped.headers)) res.set?.(name, value);
+    return res.status(mapped.status).json(mapped.body);
   }
   console.error("[managed-database]", error);
   return res.status(500).json({ status: "Database operation failed", code: "DATABASE_OPERATION_FAILED" });
@@ -2857,6 +2870,8 @@ function notifyAdminApiErrorCode(req, error, fallbackCode) {
   const code = String(error?.code || fallbackCode).slice(0, 80);
   const route = `${String(req.method || "").slice(0, 12)} ${String(req.path || "").slice(0, 180)}`;
   return (async () => {
+    // Aynı kod + hizmet için 15 dk'da tek e-posta (docs/ops/COOLIFY_LOAD_2026-11-18.md).
+    if (!await shouldSendAdminAlert(redisClient, code, serviceId)) return;
     const [account] = await sql`SELECT email FROM users WHERE id=${req.user.id}`;
     await sendAdminOperationalErrorMail({
       code,

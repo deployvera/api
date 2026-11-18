@@ -705,7 +705,6 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
-  let source = String(input.source || "public").toLowerCase();
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
   // `publicOnly` (yönetici müşteri adına oluşturma): müşterinin bağlı Gitea jetonu asla kullanılmaz.
@@ -2789,6 +2788,10 @@ export async function syncStatus(userId, deploymentId) {
     coolify.getResource(deployment.coolify_resource_kind, deployment.coolify_app_uuid),
     isService
       ? Promise.resolve([])
+      // Coolify bu uçta her derlemenin tam logunu döndürür (~100 KB, bazen 2 MB). 30 sn'lik
+      // izleyici tüm uygulamalar için 10'ar log çekince Coolify php-fpm/DB doyuyordu
+      // (docs/ops/COOLIFY_LOAD_2026-11-18.md); durum için son birkaç derleme yeter.
+      : coolify.listApplicationDeployments(deployment.coolify_app_uuid, { skip: 0, take: 3 }).catch(() => []),
   ]);
 
   if (!isService) {

@@ -33,5 +33,6 @@ try {
  let reads=0;globalThis.fetch=async()=>++reads===1?{ok:true,text:async()=>{throw new Error('socket closed during body')}}:reply(false);
  await getApplication('fixture');assert.equal(reads,2);
  reads=0;globalThis.fetch=async()=>{reads++;throw new Error('offline')};
+ await assert.rejects(getApplication('fixture'),{name:'CoolifyError',status:0});assert.equal(reads,3,"bounded retry budget");
  console.log('PASS provider read recovery, no-op settings, lost write response verification, unchanged/denied failures and no mutation replay');
 }finally{globalThis.fetch=originalFetch}

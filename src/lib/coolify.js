@@ -64,13 +64,99 @@ export const managedDomainFor = (slug, baseDomain = BASE_DOMAIN) => {
   const base = String(baseDomain || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
 };
 
+/** Geçici (yeniden denenebilir) sağlayıcı durumları: ağ/zaman aşımı (0), 429 ve 5xx kapıları. */
+export const TRANSIENT_STATUSES = Object.freeze([0, 429, 502, 503, 504]);
+export const isTransientCoolifyError = (error) =>
+  error?.name === "CoolifyError" && TRANSIENT_STATUSES.includes(error.status);
+
 export class CoolifyError extends Error {
+  constructor(status, message, body, { retryAfterSeconds = null } = {}) {
     super(message);
     this.name = "CoolifyError";
     this.status = status;
     this.body = body;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
+
+/**
+ * Dayanıklılık ayarları (docs/ops/COOLIFY_LOAD_2026-11-18.md). Coolify doygunken
+ * (php-fpm havuzu dolu, DB yüklü) okumalar 10 sn'yi aşıyordu; her çağrı türü kendi
+ * zaman aşımını alır, idempotent GET'ler sınırlı ve jitter'lı geri çekilmeyle tekrar
+ * denenir, ardışık geçici hatalardan sonra okumalar kısa süre hemen reddedilir.
+ * Yazmalar ASLA tekrar oynatılmaz (sağlayıcı yanıt kaybında işlemi işlemiş olabilir).
+ */
+const envInt = (name, fallback) => {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+};
+export const resilience = {
+  readTimeoutMs: envInt("COOLIFY_READ_TIMEOUT_MS", 10_000),
+  slowReadTimeoutMs: envInt("COOLIFY_SLOW_READ_TIMEOUT_MS", 25_000),
+  writeTimeoutMs: envInt("COOLIFY_WRITE_TIMEOUT_MS", 30_000),
+  readAttempts: Math.max(1, envInt("COOLIFY_READ_ATTEMPTS", 3)),
+  backoffBaseMs: envInt("COOLIFY_RETRY_BASE_MS", 250),
+  backoffCapMs: envInt("COOLIFY_RETRY_CAP_MS", 3_000),
+  breakerThreshold: Math.max(1, envInt("COOLIFY_BREAKER_THRESHOLD", 6)),
+  breakerOpenMs: envInt("COOLIFY_BREAKER_OPEN_MS", 10_000),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  random: Math.random,
+  now: () => Date.now(),
+};
+
+/** Jitter: [exp/2, exp] aralığında; Retry-After varsa ondan küçük olmaz (en çok 5 sn). */
+export function backoffDelayMs(attempt, retryAfterSeconds = null) {
+  const exp = Math.min(resilience.backoffCapMs, resilience.backoffBaseMs * 2 ** attempt);
+  const jittered = Math.round(exp / 2 + resilience.random() * (exp / 2));
+  const hinted = Number.isFinite(retryAfterSeconds) ? Math.min(5_000, retryAfterSeconds * 1000) : 0;
+  return Math.max(jittered, hinted);
+}
+
+const readCache = new Map();
+const breaker = { failures: 0, openUntil: 0 };
+export const resetResilienceState = () => {
+  breaker.failures = 0;
+  breaker.openUntil = 0;
+  readCache.clear();
+};
+const breakerNote = (error) => {
+  if (!isTransientCoolifyError(error) || error.status === 429) return;
+  breaker.failures += 1;
+  if (breaker.failures >= resilience.breakerThreshold) {
+    breaker.openUntil = resilience.now() + resilience.breakerOpenMs;
+    breaker.failures = 0;
+  }
+};
+
+/**
+ * Salt okunur yavaş uçlar için kısa ömürlü önbellek: eşzamanlı aynı okumalar tek
+ * istekte birleşir (single-flight) ve Coolify hata verirken `staleMs` süresine kadar
+ * son iyi yanıt döner. Herhangi bir yazma (POST/PATCH/PUT/DELETE) önbelleği temizler.
+ */
+export async function cachedRead(key, { ttlMs, staleMs }, load) {
+  const now = resilience.now();
+  const entry = readCache.get(key);
+  if (entry?.inflight) return entry.inflight;
+  const inflight = (async () => {
+    try {
+      const value = await load();
+      readCache.set(key, { value, at: resilience.now() });
+      return value;
+    } catch (error) {
+      const stale = readCache.get(key);
+      if (stale?.value !== undefined && isTransientCoolifyError(error) && resilience.now() - stale.at < staleMs) {
+        readCache.set(key, { value: stale.value, at: stale.at });
+        return stale.value;
+      }
+      readCache.delete(key);
+      throw error;
+    }
+  })();
+  readCache.set(key, { value: entry?.value, at: entry?.at ?? 0, inflight });
+  return inflight;
+}
+
+const SLOW_READ_PATH = /^\/(deployments\/applications|applications\/[^/]+\/rollback-images)/;
 
   if (!isConfigured()) {
     throw new CoolifyError(0, "Coolify yapılandırılmamış (COOLIFY_URL / COOLIFY_TOKEN / COOLIFY_SERVER_UUID)");
@@ -79,6 +165,14 @@ export class CoolifyError extends Error {
   const url = new URL(`${BASE_URL}/api/v1${path}`);
   for (const [key, value] of Object.entries(query || {})) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
+  }
+
+  const isRead = method === "GET";
+  timeoutMs ??= !isRead ? resilience.writeTimeoutMs
+    : SLOW_READ_PATH.test(path) ? resilience.slowReadTimeoutMs : resilience.readTimeoutMs;
+  if (isRead && breaker.openUntil > resilience.now()) {
+    const wait = Math.max(1, Math.ceil((breaker.openUntil - resilience.now()) / 1000));
+    throw new CoolifyError(503, "Coolify geçici olarak yanıt vermiyor (devre kesici açık)", null, { retryAfterSeconds: wait });
   }
 
   // Reads can be repeated safely. Never replay a write after a lost response:
@@ -103,14 +197,25 @@ export class CoolifyError extends Error {
           activeToken = FALLBACK_TOKEN;
           console.warn("[coolify] Birincil token 401 döndü; COOLIFY_TOKEN_FALLBACK ile devam ediliyor");
         }
+        return finish(settle(retry), isRead);
       }
+      return finish(settle(result), isRead);
     } catch (error) {
+      if (attempt + 1 >= attempts || !TRANSIENT_STATUSES.includes(error.status)) throw error;
+      await resilience.sleep(backoffDelayMs(attempt, error.retryAfterSeconds));
     }
   }
 }
 
+function finish(payload, isRead) {
+  if (isRead) breaker.failures = 0;
+  return payload;
+}
+
+function settle({ ok, status, payload, retryAfterSeconds = null }) {
   if (!ok) {
     const message = (payload && (payload.message || payload.error)) || `Coolify HTTP ${status}`;
+    throw new CoolifyError(status, message, payload, { retryAfterSeconds });
   }
   return payload;
 }
@@ -135,6 +240,13 @@ async function sendWithToken(url, { method, body, timeoutMs }, token) {
   let payload;
   try { payload = text ? JSON.parse(text) : null; }
   catch { payload = text; }
+  const retryAfter = Number(response.headers?.get?.("retry-after"));
+  return {
+    ok: response.ok,
+    status: response.status,
+    payload,
+    retryAfterSeconds: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+  };
 }
 
 function normalizeInstallationId(value) {
@@ -1080,6 +1192,7 @@ export async function triggerDeploy(uuid, { force = false, source = "MANUAL", br
   return result;
 }
 
+    () => request(`/deployments/applications/${uuid}${page ? `?skip=${page.skip}&take=${page.take}` : ""}`));
 
 /** Tek bir derleme kaydı — kayıt metni bunda geliyor. */
 export const getDeployment = (uuid) => request(`/deployments/${uuid}`);
