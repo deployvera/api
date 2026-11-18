@@ -3,6 +3,7 @@ import { normalizeRoutePattern } from "./personal-access-tokens.js";
 import { panelBase } from "./agent-oauth.js";
 import { normalizeCustomDomain } from "./custom-domains.js";
 import {
+  approvalFingerprint, approvalKindFor, describeAction, envKeysFromBody, envWriteOverwrites, isEnvWriteRoute, resolveEnvKey, effectiveStatus, isApprovalId, publicApproval,
 } from "./agent-approvals.js";
 import {
   consumeApproval, createApproval, decideApproval, findDeploymentTarget, findProjectName, findServiceLabel, getApproval, listApprovals,
@@ -26,6 +27,17 @@ const denyBody = (code) => ({
 export async function requireApproval(req, res, next) {
   if (!req.pat) return next();
   const pattern = normalizeRoutePattern(req.baseUrl, req.route?.path);
+  let envOverwrite = false;
+  if (isEnvWriteRoute({ method: req.method, pattern })) {
+    try {
+      const { listEnv } = await import("./deployments.js");
+      const envs = await listEnv(req.user.id, req.params.id);
+      envOverwrite = envWriteOverwrites(req.body, Array.isArray(envs) ? envs.map((e) => e?.key) : null);
+    } catch {
+      envOverwrite = true; // mevcut anahtarlar okunamadı: güvenli taraf
+    }
+  }
+  const kind = approvalKindFor({ method: req.method, pattern, requireDeployApproval: req.pat.requireDeployApproval, envOverwrite });
   if (!kind) return next();
   const fingerprint = approvalFingerprint({ method: req.method, pattern, params: req.params, body: req.body });
   const supplied = req.get("X-DeployVera-Approval");
@@ -49,6 +61,7 @@ export async function requireApproval(req, res, next) {
     } else {
       projectName = await findProjectName(req.user.id, req.params.id);
       if (kind === "delete_env") extra.envKey = await resolveEnvKey(req.user.id, req.params.id, req.params.envUuid);
+      if (kind === "set_env" || kind === "set_env_bulk") extra.envKeys = envKeysFromBody(req.body);
     }
     if (projectName === null) return res.status(404).json({ status: "Not found" });
     // Bağlı alan adı yokken kaldırma için onay istenmez.

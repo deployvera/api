@@ -3717,10 +3717,12 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
   }
 });
 
+router.post("/deployments/:id/envs/apply", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, requireApproval, async (req,res) => {
   try {res.json({deployment:await applyRuntimeEnvironment(resourceUserId(req),req.params.id)});}
   catch(error){deployErrorResponse(res,error);}
 });
 
+router.post("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, environmentMutationLimiter, reqBody(["key"]), requireApproval, async (req, res) => {
   try {
     const result = await setEnvVar(resourceUserId(req), req.params.id, req.body.key, req.body.value, req.body.buildTime);
     // Değeri yanıtta geri döndürmüyoruz; sır olabilir.
@@ -3741,6 +3743,7 @@ router.get("/deployments/:id/envs", requireAuth, requirePrivilegedAccountUnlock,
  * Tek tek göndermek yerine tek istek: on beş değişkenli bir dosya on beş
  * ayrı isteğe bölündüğünde yarısı geçip yarısı kalabiliyordu.
  */
+router.post("/deployments/:id/envs/bulk", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, environmentMutationLimiter, reqBody(["vars"]), requireApproval, async (req, res) => {
   try {
     const result = await setEnvBulk(resourceUserId(req), req.params.id, req.body.vars);
     res.status(201).json({

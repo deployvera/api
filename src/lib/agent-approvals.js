@@ -18,7 +18,15 @@ const ALWAYS = new Map([
   ["PATCH /deployments/:id/domain", "set_domain"],
   ["DELETE /deployments/:id/domain", "remove_domain"],
 ]);
+// Ortam değişkeni yazma: mevcut anahtarı ezen yazma silmeyle aynı güçtedir (silme zaten onaylı), bu yüzden
+// her zaman onay ister; yalnız yeni anahtar ekleyen yazma ve yeniden başlatma (apply) dağıtımla aynı kurala
+// bağlıdır: jeton "her dağıtımda onay" için yapılandırıldıysa onay ister. Denetim: env-write-routes-not-approval-gated.
+const ENV_WRITE = new Map([
+  ["POST /deployments/:id/envs", "set_env"],
+  ["POST /deployments/:id/envs/bulk", "set_env_bulk"],
+]);
 const DEPLOY = new Map([
+  ["POST /deployments/:id/envs/apply", "apply_env"],
   ["POST /deployments/:id/deploy", "deploy"],
   ["POST /deployments/:id/repository-commits/:sha/deploy", "deploy_commit"],
 ]);
@@ -26,8 +34,26 @@ const DEPLOY = new Map([
 export const generateApprovalId = () => `apr_${crypto.randomBytes(18).toString("base64url")}`;
 export const isApprovalId = (v) => typeof v === "string" && /^apr_[A-Za-z0-9_-]{20,40}$/.test(v);
 
+/** Ortam değişkeni yazan rota mı? (onay kararı için mevcut anahtarlar önceden okunur) */
+export const isEnvWriteRoute = ({ method, pattern }) => ENV_WRITE.has(`${String(method).toUpperCase()} ${pattern}`);
+
+/** Yazma gövdesindeki anahtar adları (değerler ASLA alınmaz). */
+export function envKeysFromBody(body) {
+  const raw = Array.isArray(body?.vars) ? body.vars.map((v) => v?.key) : [body?.key];
+  return raw.map((k) => String(k ?? "").trim()).filter(Boolean);
+}
+
+/** Yazılacak anahtarlardan en az biri zaten tanımlıysa true. existing: mevcut anahtar adları (liste okunamadıysa null -> güvenli taraf: true). */
+export function envWriteOverwrites(body, existing) {
+  if (!Array.isArray(existing)) return true;
+  const have = new Set(existing);
+  return envKeysFromBody(body).some((k) => have.has(k));
+}
+
+export function approvalKindFor({ method, pattern, requireDeployApproval, envOverwrite }) {
   const key = `${String(method).toUpperCase()} ${pattern}`;
   if (ALWAYS.has(key)) return ALWAYS.get(key);
+  if (ENV_WRITE.has(key)) return envOverwrite || requireDeployApproval ? ENV_WRITE.get(key) : null;
   if (requireDeployApproval && DEPLOY.has(key)) return DEPLOY.get(key);
   return null;
 }
@@ -94,7 +120,12 @@ export function describeAction(kind, params, projectName, extra = {}) {
   if (kind === "remove_domain") {
     return { kind, projectName: projectName || "", detail: `${domain || "Özel"} alan adı projeden kaldırılacak (adres yönetilen adrese döner)`, ...(domain ? { domain } : {}) };
   }
+  const names = (Array.isArray(extra.envKeys) ? extra.envKeys : []).filter((k) => ENV_KEY_SAFE.test(String(k))).slice(0, 10);
+  const more = Array.isArray(extra.envKeys) && extra.envKeys.length > names.length ? " ve diğerleri" : "";
   const detail = {
+    set_env: `${names.join(", ") || "Ortam değişkeni"} ortam değişkeni yazılacak (değer gösterilmez)`,
+    set_env_bulk: `${names.join(", ") || "Ortam değişkenleri"}${more} ortam değişkenleri yazılacak (değerler gösterilmez)`,
+    apply_env: "Uygulama yeniden başlatılarak ortam değişkenleri uygulanacak",
     delete_env: `${envName || short(params.envUuid)} ortam değişkeni silinecek`,
     deploy: "Yeni bir dağıtım başlatılacak",
     deploy_commit: `Commit ${String(params.sha || "").slice(0, 7)} dağıtılacak`,

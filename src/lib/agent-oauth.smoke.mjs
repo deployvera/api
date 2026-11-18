@@ -139,6 +139,38 @@ assert.equal(approvalKindFor({ method: "POST", pattern: "/services/:id/deploymen
 assert.equal(approvalKindFor({ method: "PATCH", pattern: "/deployments/:id/domain" }), "set_domain");
 assert.equal(approvalKindFor({ method: "DELETE", pattern: "/deployments/:id/domain" }), "remove_domain");
 assert.equal(approvalKindFor({ method: "POST", pattern: "/deployments/:id/domain/verification" }), null);
+// Denetim env-write-routes-not-approval-gated: mevcut anahtarı ezen yazma HER ZAMAN onay ister (silmeyle aynı güç);
+// yalnız yeni anahtar ekleme ve apply (yeniden başlatma), jeton "her dağıtımda onay" ise onay ister.
+for (const pattern of ["/deployments/:id/envs", "/deployments/:id/envs/bulk"]) {
+  assert.equal(approvalKindFor({ method: "POST", pattern, envOverwrite: true }), pattern.endsWith("bulk") ? "set_env_bulk" : "set_env");
+  assert.equal(approvalKindFor({ method: "POST", pattern, envOverwrite: false }), null, "yalnız yeni anahtar: ayarsız jetonda onay yok");
+  assert.notEqual(approvalKindFor({ method: "POST", pattern, envOverwrite: false, requireDeployApproval: true }), null);
+}
+assert.equal(approvalKindFor({ method: "GET", pattern: "/deployments/:id/envs", envOverwrite: true }), null);
+assert.equal(approvalKindFor({ method: "POST", pattern: "/deployments/:id/envs/apply" }), null);
+assert.equal(approvalKindFor({ method: "POST", pattern: "/deployments/:id/envs/apply", requireDeployApproval: true }), "apply_env");
+{
+  const { envWriteOverwrites, envKeysFromBody, isEnvWriteRoute } = await import("./agent-approvals.js");
+  assert.equal(isEnvWriteRoute({ method: "POST", pattern: "/deployments/:id/envs/bulk" }), true);
+  assert.equal(isEnvWriteRoute({ method: "POST", pattern: "/deployments/:id/envs/apply" }), false);
+  assert.deepEqual(envKeysFromBody({ vars: [{ key: " A ", value: "s3cret" }, { key: "B" }] }), ["A", "B"]);
+  assert.deepEqual(envKeysFromBody({ key: "X", value: "s3cret" }), ["X"]);
+  assert.equal(envWriteOverwrites({ vars: [{ key: "NEW", value: "v" }] }, ["OLD"]), false);
+  assert.equal(envWriteOverwrites({ vars: [{ key: "OLD", value: "v" }, { key: "NEW" }] }, ["OLD"]), true);
+  assert.equal(envWriteOverwrites({ key: "OLD" }, null), true, "mevcut anahtarlar okunamazsa güvenli taraf: onay");
+  const d = describeAction("set_env_bulk", { id: "d1" }, "api", { envKeys: ["DATABASE_URL", "API_KEY"] });
+  assert.equal(d.detail, "DATABASE_URL, API_KEY ortam değişkenleri yazılacak (değerler gösterilmez)");
+  assert.ok(!JSON.stringify(d).includes("s3cret"));
+}
+{
+  // Rotalar gerçekten onay ara katmanına bağlı olmalı (yalnız saf harita yetmez).
+  const { readFileSync } = await import("node:fs");
+  for (const route of ["/deployments/:id/envs", "/deployments/:id/envs/bulk", "/deployments/:id/envs/apply", "/deployments/:id/envs/:envUuid"]) {
+    const line = idx.split("\n").find((l) => l.startsWith(`router.${route.endsWith(":envUuid") ? "delete" : "post"}("${route}",`));
+    assert.ok(line, `${route} rotası bulunamadı`);
+    assert.ok(line.includes("requireApproval"), `${route} requireApproval içermeli`);
+  }
+}
 assert.equal(approvalKindFor({ method: "POST", pattern: "/domains/connections/:deploymentId/check" }), null);
 assert.equal(approvalKindFor({ method: "GET", pattern: "/github/repositories" }), null);
 assert.match(describeAction("rollback", { buildId: "abcdef123456" }, "api").detail, /abcdef12/);

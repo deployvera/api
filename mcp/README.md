@@ -74,6 +74,7 @@ claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
 | `get_build_logs` | read | Tail (default 200, max 1000) of the sanitized build log, or `source: "runtime"` |
 | `explain_build_failure` | read | Reason code, plain-English cause, concrete fix steps and the last ~40 log lines |
 | `list_env_vars` | env | Keys and flags only (build-time, multiline). Values are never returned |
+| `set_env_vars` | env | Bulk set `{KEY: value}`; optional `build_time`, `apply` (restart), `approval_id`. Overwriting an existing variable needs approval. Values are never echoed |
 | `delete_env_var` | env | Delete by key; always needs approval, optional `approval_id` |
 | `deploy` | deploy | Deploy the branch head, or a specific `commit_sha`; returns the build id; optional `approval_id` |
 | `cancel_build` | deploy | Cancel a queued or running build |
@@ -89,6 +90,7 @@ Typical flow after pushing code: `deploy`, then `get_build` with `wait_seconds=1
 
 ## Approvals
 
+Risky actions need a human in the loop, whichever token type is used: `rollback`, `delete_env_var`, `create_project`, `set_domain`, `remove_domain` and `set_env_vars` when it overwrites an existing variable always, and `deploy` (plus `set_env_vars` with only new variables, and its `apply` restart) when the token or grant has "Her dağıtımda onay iste" enabled.
 
 1. The tool returns a normal result (not an error) with an approval link, its expiry (10 minutes) and an `approval_id`.
 2. The agent shows the link to you. Approval links open on `https://deployvera.com/approve/…`. Check that the address bar shows `deployvera.com` before you enter your password, then confirm (or deny) with your password and TOTP.

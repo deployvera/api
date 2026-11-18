@@ -79,6 +79,9 @@ export function requireAdminUnlocked(req, res, next) {
  * gösterebilmesi gerekiyor.
  */
 export function requireAdminReauth(req, res, next) {
+    // Cihaz jetonu tek başına kişisel/teknik ayrıntı okumasını açmaz: web ile aynı taze doğrulama
+    // (şifre + TOTP) istenir. Mobil yazma işlemleri requireAdminActionReauth ile cihaz imzalı kanıt kullanır.
+    // Denetim: admin-mobile-device-token-skips-unlock-and-reauth-on-read-routes.
     const token = req.headers["x-admin-reauth"];
 
     return res.status(401).json({ status: "Re-authentication required", code: "REAUTH_REQUIRED" });

@@ -40,6 +40,12 @@ try {
   const pushBody = { token: "ExpoPushToken[test_token_123456]" };
   const pushGrant = await approve(enrolled.token, "PUT", "/mobile/admin/push", pushBody);
   assert.equal((await request("/mobile/admin/push", enrolled.token, "PUT", { token: "ExpoPushToken[test_token_123456]" }, pushGrant.body.token)).status, 200);
+  for (const path of ["/admin/users?scope=ALL", "/admin/services", "/admin/databases", "/admin/plans", "/admin/invoices", "/admin/tickets", "/admin/audit", "/admin/logins", "/admin/revenue", "/mobile/admin/alerts"]) {
+  }
+  // Denetim: cihaz jetonu tek başına kişisel/teknik ayrıntı (reauth düzeyi) okumalarını açmaz.
+  for (const path of [`/admin/users/${ids[1]}/workspace`, `/admin/users/${ids[1]}`, "/admin/log-archive"]) {
+    const result = await request(path, enrolled.token); assert.equal(result.status, 401, `${path} must require reauth: ${JSON.stringify(result.body)}`);
+    assert.equal(result.body.code, "REAUTH_REQUIRED");
   }
   const target = `/admin/users/${ids[1]}/status`;
   assert.equal((await request(target, enrolled.token, "POST", { status: "ACTIVE" })).status, 401);

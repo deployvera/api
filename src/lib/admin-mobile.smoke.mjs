@@ -48,6 +48,7 @@ try {
   const valid = await authenticate(first.token);
   assert.equal(valid.next, true, "A paired device must authenticate through RLS");
   assert.equal(valid.req.admin.id, adminId);
+  assert.equal((await guard(first.token, adminGuards.requireAdminReauth)).code, 401, "A device token alone cannot open reauth-level (PII/log) reads");
   assert.equal((await guard(first.dashboardToken, adminGuards.requireAdminUnlocked)).code, 401);
   assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth)).code, 401, "A full device token alone cannot mutate admin resources");
   const emptyBodyHash = crypto.createHash("sha256").update(JSON.stringify({})).digest("hex");

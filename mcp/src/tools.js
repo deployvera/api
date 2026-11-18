@@ -481,14 +481,17 @@ function tailLines(text, n) {
   tool("set_env_vars", {
     title: "Set environment variables",
     description:
+      "Creates or updates up to 200 environment variables. Values are stored but never returned. build_time marks variables needed during the build. With apply=true the app restarts to load runtime values; build-time changes take effect on the next deploy. Overwriting a variable that already exists needs the user's approval in the browser (like delete_env_var): without an approved approval_id it returns an approval link and approval_id instead of writing. Adding only new variables needs no approval unless the connection asks for approval on every deploy; apply=true then also needs it and, if not yet approved, the variables are saved and you should call deploy instead.",
     inputSchema: {
       project_id: projectId,
       vars: z.record(z.string(), z.string()).describe("Map of KEY to value."),
       build_time: z.boolean().optional().describe("Mark all given variables as build-time."),
       apply: z.boolean().default(false).describe("Restart the app now so runtime variables take effect."),
+      approval_id: approvalId,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     __secrets: (args) => Object.values(args?.vars ?? {}),
+  }, async ({ project_id, vars, build_time, apply = false, approval_id }) => {
     const entries = Object.entries(vars);
     if (entries.length === 0) throw new ApiError("vars is empty.", { code: "ENV_EMPTY" });
     if (entries.length > 200) throw new ApiError("At most 200 variables per call.", { code: "ENV_TOO_MANY" });
@@ -496,12 +499,22 @@ function tailLines(text, n) {
     if (bad.length) throw new ApiError(`Invalid variable name(s): ${bad.slice(0, 5).join(", ")}. Use letters, digits and underscore; do not start with a digit.`, { code: "ENV_KEY_INVALID" });
     const res = await client.post(`/deployments/${enc(project_id)}/envs/bulk`, {
       vars: entries.map(([key, value]) => ({ key, value, ...(build_time !== undefined ? { buildTime: build_time } : {}) })),
+    }, approvalHeaders(approval_id));
     const applyMode = res.applyMode ?? null;
     let applied = false;
     let note;
     if (apply && applyMode === "REBUILD") {
       note = "These variables need a rebuild, not a restart. Call deploy to apply them.";
     } else if (apply) {
+      try {
+        await client.post(`/deployments/${enc(project_id)}/envs/apply`);
+        applied = true;
+        note = "Restart triggered; call get_build with wait_seconds to follow it.";
+      } catch (error) {
+        // Onay isteyen bağlantıda yeniden başlatma dağıtımla aynı kurala bağlıdır; değişkenler kaydedildi.
+        if (!(error instanceof ApiError && error.code === "APPROVAL_REQUIRED")) throw error;
+        note = "Saved. Restarting needs the user's approval on this connection: call deploy (it returns an approval link) for the variables to take effect.";
+      }
     } else {
       note = applyMode === "REBUILD"
         ? "Saved. They take effect on the next build: call deploy."

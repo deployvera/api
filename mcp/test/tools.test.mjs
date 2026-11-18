@@ -57,6 +57,30 @@ test("set_env_vars with rebuild scope does not call apply; build_time is forward
   assert.match(JSON.parse(r.text).note, /deploy/);
 });
 
+test("set_env_vars overwrite needs approval: shows the link, then sends approval_id as header", async () => {
+  const APR = { code: "APPROVAL_REQUIRED", approvalId: "apr_abc123", approvalUrl: "https://deployvera.com/approve/apr_abc123", expiresAt: "2026-11-15T12:10:00Z", action: { kind: "set_env_bulk", projectName: "app", detail: "A ortam değişkenleri yazılacak (değerler gösterilmez)" } };
+  const { call, calls } = await connect(({ headers }) => headers["X-DeployVera-Approval"] ? res(201, { saved: 1, skipped: [], applyMode: "RESTART", envs: [] }) : res(403, APR));
+  const args = { project_id: "11111111-1111-4111-8111-111111111111", vars: { A: "topsecret1" } };
+  const first = await call("set_env_vars", args);
+  assert.ok(!first.isError);
+  assert.ok(first.text.includes("apr_abc123") && first.text.includes("/approve/apr_abc123"));
+  assert.ok(!first.text.includes("topsecret1"));
+  const second = await call("set_env_vars", { ...args, approval_id: "apr_abc123" });
+  assert.ok(!second.isError);
+  assert.equal(calls[1].headers["X-DeployVera-Approval"], "apr_abc123");
+});
+
+test("set_env_vars apply=true: restart approval required -> variables stay saved and the note points to deploy", async () => {
+  const { call } = await connect(({ path }) => path.endsWith("/envs/bulk")
+    ? res(201, { saved: 1, skipped: [], applyMode: "RESTART", envs: [] })
+    : res(403, { code: "APPROVAL_REQUIRED", approvalId: "apr_x1", approvalUrl: "https://deployvera.com/approve/apr_x1", action: { kind: "apply_env", detail: "x" } }));
+  const r = await call("set_env_vars", { project_id: "11111111-1111-4111-8111-111111111111", vars: { A: "v" }, apply: true });
+  assert.ok(!r.isError);
+  const out = JSON.parse(r.text);
+  assert.equal(out.applied, false);
+  assert.match(out.note, /deploy/);
+});
+
 test("set_env_vars rejects invalid key names client-side", async () => {
   const { call, calls } = await connect(() => res(200, {}));
   const r = await call("set_env_vars", { project_id: "11111111-1111-4111-8111-111111111111", vars: { "1BAD": "x" } });
