@@ -144,6 +144,7 @@ await createAuthMailGuard(redis).reserve("a@b.co", "9.9.9.9");
 assert.ok(calls[0].keys.slice(1).every((key) => key.startsWith("newsletter-confirm:v1:")));
 assert.ok(calls[1].keys.slice(1).every((key) => key.startsWith("auth-mail:v1:")));
 assert.equal(calls[1].keys[0], calls[0].keys[0], "shared address suppression");
+assert.deepEqual(calls[1].arguments, ["8", "3600", "20", "86400", "5", "3600", "12", "86400", "100", "3600", "500", "86400"], "auth mail budgets unchanged");
 assert.equal(calls[0].arguments[0], "1");
 
 // --- Template: five languages, escaped.

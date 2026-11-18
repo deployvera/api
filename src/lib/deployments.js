@@ -42,6 +42,7 @@ import {
 import { findInheritedAccountDomain, listVerifiedAccountDomains } from "./account-domain-store.js";
 import { defaultSubdomainLabel, deploymentLabelSource } from "./account-domain-core.js";
 import { recordMarketingEvent } from "./marketing.js";
+import { notifyProjectLive } from "./project-live-notification.js";
 import { recordServerJourney } from "./product-journey.js";
 import { lifecycleTargets } from "./deployment-lifecycle.js";
 import { deploymentHistoryContainsCommit } from "./github-deploy-webhook.js";
@@ -1561,6 +1562,8 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
   if (becameLive) {
     void recordMarketingEvent(userId, "first_deploy_succeeded");
     recordServerJourney(userId, "first_live_deploy");
+    // Yönetici bildirimi: projenin ilk yayını başına tek e-posta; yeniden dağıtımda gelmez.
+    void notifyProjectLive(deploymentId, { buildDurationMs: extra.buildDurationMs ?? null });
   }
   if (becameBuilding) recordServerJourney(userId, "build_start");
   // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
@@ -2939,6 +2942,10 @@ export async function syncStatus(userId, deploymentId) {
       )
     `);
     const deployedAt = isService && deployment.status !== "LIVE" ? new Date() : evidence.publishedAt;
+    return updateStatus("LIVE", {
+      deployedAt, published: isService || build === "finished",
+      buildDurationMs: isService ? null : evidence.publishedBuildMs,
+    });
   }
   return findDeployment(userId, deploymentId);
 }

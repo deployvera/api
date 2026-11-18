@@ -528,6 +528,82 @@ export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt
 
 export const sendAdminTrialStartedMail = (options) =>
 
+/** Yayın e-postasında gösterilecek derleme yöntemi etiketi. */
+const BUILD_METHOD_LABELS = {
+  nixpacks: "Nixpacks", railpack: "Railpack", dockerfile: "Dockerfile",
+  dockercompose: "Docker Compose", static: "Statik site",
+};
+
+/** Depo adresinden kullanıcı bilgisi, sorgu ve parça atılır; yalnız ana makine + yol kalır. */
+function safeRepoUrl(value) {
+  if (!value) return "Belirtilmedi";
+  try {
+    const url = new URL(String(value));
+    return `${url.protocol}//${url.host}${url.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return "Belirtilmedi";
+  }
+}
+
+function liveUrlFor({ custom_domain: custom, domain }) {
+  const host = custom || domain;
+  if (!host) return "Belirtilmedi";
+  return /^https?:\/\//i.test(host) ? host : `https://${host}`;
+}
+
+function formatSpan(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "Bilinmiyor";
+  const totalSeconds = Math.round(ms / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const parts = [];
+  if (days) parts.push(`${days} gün`);
+  if (hours) parts.push(`${hours} sa`);
+  if (minutes) parts.push(`${minutes} dk`);
+  if (!days && !hours && (seconds || !minutes)) parts.push(`${seconds} sn`);
+  return parts.join(" ");
+}
+
+/**
+ * Proje yayına çıktığında yöneticiye giden bildirim. Yalnız ad, plan, depo adresi,
+ * dal, derleme yöntemi, adres ve süreler yer alır; ortam değişkeni, sır ve günlük eklenmez.
+ */
+export function adminProjectLiveTemplate({ event, user, project, buildDurationMs, signedUpAt, liveAt = new Date() }) {
+  const first = event === "FIRST_LIVE";
+  const clean = (value, max = 160) => String(value ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, max);
+  const projectName = clean(project.name, 120) || "Proje";
+  const method = BUILD_METHOD_LABELS[String(project.build_pack || "").toLowerCase()] || "Belirtilmedi";
+  const signup = new Date(signedUpAt);
+  const live = new Date(liveAt);
+  const sinceSignup = Number.isNaN(signup.getTime()) || Number.isNaN(live.getTime())
+    ? "Bilinmiyor" : formatSpan(live.getTime() - signup.getTime());
+  const rows = [
+    ["E-posta", clean(user.email, 254)],
+    ["Ad soyad", clean(user.name) || "Belirtilmedi"],
+    ["Plan", clean(user.plan) || "Belirtilmedi"],
+    ["Proje", projectName],
+    ["Depo", safeRepoUrl(project.repo_url)],
+    ["Dal", clean(project.branch, 120) || "Belirtilmedi"],
+    ["Derleme yöntemi", method],
+    ["Canlı adres", liveUrlFor(project)],
+    ["Derleme süresi", buildDurationMs == null ? "Bilinmiyor" : formatSpan(Number(buildDurationMs))],
+    ["Kayıttan yayına", sinceSignup],
+  ];
+  const text = `${title}\n\n${rows.map(([label, value]) => `${label}: ${value}`).join("\n")}\n`;
+  const html = layout({
+    lang: "tr",
+    severity: "success",
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${first ? "Bir kullanıcı ilk projesini başarıyla yayına aldı." : "Bir kullanıcı yeni bir projeyi başarıyla yayına aldı."}</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+      </table>`,
+  });
+}
+
+export const sendAdminProjectLiveMail = (options) =>
+
 /** Yeni talep ve müşteri yanıtı için yönetici operasyon bildirimi. */
 export function adminTicketActivityTemplate({ ticket, customerEmail, activity, message }) {
   const subjectLabel = String(ticket.subject || "Destek talebi")
@@ -627,7 +703,6 @@ ${panelUrl}
 
 }
 
-/** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
   const tr = lang !== "en";
     ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
     : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
@@ -671,23 +746,18 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 }
 
 
-
-
-    ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
-    : `DeployVera replied to your ticket ${number}, “${ticket.subject}”.`);
-  const text = `${title}\n\n${lead}\n\n${reply}\n\n${panelUrl}\n`;
   const html = layout({
-    theme,
-    lang,
     body: (c) => `
-      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
-      ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 }
 
-  const panelUrl = `${PANEL}/clientarea/support/${ticket.id}`;
-    return { delivered: false };
-  }
+  });
+
+  const html = layout({
+    body: (c) => `
+  });
+}
+
     ...senderHeaders(MANUAL_REPLY_TO_EMAIL), to, subject, text, html,
   });
   return { delivered: true };
