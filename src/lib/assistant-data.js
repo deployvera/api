@@ -34,6 +34,7 @@ export async function getProject(userId, deploymentId) {
 export async function latestScan(userId, deploymentId) {
   const [row] = await withUser(userId, (tx) => tx`
     SELECT scanned_at, critical_count, high_count, medium_count, low_count, unknown_count,
+           fixable_count, top_findings, profile, base_kind
     FROM deployment_image_scans
     WHERE deployment_id = ${deploymentId} AND user_id = ${userId}
     ORDER BY scanned_at DESC LIMIT 1

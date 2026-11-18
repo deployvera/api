@@ -320,6 +320,12 @@ await serve(buildApp(), async (base) => {
   assert.equal(r.json.topFindings[1].fixed, null);
   assert.equal(r.json.topFindings[2].severity, "HIGH");
   assert.ok(!r.text.includes("leak") && !r.text.includes("@acme") && !r.text.includes("not-a-cve"), "fazladan alan sızmaz");
+  // Nixpacks platform tabanı: müşteri yanıtında yalnız tarafsız not var, platform bulgusu/sayısı yok.
+  scanRow = { ...scanRow, base_kind: "nixpacks", platform_counts: { critical: 9 }, platform_cve_ids: ["CVE-2026-9999"], platform_top_findings: [{ cve: "CVE-2026-9999" }] };
+  r = await get(`/projects/${OWN}/security`);
+  assert.deepEqual(r.json.platformLayer, { managed: true, note: "Platform katmanı (derleme tabanı) DeployVera tarafından düzenli güncellenir" });
+  assert.ok(!r.text.includes("CVE-2026-9999") && !r.text.includes("platform_"), "platform bulguları Veyra get_security'e sızmaz");
+  assert.deepEqual(r.json.counts, { critical: 1, high: 2, medium: 0, low: 0, unknown: 0 }, "sayılar yalnız müşteri bulguları");
   scanRow = null;
 
   // ------------------------------------------------------------- yalnız okuma

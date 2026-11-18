@@ -263,6 +263,9 @@ export const listDeployments = async ({ limit = 100, offset = 0, liveOnly = fals
   return rows.map(row => ({ ...row, latest_build: evidence.get(row.id) ?? null }));
 };
 
+/** Platform tabanı p_days günden eski Nixpacks dağıtımları (yönetici notu; yeniden dağıtım kararı sahibindedir). */
+export const listStalePlatformBases = (days = 14) => sql`SELECT * FROM admin_stale_platform_bases(${Math.min(365, Math.max(1, Math.trunc(Number(days)) || 14))})`;
+
 export const listDatabases = () => sql`SELECT * FROM admin_database_inventory()`;
 
 export const listInvoices = ({ limit = 100, offset = 0, status = null } = {}) =>

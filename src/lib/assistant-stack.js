@@ -1,4 +1,5 @@
 import { MAX_KEY_DEPENDENCIES, isSafePackageName } from "./image-scan-report.js";
+import { PLATFORM_LAYER_NOTE } from "./image-scan-view.js";
 import { parseBuildLogParams } from "./build-log-params.js";
 
 /**
@@ -99,5 +100,7 @@ export function toSecurity(row) {
     fixableCount: count(row.fixable_count),
     topFindings: (Array.isArray(row.top_findings) ? row.top_findings : [])
       .slice(0, MAX_SECURITY_FINDINGS).map(toFinding).filter(Boolean),
+    // Nixpacks platform tabanı: bulgu/sayı yok, yalnız tarafsız not (kural: docs/ops/image-vuln-scan.md).
+    ...(row.base_kind === "nixpacks" ? { platformLayer: { managed: true, note: PLATFORM_LAYER_NOTE } } : {}),
   };
 }

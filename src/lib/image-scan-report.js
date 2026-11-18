@@ -1,6 +1,8 @@
 // Trivy JSON raporunu küçük, saklanabilir bir özete indirger. Saf fonksiyonlar; DB/ağ yok.
 // Ham rapor (yollar, katman bilgisi, açıklamalar) hiçbir yere yazılmaz.
 
+import { attributionContext, ATTRIBUTION_VERSION } from "./image-scan-attribution.js";
+
 export const MAX_TOP_FINDINGS = 10;
 export const MAX_CVE_IDS = 50;
 export const MAX_KEY_DEPENDENCIES = 20;
@@ -94,6 +96,7 @@ function nodeVersionOf(report) {
 function isImageTooling(filePath) {
   if (typeof filePath !== "string") return false;
   const path = filePath.replace(/^\//, "");
+  if (/^(?:usr\/(?:local\/)?lib\/node_modules|opt|root|home|nix)\//.test(path)) return true;
   return path.endsWith("package.json") && !path.includes("node_modules/");
 }
 
@@ -145,22 +148,59 @@ function fixedVersionOf(raw) {
   return first && first.length <= 60 ? first : null;
 }
 
+const emptyBucket = () => ({ counts: Object.fromEntries(SEVERITIES.map((name) => [name, 0])), findings: [] });
+
+function summarize(bucket) {
+  const fixable = bucket.findings.filter((finding) => finding.fixed);
+  const byImpact = (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || a.cve.localeCompare(b.cve);
+  return {
+    counts: {
+      critical: bucket.counts.CRITICAL, high: bucket.counts.HIGH, medium: bucket.counts.MEDIUM,
+      low: bucket.counts.LOW, unknown: bucket.counts.UNKNOWN,
+    },
+    fixable_count: fixable.length,
+    top_findings: fixable.sort(byImpact).slice(0, MAX_TOP_FINDINGS),
+    cve_ids: [...new Set([...bucket.findings].sort(byImpact).map((finding) => finding.cve))].slice(0, MAX_CVE_IDS),
+  };
+}
+
+/**
+ * Trivy raporu → saklanacak özet. Bulgular önem + düzeltme olanak sırasıyla kısaltılır.
+ * `buildPack: "nixpacks"` ise platform tabanından gelen bulgular ayrılır: üst düzey alanlar (counts,
+ * fixable_count, top_findings, cve_ids) YALNIZ müşteri bulgularıdır; platform kısmı `base.platform` altındadır.
+ */
+export function reduceTrivyReport(report, { excluded = [], buildPack = null } = {}) {
   if (!report || typeof report !== "object" || !Array.isArray(report.Results ?? [])) {
     throw new TypeError("Geçersiz Trivy raporu");
   }
+  const attribution = attributionContext(report, { buildPack });
+  const customer = emptyBucket();
+  const platform = emptyBucket();
   const seen = new Set();
   for (const result of report.Results ?? []) {
     for (const vuln of result.Vulnerabilities ?? []) {
       const cve = stringOrNull(vuln.VulnerabilityID, 40);
+      const isPlatform = Boolean(attribution.isPlatform(result, vuln));
+      const key = `${cve}|${vuln.PkgName}|${vuln.InstalledVersion}|${isPlatform}`;
       if (!cve || !CVE_ID.test(cve) || seen.has(key)) continue;
       seen.add(key);
       const severity = SEVERITIES.includes(String(vuln.Severity).toUpperCase()) ? String(vuln.Severity).toUpperCase() : "UNKNOWN";
+      const bucket = isPlatform ? platform : customer;
+      bucket.counts[severity] += 1;
+      bucket.findings.push({
         pkg: stringOrNull(vuln.PkgName, 100), installed: stringOrNull(vuln.InstalledVersion, 60),
         fixed: fixedVersionOf(vuln.FixedVersion), cve, severity,
       });
     }
   }
   return {
+    ...summarize(customer),
+    base: {
+      kind: attribution.nixpacks ? "nixpacks" : null,
+      attribution_version: ATTRIBUTION_VERSION,
+      reliable: attribution.reliable,
+      built_at: attribution.nixpacks ? attribution.baseBuiltAt : null,
+      platform: summarize(platform),
     },
     profile: profileFromReport(report, { excluded }),
     scanner_version: stringOrNull(report?.Metadata?.TrivyVersion ?? report?.TrivyVersion, 40),
