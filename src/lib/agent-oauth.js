@@ -9,6 +9,7 @@ import https from "https";
  * Jeton, kod ve doğrulayıcı değerleri asla günlüğe yazılmaz.
  */
 
+export const OAUTH_SCOPES = ["read", "deploy", "env", "support"];
 export const OAUTH_ACCESS_TTL_SECONDS = 3600;
 export const OAUTH_CODE_TTL_SECONDS = 60;
 export const OAUTH_GRANT_DAYS = [30, 90];

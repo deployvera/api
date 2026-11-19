@@ -4,6 +4,8 @@ import crypto from "crypto";
  * Kişisel erişim anahtarı (PAT) — ajan erişimi (Claude Code, Cursor, MCP).
  *
  * Biçim: `dvp_` + 43 karakter base64url (32 rastgele bayt). Yalnız oluşturulurken
+ * bir kez gösterilir; veritabanında sha256 özeti tutulur. Projeleri yönetmek,
+ * destek bildirimi göndermek, kendi hizmetinde proje oluşturmak (her zaman tarayıcı onayıyla) ve özel alan adı
  * bağlamak/kaldırmak (her zaman onayla) için kullanılır. Hizmet satın alma/oluşturma, faturalama,
  * yasal onay, hesap ve yönetim uçları ASLA izin listesinde değildir.
  */
@@ -11,6 +13,7 @@ import crypto from "crypto";
 export const PAT_PREFIX = "dvp_";
 export const PAT_TOKEN_LENGTH = PAT_PREFIX.length + 43;
 export const PAT_DISPLAY_PREFIX_LENGTH = 12;
+export const PAT_SCOPES = ["read", "deploy", "env", "support"];
 export const PAT_EXPIRY_DAYS = [30, 90, 365];
 export const PAT_DEFAULT_EXPIRY_DAYS = 90;
 export const PAT_MAX_ACTIVE_PER_USER = 10;
@@ -91,6 +94,7 @@ const ALLOWLIST = new Map([
   ["DELETE /deployments/:id/envs/:envUuid", "env"],
   // Onay durumunu yoklama: yalnız onayı isteyen jeton (rota içinde jeton kimliği denetlenir).
   ["GET /approvals/:id/status", "read"],
+  // AI-generated issue reports and product suggestions create an owner-scoped support ticket.
 ]);
 
 /** `/api/deployments/:id` -> `/deployments/:id` (sondaki eğik çizgi atılır). */

@@ -682,6 +682,21 @@ router.put("/measurement/consent",requireAuth,journeyLimiter,async(req,res)=>{
  catch(error){console.error("[measurement] consent persistence failed");res.status(503).json({code:"MEASUREMENT_UNAVAILABLE"});}
 });
 
+const registrationFeedbackLimiter = rateLimit({
+  name: "registration-feedback", max: 8, windowSeconds: 3600, keyFrom: clientIp,
+});
+router.post("/measurement/registration-feedback", registrationFeedbackLimiter, async (req, res) => {
+  if (!isAllowedOrigin(req.headers.origin)) return res.sendStatus(403);
+  try {
+    await recordRegistrationFeedback(req.body || {});
+    return res.sendStatus(204);
+  } catch (error) {
+    if (error instanceof ProductJourneyError) return res.status(400).json({ code: error.code });
+    console.error("[journey] anonymous registration feedback unavailable:", error.message);
+    return res.status(503).json({ code: "MEASUREMENT_UNAVAILABLE" });
+  }
+});
+
 async function acceptJourneyEvent(req, res, userId = null) {
   try {
     await recordJourneyEvent(req.body || {}, userId);
@@ -1848,14 +1863,21 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+  try {
+    res.json({
+    });
+  }
+});
 
+router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
+  res.set("Cache-Control","no-store");
+  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
+});
 
-/**
- */
+  }
 
 });
 });
-}
 
 /** Public campaign capacity; contains no customer identity. */
 router.get("/design-partner-pilot", async (_req, res) => {
@@ -1889,6 +1911,8 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
 
   try {
 });
+
+  try {
 
 });
 

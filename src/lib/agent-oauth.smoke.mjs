@@ -79,6 +79,7 @@ assert.equal(await fetchClientMetadata(url, { request: async () => "x".repeat(70
 
 // --- Kapsam ---
 assert.deepEqual(parseRequestedScopes("deploy read"), ["read", "deploy"]);
+assert.deepEqual(parseRequestedScopes(undefined), ["read", "deploy", "env", "support"]);
 assert.equal(parseRequestedScopes("read admin"), null);
 assert.deepEqual(narrowScopes(["read", "deploy", "env"], ["read", "deploy"]), ["read", "deploy"]);
 assert.equal(narrowScopes(["read", "deploy"], ["read", "env"]), null, "istenmeyen kapsam eklenemez");

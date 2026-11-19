@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 export const DEFAULT_API_URL = "https://api.deployvera.com/api";
 export const DEFAULT_RESOURCE_URL = "https://mcp.deployvera.com/mcp";
 export const DEFAULT_AUTH_SERVER = "https://api.deployvera.com";
+export const SCOPES_SUPPORTED = ["read", "deploy", "env", "support"];
+export const CHALLENGE_SCOPE = "read deploy env support";
 
 export const VERSION = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),

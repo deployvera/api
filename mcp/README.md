@@ -83,6 +83,7 @@ claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
 | `set_domain` | deploy | Attaches the domain once DNS is verified (otherwise an error to retry after propagation); always needs approval |
 | `remove_domain` | deploy | Detaches the custom domain; always needs approval |
 | `check_approval` | read | Status of an approval request (pending, approved, denied, expired, used) |
+| `report_to_deployvera` | support | Send a detailed issue or product suggestion to support, optionally linked to a project and related URLs |
 
 New project and domain: `list_services` (a service with a free slot; ordering a plan stays in the panel) -> `list_repositories` -> `create_project` (approval) -> `set_env_vars` -> `deploy` / `get_build` -> `start_domain_verification` -> create the DNS records -> `set_domain` (approval) -> `check_domain`.
 
@@ -96,6 +97,7 @@ Risky actions need a human in the loop, whichever token type is used: `rollback`
 2. The agent shows the link to you. Approval links open on `https://deployvera.com/approve/…`. Check that the address bar shows `deployvera.com` before you enter your password, then confirm (or deny) with your password and TOTP.
 3. The agent calls the same tool again with the same arguments plus `approval_id`; the server sends it as `X-DeployVera-Approval`. `check_approval` shows the status meanwhile.
 
+An approval is single-use and bound to your token, the action and its arguments. The agent cannot approve on your behalf. Denied, expired, pending and mismatching approvals return clear messages. The hosted MCP transport is stateless; the agent learns the decision through `check_approval` and retries the approved action, rather than through a server-push webhook.
 
 The server is stateless (JSON responses, no sessions), so it cannot ask the client to open the link itself through MCP URL elicitation; the link is returned in the tool result instead.
 

@@ -6,6 +6,7 @@ import { startHttp, shutdown } from "../src/http.js";
 import { connect, res, BASE } from "./helpers.mjs";
 
 const PRM_URL = "https://mcp.deployvera.com/.well-known/oauth-protected-resource";
+const CHALLENGE = `Bearer resource_metadata="${PRM_URL}", scope="read deploy env support"`;
 const OAUTH = "dvo_OAUTHTOKENAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const APR = { code: "APPROVAL_REQUIRED", approvalId: "apr_abc123", approvalUrl: "https://deployvera.com/approve/apr_abc123", expiresAt: "2026-11-15T12:10:00Z", action: { kind: "rollback", projectName: "my-app", detail: "Build abc1234 sürümüne geri dönülecek" } };
 
@@ -25,6 +26,7 @@ test("PRM served at both well-known paths", async () => {
       assert.deepEqual(await r.json(), {
         resource: "https://mcp.deployvera.com/mcp",
         authorization_servers: ["https://api.deployvera.com"],
+        scopes_supported: ["read", "deploy", "env", "support"],
         bearer_methods_supported: ["header"],
         resource_documentation: "https://github.com/deployvera/deployvera-mcp",
       });

@@ -7,6 +7,7 @@ import { TOKEN } from "./helpers.mjs";
 
 const bin = new URL("../bin/deployvera-mcp.js", import.meta.url).pathname;
 
+test("stdio smoke: initialize + tools/list exposes the 22 tools", async () => {
   const transport = new StdioClientTransport({ command: process.execPath, args: [bin], env: { PATH: process.env.PATH, DEPLOYVERA_TOKEN: TOKEN, DEPLOYVERA_API_URL: "http://127.0.0.1:9/api" } });
   const client = new Client({ name: "smoke", version: "0" });
   await client.connect(transport);

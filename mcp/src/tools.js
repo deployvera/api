@@ -38,6 +38,9 @@ export function redact(text, secrets = []) {
   return out;
 }
 
+  return redact(text)
+}
+
 const ok = (data, secrets = []) => ({
   content: [{ type: "text", text: redact(JSON.stringify(data, null, 2), secrets) }],
 });
@@ -144,6 +147,7 @@ function tailLines(text, n) {
   return lines.slice(-n).join("\n");
 }
 
+/** Registers the 22 DeployVera tools on an McpServer. */
   const tool = (name, { __secrets, ...rawDef }, handler) => {
     // Directories (e.g. claude.ai) read the human name from annotations.title.
     return server.registerTool(name, def, async (args) => {
@@ -670,6 +674,18 @@ function tailLines(text, n) {
       used: "Already used by an earlier call.",
     }[status] ?? "Unknown status. Call the original tool again without approval_id for a new link.";
     return ok({ approval_id, status, next });
+  });
+
+  tool("report_to_deployvera", {
+    description:
+    inputSchema: {
+    },
+    });
+    const ticketId = result.ticket?.id;
+    return ok({
+      ticket_id: ticketId ?? null,
+      ticket_url: ticketId ? `https://deployvera.com/clientarea/support/${encodeURIComponent(ticketId)}` : "https://deployvera.com/clientarea/support",
+    });
   });
 
   tool("cancel_build", {

@@ -33,15 +33,18 @@ test("POST /mcp without a valid bearer token -> 401 + WWW-Authenticate", async (
     for (const headers of [{}, { Authorization: "Bearer nope" }, { Authorization: "Basic abc" }]) {
       const r = await fetch(`${h.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, body: "{}" });
       assert.equal(r.status, 401);
+      assert.equal(r.headers.get("www-authenticate"), 'Bearer resource_metadata="https://mcp.deployvera.com/.well-known/oauth-protected-resource", scope="read deploy env support"');
       assert.match((await r.json()).message, /Yapay zekâ ajanı erişimi/);
     }
     assert.equal(h.apiCalls.length, 0);
   } finally { await h.close(); }
 });
 
+test("initialize + tools/list over HTTP returns 22 tools", async () => {
   const h = await boot();
   try {
     const client = await mcpClient(h.url, T1);
+    assert.equal((await client.listTools()).tools.length, 22);
     await client.close();
   } finally { await h.close(); }
 });

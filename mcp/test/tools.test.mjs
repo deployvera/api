@@ -234,9 +234,11 @@ test("tool annotations", async () => {
 test("every tool has a title, explicit hints and openWorldHint=false", async () => {
   const { client } = await connect(() => res(200, {}));
   const { tools } = await client.listTools();
+  assert.equal(tools.length, 22);
   for (const t of tools) {
     assert.ok(t.title && t.title.length > 3, `${t.name} title`);
     assert.ok(t.annotations.readOnlyHint !== undefined || t.annotations.destructiveHint !== undefined, `${t.name} hints`);
+    assert.equal(t.annotations.openWorldHint, t.name === "report_to_deployvera", `${t.name} openWorldHint`);
   }
   const by = Object.fromEntries(tools.map((t) => [t.name, t.annotations]));
   for (const n of ["list_projects", "get_project", "get_build", "get_build_logs", "explain_build_failure", "list_env_vars", "check_approval"]) assert.equal(by[n].readOnlyHint, true, n);

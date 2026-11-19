@@ -13,9 +13,13 @@ export const PRODUCT_JOURNEY_STEPS = Object.freeze([
 export const PRODUCT_JOURNEY_STATES = Object.freeze([
   "entered", "attempted", "completed", "failed", "left",
 ]);
+export const PRODUCT_REGISTRATION_FEEDBACK_REASONS = Object.freeze([
+  "price", "unclear", "trust", "missing_feature", "technical", "not_ready", "other",
+]);
 
 const stepSet = new Set(PRODUCT_JOURNEY_STEPS);
 const stateSet = new Set(PRODUCT_JOURNEY_STATES);
+const feedbackReasonSet = new Set(PRODUCT_REGISTRATION_FEEDBACK_REASONS);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class ProductJourneyError extends Error {
@@ -69,6 +73,14 @@ export async function recordJourneyEvent(input, userId = null, source = "browser
   return true;
 }
 
+export async function recordRegistrationFeedback(input) {
+  if (!input || !uuid.test(String(input.id || "")) || !feedbackReasonSet.has(input.reason)) {
+    throw new ProductJourneyError("REGISTRATION_FEEDBACK_INVALID", "Invalid registration feedback");
+  }
+  await sql`SELECT product_record_registration_feedback(${input.id}, ${input.reason})`;
+  return true;
+}
+
 /** Ölçüm hiçbir zaman ürünün asıl işini engellemez. */
 export function recordServerJourney(userId, step, state = "completed") {
   void measurementAllowedForUser(userId).then(allowed=>allowed?recordJourneyEvent({step,state},userId,"server"):false).catch((error) => {
@@ -78,6 +90,11 @@ export function recordServerJourney(userId, step, state = "completed") {
 
 export async function productJourneyReport(requestedDays, adminId) {
   const since = new Date(Date.now() - days * 86_400_000);
+  const [row, marketingRow, feedbackRow] = await Promise.all([
+    sql`SELECT journey_admin_report(${adminId}, ${since}) AS report`,
+    sql`SELECT admin_marketing_attribution_report(${adminId}, ${since}) AS report`,
+    sql`SELECT admin_registration_feedback_report(${adminId}, ${since}) AS report`,
+  ]).then(([journeyRows, marketingRows, feedbackRows]) => [journeyRows[0], marketingRows[0], feedbackRows[0]]);
   const { counts, durations, stuck } = row.report;
   const byStep = new Map(counts.map((row) => [row.step, row]));
   const byDuration = new Map(durations.map((row) => [row.step, row.median_duration_ms]));
@@ -99,6 +116,8 @@ export async function productJourneyReport(requestedDays, adminId) {
     days,
     generatedAt: new Date().toISOString(),
     steps,
+    attribution: marketingRow.report,
+    exitFeedback: feedbackRow.report,
     stuckUsers: stuck.map((row) => ({
       userId: row.user_id,
       email: row.email,
