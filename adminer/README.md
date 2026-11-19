@@ -54,6 +54,7 @@ tıklamada yeniden ticket almayı da beraberinde getirir.
 | --- | --- |
 | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` | host-api ile **AYNI** Redis. Bilet oradan çözülüyor — farklı bir Redis'e bağlarsanız hiçbir bilet çözülmez. |
 | `DB_ADMIN_SESSION_TTL_SECONDS` | `launch.php` sonrası Adminer'da gezinilebilecek pencere (sn). Varsayılan 1800. |
+| `ADMINER_PUBLIC_ORIGIN` | Tarayıcı POST istekleri için izinli HTTPS origin'i (varsayılan `https://db.deployvera.com`). Proxy'nin ilettiği `Host` yerine sabit bu origin doğrulanır. |
 
 Ayrıca host-api tarafında (`.env`):
 

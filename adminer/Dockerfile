@@ -80,6 +80,9 @@ RUN { \
 
 COPY adminer.php enforce-prepend.php launch.php pma-launch.php pma-logout.php /var/www/html/
 COPY pma-gate.php /opt/dbadmin/pma-gate.php
+COPY origin-guard.php /opt/dbadmin/origin-guard.php
+COPY origin-guard.smoke.php /tmp/origin-guard.smoke.php
+RUN php /tmp/origin-guard.smoke.php && rm /tmp/origin-guard.smoke.php
 COPY phpmyadmin/config.inc.php /var/www/html/phpmyadmin/config.inc.php
 COPY mongo-proxy.conf /etc/apache2/conf-available/mongo-proxy.conf
 COPY redis-proxy.conf /etc/apache2/conf-available/redis-proxy.conf

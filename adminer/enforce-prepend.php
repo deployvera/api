@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/origin-guard.php';
 /**
  * auto_prepend_file — Adminer'ın (ve yalnızca Adminer'ın) her isteğinden
  * ÖNCE, koşulsuz çalışır. Tek görevi: bu paylaşımlı Adminer'a girecek her
@@ -39,6 +40,7 @@ if (str_starts_with($script, '/phpmyadmin/') || str_starts_with($scriptFile, '/v
         dv_pma_page(403, 'Oturum bulunamadı ya da süresi doldu', 'Bu sayfaya doğrudan erişilemez. Panelden phpMyAdmin düğmesine tekrar tıklayın.');
     }
     if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+        && !adminer_request_origin_is_trusted($_SERVER['HTTP_ORIGIN'] ?? null)) {
         http_response_code(403);
         exit('Untrusted request origin');
     }
@@ -79,6 +81,7 @@ if (!is_array($target) || time() > (int) $expiresAt) {
 // Only the one-use launch exchange may enter Adminer's authentication flow.
 // Normal mutations must keep their original CSRF token and cannot supply auth.
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    if (!adminer_request_origin_is_trusted($_SERVER['HTTP_ORIGIN'] ?? null)) {
         http_response_code(403);
         exit('Untrusted request origin');
     }

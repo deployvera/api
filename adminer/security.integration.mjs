@@ -6,6 +6,10 @@ import { createClient } from "redis";
 if (process.env.NODE_ENV !== "test" || process.env.DB_HOST !== "127.0.0.1") throw new Error("Local test services required");
 const base = process.env.TEST_ADMINER_URL;
 if (!base || new URL(base).hostname !== "127.0.0.1") throw new Error("Loopback Adminer test container required");
+// Keep the browser's public Origin even though the integration test reaches
+// Apache through loopback, matching the production reverse-proxy request.
+const origin = process.env.TEST_ADMINER_ORIGIN || process.env.ADMINER_PUBLIC_ORIGIN || "https://db.deployvera.com";
+if (new URL(origin).protocol !== "https:") throw new Error("Secure Adminer Origin required");
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), database: process.env.DB_NAME,
   user: process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
 const redis = createClient({ url: `redis://127.0.0.1:${process.env.REDIS_PORT}` });
