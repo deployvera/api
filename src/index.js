@@ -220,6 +220,7 @@ dotenv.config();
 // Çıkışta erişim tokenını da anında kapatan Redis denetimi. Bağımlılık
 // burada bağlanır ki `session.js` tek başına kripto testlerinde kullanılabilsin.
 setPatStore(patStore);
+setCoolifyRiskContainmentHandler(containDeploymentRisk);
 
 const app = express();
 // Yönlendirme büyük/küçük harfe duyarlı: `/api/Deployments/...` gibi biçimler paylaşım katmanını
@@ -1879,15 +1880,12 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
-  res.set("Cache-Control","no-store");
-  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
-});
 
   }
 
 });
 });
+}
 
 /** Public campaign capacity; contains no customer identity. */
 router.get("/design-partner-pilot", async (_req, res) => {
@@ -1919,11 +1917,9 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   }
 });
 
-
-
   try {
-
 });
+
 
 });
 
