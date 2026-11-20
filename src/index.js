@@ -1215,6 +1215,13 @@ router.post(
     });
 
     const { deliveryError, ...otpInfo } = await issueOtp({ ...newUser, phone, lang: req.body.lang, theme: req.body.theme }, "REGISTER", { ip: clientIp(req) });
+    await Promise.race([
+      Promise.allSettled([
+        captureAttribution(newUser.id, req.body),
+        recordUserSignupGeo(newUser.id, req),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
     recordServerJourney(newUser.id, "registration_submit");
 
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
@@ -1298,7 +1305,26 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     // Only the atomic PENDING_VERIFICATION → ACTIVE winner notifies admins.
     // Failed/replayed OTPs never reach here; SMTP failure cannot undo activation.
+    let enrichedUser = { ...user, status: "ACTIVE", email_verified: true };
+    if (!enrichedUser.signup_country_code && typeof lookupIpGeo === "function") {
+      const fallbackIp = enrichedUser.signup_ip || clientIp(req);
+      const geo = await Promise.race([
+        lookupIpGeo(fallbackIp),
+        new Promise((resolve) => setTimeout(() => resolve(null), 1200)),
+      ]).catch(() => null);
+      if (geo) {
+        enrichedUser = {
+          ...enrichedUser,
+          signup_ip: enrichedUser.signup_ip || fallbackIp,
+          signup_country_code: geo.countryCode || enrichedUser.signup_country_code,
+          signup_country: geo.countryName || enrichedUser.signup_country,
+          signup_city: geo.city || enrichedUser.signup_city,
+          signup_isp: geo.isp || enrichedUser.signup_isp,
+        };
+      }
+    }
     void sendAdminVerifiedUserMail({
+      user: enrichedUser,
       registeredAt: user.created_at,
       verifiedAt: new Date(),
     }).catch((error) => {
@@ -1957,16 +1983,9 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   }
 });
 
-
-});
-
   try {
 });
 
-  try {
-});
-
-  try {
 });
 
 /** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */

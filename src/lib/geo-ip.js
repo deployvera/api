@@ -10,6 +10,43 @@ const SKIP_TRAFFIC_PREFIXES = ["/api/health", "/health", "/api/admin", "/admin",
 
 const memoryCache = new Map();
 let backfillInFlight = null;
+let ipWhoBlockedUntil = 0;
+
+function parseIpWho(data) {
+  if (!data || data.success === false) return null;
+  return {
+    countryCode: typeof data.country_code === "string" && data.country_code ? data.country_code.toUpperCase().slice(0, 8) : null,
+    countryName: typeof data.country === "string" && data.country ? data.country.slice(0, 120) : null,
+    region: typeof data.region === "string" && data.region ? data.region.slice(0, 120) : null,
+    city: typeof data.city === "string" && data.city ? data.city.slice(0, 120) : null,
+    isp: typeof data.connection?.isp === "string" && data.connection.isp ? data.connection.isp.slice(0, 160) : null,
+    org: typeof data.connection?.org === "string" && data.connection.org ? data.connection.org.slice(0, 160) : null,
+    timezone: typeof data.timezone?.id === "string" && data.timezone.id ? data.timezone.id.slice(0, 80) : null,
+  };
+}
+
+function parseIpApi(data) {
+  if (!data || data.status !== "success") return null;
+  return {
+    countryCode: typeof data.countryCode === "string" && data.countryCode ? data.countryCode.toUpperCase().slice(0, 8) : null,
+    countryName: typeof data.country === "string" && data.country ? data.country.slice(0, 120) : null,
+    region: typeof data.regionName === "string" && data.regionName ? data.regionName.slice(0, 120) : null,
+    city: typeof data.city === "string" && data.city ? data.city.slice(0, 120) : null,
+    isp: typeof data.isp === "string" && data.isp ? data.isp.slice(0, 160) : null,
+    org: typeof data.org === "string" && data.org ? data.org.slice(0, 160) : null,
+    timezone: typeof data.timezone === "string" && data.timezone ? data.timezone.slice(0, 80) : null,
+  };
+}
+
+async function persistGeoCache(db, ip, resolved) {
+  if (!db || !resolved || (!resolved.countryCode && !resolved.city)) return;
+  await db`
+    SELECT geo_upsert_ip_cache(
+      ${ip}, ${resolved.countryCode}, ${resolved.countryName},
+      ${resolved.region}, ${resolved.city}, ${resolved.isp}, ${resolved.org}, ${resolved.timezone}
+    )
+  `.catch(() => {});
+}
 
 /**
  * IPv4/IPv6 adresini normalize eder (`::ffff:1.2.3.4` -> `1.2.3.4`).
@@ -122,9 +159,53 @@ export async function lookupIpGeo(rawIp, { fetchImpl = fetch, db = sql, persist 
     }
   }
 
-
+  const tryIpWho = async () => {
+    if (Date.now() < ipWhoBlockedUntil) return null;
+    try {
+      const response = await fetchImpl(`https://ipwho.is/${encodeURIComponent(ip)}`, {
+        signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+        headers: { Accept: "application/json", "User-Agent": "deployvera-geo/1.0" },
+      });
+      if (response.status === 429 || response.status === 403) {
+        ipWhoBlockedUntil = Date.now() + 30 * 60 * 1000;
+        return null;
+      }
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (data?.success === false && /rate limit|limit/i.test(String(data?.message || ""))) {
+        ipWhoBlockedUntil = Date.now() + 30 * 60 * 1000;
+        return null;
+      }
+      return parseIpWho(data);
+    } catch {
+      return null;
     }
+  };
+
+  const tryIpApi = async () => {
+    try {
+      const response = await fetchImpl(
+        `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,regionName,city,isp,org,timezone`,
+        {
+          signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+          headers: { Accept: "application/json", "User-Agent": "deployvera-geo/1.0" },
+        },
+      );
+      if (!response.ok) return null;
+      return parseIpApi(await response.json());
+    } catch {
+      return null;
+    }
+  };
+
+  const resolved = (await tryIpWho()) || (await tryIpApi());
+  if (!resolved) return null;
+
+  setMemGeo(ip, resolved);
+  if (persist && db) {
+    await persistGeoCache(db, ip, resolved);
   }
+  return resolved;
 }
 
 /** Kayıt anında IP, konum, User-Agent ve yönlendiren alan adını asenkron olarak işler. */
@@ -158,6 +239,41 @@ export async function recordUserSignupGeo(userId, req, { db = sql, fetchImpl = f
   backfillInFlight = (async () => {
     try {
       const rows = await db`SELECT ip FROM geo_list_unresolved_ips(${limit})`;
+      const targets = rows.map((r) => normalizeIp(r.ip)).filter((ip) => isPublicIp(ip));
+      if (targets.length === 0) return;
+
+      // Önce tek toplu ip-api.com/batch çağrısı (maks 100 IP) ile hızlı çözümle.
+      const unresolved = new Set(targets);
+      try {
+        const res = await fetchImpl(
+          "http://ip-api.com/batch?fields=query,status,country,countryCode,regionName,city,isp,org,timezone",
+          {
+            method: "POST",
+            signal: AbortSignal.timeout(4000),
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify(targets.slice(0, 100)),
+          },
+        );
+        if (res.ok) {
+          const batch = await res.json();
+          if (Array.isArray(batch)) {
+            for (const item of batch) {
+              const qIp = normalizeIp(item?.query);
+              const parsed = parseIpApi(item);
+              if (qIp && parsed) {
+                setMemGeo(qIp, parsed);
+                await persistGeoCache(db, qIp, parsed);
+                unresolved.delete(qIp);
+              }
+            }
+          }
+        }
+      } catch {
+        // Tekli fallback aşağıda devam eder.
+      }
+
+      for (const ip of unresolved) {
+        await lookupIpGeo(ip, { db, fetchImpl, persist: true });
       }
     } catch {
       // Sessiz geç.
