@@ -18,6 +18,7 @@ for (const bad of ["0", "4", "1441", "abc", "15.5"]) {
   assert.equal(onboardingNudgeConfig({ ONBOARDING_NUDGE_DELAY_MINUTES: bad }).delayMinutes, 15, `delay ${bad} falls back`);
 }
 
+assert.match(de.text, /Hallo Hans,\n/);
 const hostile = onboardingNudgeTemplate({ name: "Eve\r\nBcc: x@example.test <b>", lang: "en", senderName: "Ada" });
 assert.match(hostile.text, /^Hi Eve,\n/, "only the first word of the name is used");
 }

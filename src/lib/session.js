@@ -46,6 +46,28 @@ export function setAccessTokenRevocationLookup(lookup) {
   accessTokenRevocationLookup = typeof lookup === "function" ? lookup : async () => false;
 }
 
+const ACTIVITY_TOUCH_INTERVAL_MS = 60_000;
+const activityTouchLast = new Map();
+let userActivityTouch = () => {};
+
+export function setUserActivityTouch(fn) {
+  userActivityTouch = typeof fn === "function" ? fn : () => {};
+}
+
+function touchUserActivity(userId) {
+  if (!userId) return;
+  const now = Date.now();
+  const prev = activityTouchLast.get(userId) || 0;
+  if (now - prev < ACTIVITY_TOUCH_INTERVAL_MS) return;
+  if (activityTouchLast.size > 5000) activityTouchLast.clear();
+  activityTouchLast.set(userId, now);
+  try {
+    void Promise.resolve(userActivityTouch(userId)).catch(() => {});
+  } catch {
+    // Arka plan dokunuşu hiçbir isteği düşürmez.
+  }
+}
+
 const b64url = (buffer) => Buffer.from(buffer).toString("base64url");
 
 function sign(payloadB64) {
@@ -67,6 +89,29 @@ function sign(payloadB64) {
     token: `${payloadB64}.${sign(payloadB64)}`,
     expiresInSeconds: ACCESS_TOKEN_TTL_SECONDS,
   };
+}
+
+/**
+ * Askıdaki hesaplar için yalnızca kısıtlı itiraz/destek talebi açmaya yarayan
+ * tek amaçlı 15 dakikalık imzalı jeton üretir; Bearer oturumu açmaz.
+ */
+export function issueSuspendedSupportToken(user) {
+  const payload = {
+    sub: user.id,
+    email: user.email,
+    purpose: "SUSPENDED_SUPPORT",
+    exp: Math.floor(Date.now() / 1000) + 15 * 60,
+  };
+  const payloadB64 = b64url(JSON.stringify(payload));
+  return `${payloadB64}.${sign(payloadB64)}`;
+}
+
+export function verifySuspendedSupportToken(token) {
+  const payload = verifyToken(token);
+  if (!payload || payload.purpose !== "SUSPENDED_SUPPORT" || typeof payload.email !== "string") {
+    return null;
+  }
+  return payload;
 }
 
 export function verifyToken(token) {
@@ -158,6 +203,7 @@ async function authenticatePat(req, res, next, token) {
   }
 
   try { void Promise.resolve(patStore.touch?.(record.id, kind)).catch(() => {}); } catch { /* fire-and-forget */ }
+  touchUserActivity(record.userId);
   // PAT hiçbir zaman yönetici yetkisi taşımaz.
   req.user = { id: record.userId, email: record.email, role: "user" };
   req.pat = patContext(record, kind);
@@ -219,5 +265,6 @@ export async function requireAuth(req, res, next, ...options) {
 
   req.user = { id: payload.sub, email: payload.email, role: payload.role };
   req.authVerified = true;
+  touchUserActivity(payload.sub);
   return next();
 }

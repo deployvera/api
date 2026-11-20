@@ -6,6 +6,7 @@ for (const code of ["ADMIN_UNLOCK_REQUIRED", "ACCOUNT_REAUTH_REQUIRED", "INVALID
     assert.equal(shouldMailAdmin(status, code), false, `${status} ${code}`);
   }
 }
+for (const [status, code] of [[500, "INTERNAL_ERROR"], [502, "DATABASE_BACKEND_UNAVAILABLE"], [503, "DEPLOY_ENGINE_UNAVAILABLE"],
   [503, "AUTH_UNAVAILABLE"], [503, "GITHUB_NOT_CONFIGURED"]]) {
   assert.equal(shouldMailAdmin(status, code), true, `${status} ${code}`);
 }

@@ -126,6 +126,7 @@ if (scenario === "retry") {
   const transient = new coolify.CoolifyError(0, "Coolify'a ulaşılamadı: timeout");
   const r = coolifyErrorResponse(transient);
   assert.equal(r.status, 503);
+  assert.equal(r.body.code, "DEPLOY_ENGINE_UNAVAILABLE");
   assert.equal(r.body.transient, true);
   assert.ok(Number(r.headers["Retry-After"]) >= 5);
   assert.equal(coolifyErrorResponse(new coolify.CoolifyError(429, "x", null, { retryAfterSeconds: 20 })).headers["Retry-After"], "20");
@@ -133,6 +134,7 @@ if (scenario === "retry") {
   // Kalıcı sağlayıcı hataları eskisi gibi 502.
   const hard = coolifyErrorResponse(new coolify.CoolifyError(500, "boom"));
   assert.equal(hard.status, 502);
+  assert.equal(hard.body.code, "DEPLOY_ENGINE_UNAVAILABLE");
   assert.equal(coolifyErrorResponse(new coolify.CoolifyError(422, "bad")).status, 502);
   const db = coolifyErrorResponse(transient, { unavailableCode: "DATABASE_BACKEND_UNAVAILABLE" });
   assert.equal(db.body.code, "DATABASE_BACKEND_UNAVAILABLE");
@@ -155,6 +157,7 @@ const store = new Map();
 const redis = { async set(key, value, opts) { if (opts.NX && store.has(key)) return null; store.set(key, opts.EX); return "OK"; } };
 assert.equal(ALERT_DEDUPE_SECONDS, 900);
 // Sağlayıcı geneli kod: başka hizmet de aynı pencereyi paylaşır.
+assert.equal(alertDedupeKey("DEPLOY_ENGINE_UNAVAILABLE", "a"), alertDedupeKey("DEPLOY_ENGINE_UNAVAILABLE", "b"));
 // Hizmete özgü kod: hizmet başına ayrı.
 // Redis çökerse süreç içi yedek: yine tekilleştirir.
 const broken = { async set() { throw new Error("redis down"); } };

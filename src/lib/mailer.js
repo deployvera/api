@@ -778,6 +778,15 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   }
 }
 
+    },
+    en: {
+    },
+    de: {
+    },
+    fr: {
+    },
+    },
+
 }
 
     return { delivered: false };
@@ -792,7 +801,6 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   const html = layout({
     severity: "danger",
     theme,
-    body: (c) => `
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
   });
   return { subject, text, html };

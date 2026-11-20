@@ -25,6 +25,18 @@ export function invalidatePaddleFounderCache() {
   founderCache = { key: "", expiresAt: 0, value: null };
 }
 
+async function resolveAdminTestDiscountId({ env = process.env, db = sql } = {}) {
+  const fromEnv = String(env.PADDLE_ADMIN_TEST_DISCOUNT_ID ?? "").trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const [row] = await db`SELECT paddle_admin_test_discount_id() AS discount_id`;
+    const fromDb = String(row?.discount_id ?? "").trim();
+    return fromDb || null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveFounderDiscountId({ env = process.env, db = sql } = {}) {
   const fromEnv = String(env.PADDLE_FOUNDER_DISCOUNT_ID ?? "").trim();
   if (fromEnv) return fromEnv;
@@ -195,12 +207,14 @@ export async function preparePaddleCheckout(
   let resolvedPlanId = planId || null;
   let resolvedCycle = cycle;
   let verifiedInvoiceId = null;
+  let invMeta = null;
 
   if (invoiceId) {
     if (!UUID_RE.test(String(invoiceId))) {
       throw new PaddleError("INVOICE_NOT_FOUND", "Fatura bulunamadı");
     }
     const [inv] = await withUser(userId, (tx) => tx`
+      SELECT i.id, i.status, i.total, i.billing_kind, s.plan_id, s.billing_cycle, s.discount_percent
       FROM invoices i
       LEFT JOIN services s ON s.id = i.service_id
       WHERE i.id = ${invoiceId}
@@ -209,6 +223,7 @@ export async function preparePaddleCheckout(
     if (inv.status === "PAID") throw new PaddleError("ALREADY_PAID", "Fatura zaten ödenmiş");
     if (inv.status !== "UNPAID") throw new PaddleError("INVOICE_NOT_PAYABLE", "Bu fatura ödenemez");
     verifiedInvoiceId = inv.id;
+    invMeta = inv;
     if (inv.billing_cycle) resolvedCycle = String(inv.billing_cycle).toUpperCase();
   }
 
@@ -226,9 +241,35 @@ export async function preparePaddleCheckout(
     throw new PaddleError("PADDLE_PRICE_NOT_CONFIGURED", "Seçilen plan için Paddle fiyat kimliği tanımlı değil");
   }
 
+  const wantsAdminTest = adminTestFree === true;
+  const [[roleRow], [userRow], [customerRow]] = await Promise.all([
+    wantsAdminTest ? db`SELECT auth_user_role(${userId}::uuid) AS role` : Promise.resolve([null]),
     withUser(userId, (tx) => tx`SELECT email FROM users WHERE id = ${userId}`),
     withUser(userId, (tx) => tx`SELECT customer_id FROM paddle_customers WHERE user_id = ${userId}`),
   ]);
+  const isAdmin = String(roleRow?.role || "").toLowerCase() === "admin";
+  if (wantsAdminTest && !isAdmin) {
+    throw new PaddleError("ADMIN_REQUIRED", "Yönetici %100 test indirimi yalnızca yöneticilere açıktır");
+  }
+
+  let discountId = null;
+  if (wantsAdminTest && isAdmin) {
+    discountId = await resolveAdminTestDiscountId({ env, db });
+    if (!discountId) {
+      throw new PaddleError("PADDLE_DISCOUNT_NOT_CONFIGURED", "Yönetici %100 test indirimi tanımlı değil");
+    }
+  } else {
+    // İlk sipariş (doğrudan veya INITIAL fatura) ya da halihazırda kurucu indirimli hizmet için otomatik uygula.
+    const eligibleForFounder = !invMeta
+      || String(invMeta.billing_kind || "").toUpperCase() === "INITIAL"
+      || Number(invMeta.discount_percent ?? 0) > 0;
+      const founderOffer = await getPaddleFounderOffer({ env, db });
+      if (founderOffer?.active && founderOffer.discountId) {
+        discountId = founderOffer.discountId;
+      }
+    }
+  }
+
   const panelUrl = String(env.PANEL_URL || "").trim().replace(/\/+$/, "");
   const successUrl = String(env.PADDLE_SUCCESS_URL || (panelUrl ? `${panelUrl}/welcome` : "/welcome")).trim();
   const cleanLabel = typeof label === "string" ? label.trim().slice(0, 120) : "";
@@ -343,6 +384,7 @@ export async function processPaddleWebhook(
     const custom = normalizeCustomData(data);
     // Yenileme ödemesi gecikirse (past_due) aksi açıkça belirtilmedikçe erişimi askıya al.
     const revokeOnPastDue = String(env.PADDLE_REVOKE_ON_PAST_DUE ?? "true").trim().toLowerCase() !== "false";
+    const isSandbox = paddleEnvironment(env) === "sandbox";
 
     if (eventType === "customer.created" || eventType === "customer.updated") {
       const customerId = String(data?.id || "").trim();
@@ -363,6 +405,25 @@ export async function processPaddleWebhook(
       const subscriptionId = String(data?.id || "").trim();
       const customerId = String(data?.customer_id || "").trim();
       const firstItem = Array.isArray(data?.items) ? data.items[0] : null;
+      const currencyCode = String(data?.currency_code || "USD").toUpperCase();
+      const subTotals = data?.recurring_transaction_details?.totals ?? data?.next_transaction?.details?.totals ?? null;
+      let subUnitPrice = null;
+      if (subTotals && (subTotals.grand_total != null || subTotals.total != null)) {
+        subUnitPrice = amountFromLowestDenomination(subTotals.grand_total ?? subTotals.total, currencyCode);
+      }
+      let subDiscountPercent = null;
+      const rawDiscount = data?.discount;
+      if (rawDiscount?.type === "percentage" && Number.isFinite(Number(rawDiscount.amount))) {
+        subDiscountPercent = Math.min(100, Math.max(0, Number(rawDiscount.amount)));
+      } else if (data?.discount_id && isPaddleConfigured(env)) {
+        const dObj = await getDiscount(data.discount_id, { env }).catch(() => null);
+        if (dObj?.type === "percentage" && Number.isFinite(Number(dObj.amount))) {
+          subDiscountPercent = Math.min(100, Math.max(0, Number(dObj.amount)));
+        }
+      }
+      if (subUnitPrice == null && subDiscountPercent === 100) {
+        subUnitPrice = 0;
+      }
 
       const [outcome] = await db`
         SELECT * FROM paddle_upsert_subscription(
@@ -374,6 +435,7 @@ export async function processPaddleWebhook(
           ${productId},
           ${planHint},
           ${billingCycle},
+          ${currencyCode},
           ${data?.scheduled_change?.action || null},
           ${parseIsoTimestamp(data?.scheduled_change?.effective_at)}::timestamptz,
           ${parseIsoTimestamp(data?.current_billing_period?.starts_at)}::timestamptz,
@@ -382,6 +444,9 @@ export async function processPaddleWebhook(
           ${occurredAt}::timestamptz,
           ${custom.label},
           ${revokeOnPastDue},
+          ${isSandbox},
+          ${subUnitPrice},
+          ${subDiscountPercent}
         )
       `;
       if (outcome?.should_stop_resources && outcome?.service_id && outcome?.user_id) {
@@ -405,7 +470,28 @@ export async function processPaddleWebhook(
       const firstItem = Array.isArray(data?.items) ? data.items[0] : null;
       const currencyCode = String(data?.currency_code || data?.details?.totals?.currency_code || "USD").toUpperCase();
       const totals = data?.details?.totals ?? {};
+      const preDiscountSubtotal = amountFromLowestDenomination(totals.subtotal ?? totals.grand_total ?? 0, currencyCode);
+      const discountAmount = amountFromLowestDenomination(totals.discount ?? 0, currencyCode);
       const tax = amountFromLowestDenomination(totals.tax ?? 0, currencyCode);
+      const total = amountFromLowestDenomination(totals.grand_total ?? totals.total ?? 0, currencyCode);
+      const subtotal = Math.max(0, Math.round((total - tax) * 100) / 100);
+      const discountId = typeof data?.discount_id === "string" && data.discount_id.trim() ? data.discount_id.trim() : null;
+      const adminTestDiscountId = await resolveAdminTestDiscountId({ env, db });
+
+      let discountPercent = null;
+      if (total <= 0) {
+        discountPercent = 100;
+      } else if (discountId) {
+        const dObj = isPaddleConfigured(env) ? await getDiscount(discountId, { env }).catch(() => null) : null;
+        if (dObj?.type === "percentage" && Number.isFinite(Number(dObj.amount))) {
+          discountPercent = Math.min(100, Math.max(0, Number(dObj.amount)));
+        }
+      }
+      if (discountPercent == null && preDiscountSubtotal > 0 && discountAmount > 0) {
+        discountPercent = Math.min(100, Math.round((discountAmount / preDiscountSubtotal) * 10000) / 100);
+      }
+
+      const isFreeDiscount = total <= 0 || (Boolean(adminTestDiscountId) && discountId === adminTestDiscountId);
 
       const [outcome] = await db`
         SELECT * FROM paddle_record_transaction_completed(
@@ -423,9 +509,23 @@ export async function processPaddleWebhook(
           ${total},
           ${parseIsoTimestamp(data?.billing_period?.starts_at)}::timestamptz,
           ${parseIsoTimestamp(data?.billing_period?.ends_at)}::timestamptz,
+          ${custom.label},
+          ${isSandbox},
+          ${discountId},
+          ${discountAmount},
+          ${discountPercent},
+          ${isFreeDiscount}
         )
       `;
       invalidatePaddleFounderCache();
+      if (
+        !isSandbox
+        && outcome?.newly_paid
+        && outcome?.user_id
+        && total > 0
+        && !isFreeDiscount
+        && (discountPercent == null || discountPercent < 100)
+      ) {
         await db`SELECT claim_founder_discount(${outcome.user_id}::uuid)`.catch(() => {});
       }
       if (outcome?.newly_paid && outcome?.user_id && onPaymentCompleted) {

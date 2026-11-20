@@ -58,8 +58,11 @@ import {
 } from "./config/crypto.js";
 import {
   issueToken,
+  issueSuspendedSupportToken,
+  verifySuspendedSupportToken,
   requireAuth,
   setAccessTokenRevocationLookup,
+  setUserActivityTouch,
   setPatStore,
 } from "./lib/session.js";
 import {
@@ -221,6 +224,7 @@ dotenv.config();
 
 // Çıkışta erişim tokenını da anında kapatan Redis denetimi. Bağımlılık
 // burada bağlanır ki `session.js` tek başına kripto testlerinde kullanılabilsin.
+setUserActivityTouch((userId) => sql`SELECT auth_touch_user_activity(${userId}::uuid)`);
 setPatStore(patStore);
 setCoolifyRiskContainmentHandler(containDeploymentRisk);
 
@@ -682,6 +686,26 @@ router.get("/health", (req, res) => {
   res.json({ status: "API is working", timestamp: new Date().toISOString() });
 });
 
+const apiBaselineIpLimiter = rateLimit({
+  name: "api-baseline-ip",
+  max: 300,
+  windowSeconds: 60,
+  keyFrom: clientIp,
+});
+router.use((req, res, next) => {
+  const path = String(req.path || "");
+  if (
+    path === "/health" ||
+    path === "/payments/paddle/webhook" ||
+    path === "/payments/iyzico/webhook" ||
+    path === "/github/webhook" ||
+    path === "/gitea/deploy-webhook"
+  ) {
+    return next();
+  }
+  return apiBaselineIpLimiter(req, res, next);
+});
+
 const journeyLimiter = rateLimit({
   name: "product-journey", max: 240, windowSeconds: 600, keyFrom: clientIp,
 });
@@ -914,10 +938,12 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
     // ayırt edebilmesi için durumu `code` alanında da veriyoruz; metne göre
     // dallanmak kırılgan olurdu.
     if (user.status !== "ACTIVE") {
+      const supportToken = user.status === "SUSPENDED" ? issueSuspendedSupportToken(user) : undefined;
       return res.status(400).json({
         status: "User is not active",
         code: user.status,
         email: user.email,
+        ...(supportToken ? { supportToken } : {}),
       });
     }
 
@@ -1878,11 +1904,10 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    res.json({
-    });
   }
 });
 
+});
 
   }
 
@@ -1939,8 +1964,6 @@ router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req,
   return res.json({ status: "Unsubscribed" });
 });
 
-const uuidParam = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-newsletter.setCampaignLockClient(redisClient);
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -1966,7 +1989,36 @@ router.get("/plans", async (req, res) => {
         includeUnavailable,
         currency: String(req.query.currency || "TRY").toUpperCase(),
       }),
+      founderOfferStatus(),
+      getPaddleFounderOffer().catch(() => null),
+    ]);
+    const founderOffer = paddleFounderOffer?.source === "paddle"
+      ? {
+          total: paddleFounderOffer.total,
+          claimed: paddleFounderOffer.claimed,
+        }
+      : dbFounderOffer;
+    res.json({ status: "ok", plans, founderOffer });
+  } catch (error) {
+    if(error instanceof OrderError) return res.status(400).json({code:error.code});
+    res.status(500).json({ status: "Error listing plans", error: error.message });
+  }
 });
+
+/** Kullanıcının hizmetleri. Satırları RLS sınırlıyor. */
+// Resolve only an authorized resource owner; authentication/MFA/audit keep the real actor.
+router.use(makeSharedServiceMiddleware({authenticate:requireAuth,resolve:async(actor,kind,id,method)=>{
+ const [row]=await withUser(actor,tx=>tx`SELECT shared_resource_owner(${kind},${id}::uuid,${method}) AS owner`);
+}}));
+
+// Derinlemesine savunma: erişim jetonu rota eşleşmesinden sonra da yalnız KENDİ kaynak kimliğine dokunabilir.
+const resolveSharedOwner = async (actor, kind, id, method) => {
+ const [row]=await withUser(actor,tx=>tx`SELECT shared_resource_owner(${kind},${id}::uuid,${method}) AS owner`);
+ return row?.owner??null;
+};
+const tokenResourceGuard = makeTokenResourceGuard({ authenticate: requireAuth, resolve: resolveSharedOwner });
+router.param("id", tokenResourceGuard);
+router.param("deploymentId", tokenResourceGuard);
 
 router.get("/services", requireAuth, async (req, res) => {
   try {
@@ -2508,11 +2560,17 @@ router.get("/payments/paddle/config", async (_req, res) => {
       invoiceId,
       agreementsAccepted: agreementsAccepted === true,
       label,
+      adminTestFree: adminTestFree === true,
     });
     recordServerJourney(req.user.id, "payment", "attempted");
     res.json({ status: "ok", checkout });
   } catch (error) {
     if (error instanceof PaddleError) {
+      const status = error.code === "ADMIN_REQUIRED"
+        ? 403
+        : ["PADDLE_NOT_CONFIGURED", "PADDLE_ENV_INVALID", "PADDLE_PRICE_NOT_CONFIGURED", "PADDLE_DISCOUNT_NOT_CONFIGURED"].includes(error.code)
+          ? 503
+          : 400;
       return res.status(status).json({ status: error.message, code: error.code });
     }
     res.status(500).json({ status: "Error", error: error.message });
@@ -3889,6 +3947,50 @@ router.get("/tickets", requireAuth, async (req, res) => {
     res.status(500).json({ status: "Error", code: "TICKETS_UNAVAILABLE" });
   }
 });
+
+const suspendedTicketIpLimiter = rateLimit({ name: "suspended-ticket-ip", max: 5, windowSeconds: 3600, keyFrom: clientIp });
+const suspendedTicketUserLimiter = rateLimit({
+  name: "suspended-ticket-user",
+  max: 2,
+  windowSeconds: 86400,
+  keyFrom: (req) => verifySuspendedSupportToken(req.body?.supportToken)?.sub || clientIp(req),
+});
+
+router.post(
+  "/auth/suspended-ticket",
+  suspendedTicketIpLimiter,
+  suspendedTicketUserLimiter,
+  reqBody(["supportToken", "subject", "message"]),
+  async (req, res) => {
+    const tokenPayload = verifySuspendedSupportToken(req.body.supportToken);
+    if (!tokenPayload) {
+      return res.status(401).json({ status: "Invalid or expired support token", code: "SUPPORT_TOKEN_INVALID" });
+    }
+    try {
+      const user = await admin.getUser(tokenPayload.sub);
+      if (!user || user.status !== "SUSPENDED") {
+        return res.status(403).json({ status: "Account is not suspended", code: "ACCOUNT_NOT_SUSPENDED" });
+      }
+      const ticket = await createTicket(
+        user.id,
+        {
+          department: "TECHNICAL",
+          priority: "NORMAL",
+          subject: String(req.body.subject || "").trim().slice(0, 140),
+          message: String(req.body.message || "").trim().slice(0, 4000),
+        },
+        { customerEmail: user.email },
+      );
+      res.status(201).json({ status: "Ticket created", ticket: { id: ticket.id, subject: ticket.subject } });
+    } catch (error) {
+      if (error instanceof TicketError) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+      console.error("[tickets] askıdaki hesap destek talebi hatası", error);
+      res.status(500).json({ status: "Error", code: "TICKET_CREATE_FAILED" });
+    }
+  },
+);
 
 router.post(
   "/tickets",

@@ -21,7 +21,15 @@ export function priceForBillingCycle(plan, cycle, currency = "TRY") {
   const suffix = currency === "TRY" ? "" : "_" + currency.toLowerCase();
   const monthly = plan["monthly_price" + suffix];
   const yearly = plan["yearly_price" + suffix];
+  const yearlyTotal = plan["yearly_total" + suffix];
   if (monthly == null || yearly == null || !Number.isFinite(Number(monthly)) || !Number.isFinite(Number(yearly))) throw new OrderError("PLAN_CURRENCY_UNAVAILABLE", "Bu para birimi için fiyat henüz belirlenmedi");
+  if (cycle === "YEARLY") {
+    if (yearlyTotal != null && Number.isFinite(Number(yearlyTotal))) {
+      return Math.round(Number(yearlyTotal) * 100) / 100;
+    }
+    return Math.round(Number(yearly) * 12 * 100) / 100;
+  }
+  return Math.round(Number(monthly) * 100) / 100;
 }
 
 export function listPlans({ category = null, includeUnavailable = false, currency = "TRY" } = {}) {
@@ -30,6 +38,7 @@ export function listPlans({ category = null, includeUnavailable = false, currenc
     SELECT id, category, kind, name,
            CASE WHEN ${currency}='USD' THEN monthly_price_usd WHEN ${currency}='EUR' THEN monthly_price_eur ELSE monthly_price END AS monthly_price,
            CASE WHEN ${currency}='USD' THEN yearly_price_usd WHEN ${currency}='EUR' THEN yearly_price_eur ELSE yearly_price END AS yearly_price,
+           CASE WHEN ${currency}='USD' THEN yearly_total_usd WHEN ${currency}='EUR' THEN yearly_total_eur ELSE yearly_total END AS yearly_total,
            ${currency}::text AS currency,
            paddle_product_id, paddle_monthly_price_id, paddle_yearly_price_id
     FROM plans

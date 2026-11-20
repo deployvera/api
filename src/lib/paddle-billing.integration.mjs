@@ -219,10 +219,87 @@ try {
   });
   assert.equal(invTxnRes.outcome.newly_paid, true);
   assert.equal(invTxnRes.outcome.service_id, invSvc.id);
+  const [paidInv] = await owner`SELECT status, is_sandbox FROM invoices WHERE id = ${pendingInv.id}`;
   assert.equal(paidInv.status, "PAID");
+  assert.equal(paidInv.is_sandbox, true);
+  const [activatedSvc] = await owner`SELECT status, payment_provider, paddle_subscription_id, is_sandbox FROM services WHERE id = ${invSvc.id}`;
   assert.equal(activatedSvc.status, "ACTIVE");
   assert.equal(activatedSvc.payment_provider, "PADDLE");
   assert.equal(activatedSvc.paddle_subscription_id, invSubId);
+  assert.equal(activatedSvc.is_sandbox, true);
+
+  // Sandbox ödemeleri canlı ciro ve admin gelir grafiklerine dahil edilmez.
+  const [countsAfterSandbox] = await sql`SELECT * FROM admin_counts()`;
+  assert.ok(Number(countsAfterSandbox.sandbox_revenue_try) >= 190);
+  const monthsRows = await sql`SELECT * FROM admin_revenue_months(12)`;
+  const tryMonth = monthsRows.find((r) => r.currency === "TRY");
+  assert.equal(Number(tryMonth?.paid_total ?? 0), 0);
+
+  // Canlı (env.PADDLE_ENV = live) ödeme gerçek ciroya girer, sandbox=false kaydedilir.
+  const liveEvent = {
+    event_id: `evt_live_txn_${tag}`,
+    event_type: "transaction.completed",
+    occurred_at: "2026-11-20T12:20:00Z",
+    data: {
+      id: `txn_live_${tag}`,
+      customer_id: cusId,
+      subscription_id: `sub_live_${tag}`,
+      currency_code: "USD",
+      details: { totals: { subtotal: "2917", tax: "583", grand_total: "3500", currency_code: "USD" } },
+      items: [{ price: { id: env.PADDLE_PRICE_STARTER_MONTHLY_ID, product_id: env.PADDLE_PRICE_STARTER_PRODUCT_ID, billing_cycle: { interval: "month" } } }],
+      custom_data: { userId, planId: "container-basic", billingCycle: "MONTHLY" },
+    },
+  };
+  const liveRaw = JSON.stringify(liveEvent);
+  const liveRes = await processPaddleWebhook(
+    { rawBody: Buffer.from(liveRaw, "utf8"), signature: sign(liveRaw) },
+    {
+      env: { ...env, PADDLE_ENV: "live" },
+      db: sql,
+      logger: { warn: () => {}, error: () => {} },
+    },
+  );
+  assert.equal(liveRes.outcome.newly_paid, true);
+  const [liveInv] = await owner`SELECT is_sandbox, total FROM invoices WHERE id = ${liveRes.outcome.invoice_id}`;
+  assert.equal(liveInv.is_sandbox, false);
+  assert.equal(Number(liveInv.total), 35);
+  const [countsAfterLive] = await sql`SELECT * FROM admin_counts()`;
+  assert.equal(Number(countsAfterLive.revenue_total_usd), 35);
+
+  // %100 indirimli (₺0) canlı ödeme: hizmet açılır fakat is_free_discount=true işlenir ve ciroya eklenmez.
+  const freeDiscEvent = {
+    event_id: `evt_free_disc_${tag}`,
+    event_type: "transaction.completed",
+    occurred_at: "2026-11-20T12:25:00Z",
+    data: {
+      id: `txn_free_disc_${tag}`,
+      customer_id: cusId,
+      subscription_id: `sub_free_disc_${tag}`,
+      discount_id: "dsc_replaceme",
+      currency_code: "TRY",
+      details: { totals: { subtotal: "19000", discount: "19000", tax: "0", grand_total: "0", currency_code: "TRY" } },
+      items: [{ price: { id: env.PADDLE_PRICE_STARTER_MONTHLY_ID, product_id: env.PADDLE_PRICE_STARTER_PRODUCT_ID, billing_cycle: { interval: "month" } } }],
+      custom_data: { userId, planId: "container-basic", billingCycle: "MONTHLY" },
+    },
+  };
+  const freeRaw = JSON.stringify(freeDiscEvent);
+  const freeRes = await processPaddleWebhook(
+    { rawBody: Buffer.from(freeRaw, "utf8"), signature: sign(freeRaw) },
+    {
+      env: { ...env, PADDLE_ENV: "live" },
+      db: sql,
+      logger: { warn: () => {}, error: () => {} },
+    },
+  );
+  assert.equal(freeRes.outcome.newly_paid, true);
+  const [freeInv] = await owner`SELECT is_free_discount, total FROM invoices WHERE id = ${freeRes.outcome.invoice_id}`;
+  assert.equal(freeInv.is_free_discount, true);
+  assert.equal(Number(freeInv.total), 0);
+  const [freeSvc] = await owner`SELECT status, unit_price, discount_percent, is_complimentary_grant FROM services WHERE id = ${freeRes.outcome.service_id}`;
+  assert.equal(freeSvc.status, "ACTIVE");
+  assert.equal(Number(freeSvc.unit_price), 0);
+  assert.equal(Number(freeSvc.discount_percent), 100);
+  assert.equal(freeSvc.is_complimentary_grant, true);
 
   console.log("paddle-billing integration ok");
 } finally {

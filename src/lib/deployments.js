@@ -499,6 +499,7 @@ async function ensureProject(userId, service) {
     `DeployVera hizmeti ${service.id}`,
   );
   const uuid = project?.uuid;
+  if (!uuid) throw new DeployError("DEPLOY_ENGINE_ERROR", "VeraCore Engine proje kimliği döndürmedi");
 
   await withUser(userId, (tx) => tx`
     WHERE id = ${service.id}
@@ -830,6 +831,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
       const key = gitlab.generateDeployKey();
       const privateKey = await coolify.createPrivateKey(`DeployVera ${slug}`, key.privateKey);
       privateKeyUuid = privateKey?.uuid;
+      if (!privateKeyUuid) throw new DeployError("DEPLOY_ENGINE_ERROR", "Deploy key saklanamadı");
 
       const deployKey = await gitlab.addDeployKey(userId, gitlabRepository.id, key.publicKey, `DeployVera ${slug}`);
       deployKeyId = deployKey?.id;
@@ -868,6 +870,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
     }
 
     appUuid = created?.uuid;
+    if (!appUuid) throw new DeployError("DEPLOY_ENGINE_ERROR", "VeraCore Engine uygulama kimliği döndürmedi");
     // Fail closed: never publish/create a first build if initial protection fails.
     if (initialPreviewAuth) {
       try { await coolify.setApplicationPreviewAuth(appUuid, initialPreviewAuth); }
@@ -1214,6 +1217,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
       exposure: deployment.exposure,
     });
     candidateUuid = candidate?.uuid;
+    if (!candidateUuid) throw new DeployError("DEPLOY_ENGINE_ERROR", "Gitea aday uygulaması oluşturulamadı");
 
     const envs = await coolify.listEnvs(deployment.coolify_app_uuid);
     for (const env of Array.isArray(envs) ? envs : []) {
@@ -1421,6 +1425,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
       ensureProject(targetOwnerId, targetService),
     ]);
     if (!sourceEnvironmentUuid) {
+      throw new DeployError("DEPLOY_ENGINE_MOVE_UNAVAILABLE", "VeraCore Engine kaynak ortamı bulunamadı");
     }
     const targetEnvironment = await coolify.ensureProjectEnvironment(targetProjectUuid);
     const dependencies = await managedLifecycleResources(userId, deploymentId);
@@ -1455,6 +1460,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
     // The host permits the old, still limited source slice until the exact
     // replacement job finishes and every running container has target proof.
     const restart = await coolify.restartApplication(deployment.coolify_app_uuid);
+    if (!restart?.deployment_uuid) throw new DeployError("DEPLOY_ENGINE_MOVE_UNAVAILABLE", "Taşıma yeniden başlatma kimliği alınamadı");
     await withUser(userId, tx => tx`UPDATE deployments
       SET resource_move_job_uuid=${restart.deployment_uuid}, updated_at=NOW() WHERE id=${deploymentId}`);
     // Taşıma yeni ortamda yeniden başlatma tetikler. Eski LIVE kaydını
@@ -3182,6 +3188,7 @@ export async function listBuilds(userId, deploymentId, page = {}) {
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
 }
 
+
 export async function listRollbackOptions(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -3193,6 +3200,7 @@ export async function listRollbackOptions(userId, deploymentId) {
     coolify.listApplicationRollbackImages(deployment.coolify_app_uuid),
     coolify.listApplicationDeployments(deployment.coolify_app_uuid),
   ]);
+  return selectRollbackOptions(raw, historyRaw);
 }
 
 const isGitHubUrl = (value) => {
@@ -3464,6 +3472,7 @@ export async function rollbackBuild(userId, deploymentId, buildId) {
 
   const options = await listRollbackOptions(userId, deploymentId);
   const target = options.find(
+    (option) => !option.isCurrent && commitMatches(option.commit, commit),
   );
   if (!target) {
     throw new DeployError(

@@ -368,6 +368,7 @@ export async function rotateCloneToken() {
   }
   const appUuid = String(coolifyAppUuid || "").trim();
   if (!/^[a-z0-9_-]{6,100}$/i.test(appUuid)) {
+    throw new ConnectorPilotError("CONNECTOR_ENGINE_APP_INVALID", "VeraCore Engine uygulama kimliği geçersiz");
   }
   const displayName = String(name || "").trim().normalize("NFC");
   if (!displayName || displayName.length > 80 || /[\u0000-\u001f\u007f]/.test(displayName)) {

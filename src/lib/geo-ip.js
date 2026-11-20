@@ -1,5 +1,5 @@
 import sql from "../config/db.js";
-import { clientIp } from "./rate-limit.js";
+
 
 const GEO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_MEM_CACHE = 5000;
@@ -100,6 +100,7 @@ export async function lookupIpGeo(rawIp, { fetchImpl = fetch, db = sql, persist 
     try {
       const [row] = await db`
         SELECT country_code, country_name, region, city, isp, org, timezone
+        FROM geo_lookup_ip_cache(${ip})
       `;
       if (row) {
         const fromDb = {
@@ -127,6 +128,7 @@ export async function lookupIpGeo(rawIp, { fetchImpl = fetch, db = sql, persist 
 /** Kayıt anında IP, konum, User-Agent ve yönlendiren alan adını asenkron olarak işler. */
 export async function recordUserSignupGeo(userId, req, { db = sql, fetchImpl = fetch } = {}) {
   try {
+    const ip = normalizeIp(requestIp(req)) || "unknown";
     const ua = String(req?.get?.("user-agent") || req?.headers?.["user-agent"] || "").slice(0, 500) || null;
     const refHost = extractReferrerHost(req);
     const headerGeo = extractHeaderGeo(req?.headers);
@@ -173,6 +175,7 @@ export function trafficTelemetryMiddleware({ db = sql } = {}) {
       return next();
     }
     res.on("finish", () => {
+      const ip = normalizeIp(requestIp(req));
       if (!ip || ip === "unknown" || ip === "127.0.0.1" || ip === "::1") return;
       const headerGeo = extractHeaderGeo(req.headers);
       const cachedGeo = getMemGeo(ip);

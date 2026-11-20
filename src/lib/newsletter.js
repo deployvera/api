@@ -150,6 +150,13 @@ export async function cancelCampaign(id) {
   if (!row) throw new NewsletterError("CAMPAIGN_NOT_CANCELLABLE", 409);
 }
 
+export async function deleteCampaign(id) {
+  if (running.has(id)) throw new NewsletterError("CAMPAIGN_RUNNING", 409);
+  await sql`DELETE FROM newsletter_deliveries WHERE campaign_id = ${id}`;
+  const [row] = await sql`DELETE FROM newsletter_campaigns WHERE id = ${id} RETURNING id`;
+  if (!row) throw new NewsletterError("CAMPAIGN_NOT_FOUND", 404);
+}
+
 export async function unsubscribe(email) {
   await sql`SELECT newsletter_unsubscribe(${normalizeEmail(email)})`;
 }
