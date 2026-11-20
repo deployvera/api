@@ -19,7 +19,9 @@ export class ComposeRejectedError extends Error {
   }
 }
 
+/** Özellik bayrağı: varsayılan AÇIK; yalnız açık "false"/"0"/"off"/"no" kapatır. */
 export function composeDeploymentsEnabled(env = process.env) {
+  return !/^(?:false|0|off|no)$/i.test(String(env.COMPOSE_DEPLOYMENTS_ENABLED ?? "").trim());
 }
 
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.ya?ml$/;

@@ -17,7 +17,10 @@ const readerFor = (files, { sha = SHA, failHead = false } = {}) => async () => (
 const context = { userId: "u1", sourceProvider: "GITHUB", repoUrl: "https://github.com/a/b", branch: "main" };
 
 // bayrak: yalnız tam "true"
+assert.equal(composeDeploymentsEnabled({}), true);
 assert.equal(composeDeploymentsEnabled({ COMPOSE_DEPLOYMENTS_ENABLED: "false" }), false);
+assert.equal(composeDeploymentsEnabled({ COMPOSE_DEPLOYMENTS_ENABLED: "0" }), false);
+assert.equal(composeDeploymentsEnabled({ COMPOSE_DEPLOYMENTS_ENABLED: "off" }), false);
 assert.equal(composeDeploymentsEnabled({ COMPOSE_DEPLOYMENTS_ENABLED: " TRUE " }), true);
 
 // dosya adı: yalnız kök .yml/.yaml
