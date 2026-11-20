@@ -1962,7 +1962,6 @@ router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req,
   }
   await newsletter.unsubscribe(email);
   return res.json({ status: "Unsubscribed" });
-});
 
 
 // ------------------------------------------------------ katalog ve hizmetler ---
@@ -3758,6 +3757,18 @@ router.get("/deployments/:id/logs", requireAuth, requirePrivilegedAccountUnlock,
   try {
     const lines = Math.min(Number(req.query.lines) || 200, 1000);
     res.json({ status: "ok", logs: redactRuntimeLogs(await deploymentLogs(resourceUserId(req), req.params.id, lines)) });
+  } catch (error) {
+    deployErrorResponse(res, error);
+  }
+});
+
+router.get("/deployments/:id/traffic", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
+  try {
+    const days = Math.max(1, Math.min(Number(req.query.days) || 30, 90));
+    const [row] = await sql`
+      SELECT customer_deployment_traffic_report(${resourceUserId(req)}::uuid, ${req.params.id}::uuid, ${days}) AS traffic
+    `;
+    res.json({ status: "ok", traffic: row?.traffic ?? { days, total_requests: 0, unique_ips: 0, countries: [], daily: [] } });
   } catch (error) {
     deployErrorResponse(res, error);
   }

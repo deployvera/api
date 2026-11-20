@@ -436,6 +436,36 @@ export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
   const verificationDate = new Date(verifiedAt);
   const verified = Number.isNaN(verificationDate.getTime()) ? "Bilinmiyor"
     : verificationDate.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" });
+
+  const cc = String(user.signup_country_code || "").trim().toUpperCase();
+  const countryName = String(user.signup_country || user.country || "").trim();
+  const city = String(user.signup_city || user.city || "").trim();
+  const locationParts = [
+    cc && countryName ? `${cc} · ${countryName}` : (countryName || cc),
+    city && city !== "Bilinmiyor" ? city : "",
+  ].filter(Boolean);
+  const locationLabel = locationParts.length > 0 ? locationParts.join(" / ") : "Bilinmiyor";
+
+  const ip = String(user.signup_ip || "").trim();
+  const isp = String(user.signup_isp || "").trim();
+  const ipLabel = [ip, isp].filter(Boolean).join(" · ") || "Bilinmiyor";
+
+  const langCode = String(user.preferred_language || "").trim().toUpperCase() || "Belirtilmedi";
+
+  const src = String(user.source || "direct").trim();
+  const med = String(user.medium || "none").trim();
+  const refHost = String(user.referrer_host || "").trim();
+  const landing = String(user.landing_path || "").trim();
+  const campaign = String(user.campaign || "").trim();
+    ? `${refHost} (${src}${med && med !== "none" ? ` / ${med}` : ""})`
+    : src === "direct" && (!med || med === "none")
+      ? "Doğrudan (direct)"
+      : `${src}${med && med !== "none" ? ` / ${med}` : ""}`;
+  const originDetails = [
+    originMain,
+    landing ? `giriş: ${landing}` : "",
+  ].filter(Boolean).join(" · ");
+
   const title = "Yeni kullanıcı hesabı doğrulandı";
   const html = layout({
     lang: "tr",
@@ -710,6 +740,7 @@ ${panelUrl}
 
 }
 
+/** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
   const tr = lang !== "en";
     ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
     : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
@@ -768,33 +799,38 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
 }
 
   });
+    return { delivered: false };
+  }
+  return { delivered: true, messageId: info.messageId };
+}
 
   const html = layout({
+    theme,
+    lang,
     body: (c) => `
   });
 }
 
+  const panelUrl = `${PANEL}/clientarea/support/${ticket.id}`;
     return { delivered: false };
   }
-}
-
-    },
-    en: {
-    },
-    de: {
-    },
-    fr: {
-    },
-    },
-
-}
-
-    return { delivered: false };
-  }
+    ...senderHeaders(MANUAL_REPLY_TO_EMAIL), to, subject, text, html,
   });
   return { delivered: true };
 }
 
+/**
+ */
+
+
+}
+
+    return { delivered: false };
+  }
+  return { delivered: true };
+}
+
+/** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({

@@ -2938,6 +2938,11 @@ export async function syncStatus(userId, deploymentId) {
   }
   await confirmRuntimeFailure(null);
   if (coolify.applicationIsRunning(app)) {
+      await releaseBuildSlot(userId, deploymentId);
+        console.warn(`[deploy] askıdaki/karantinadaki çalışan kaynak durdurulamadı (${deploymentId}): ${error.message}`);
+      });
+      return updateStatus("STOPPED", { lastError: deployment.last_error });
+    }
     await releaseBuildSlot(userId, deploymentId);
     if (isService || build === "finished") await withUser(userId, (tx) => tx`
       UPDATE deployment_events SET status = 'FINISHED', finished_at = NOW()

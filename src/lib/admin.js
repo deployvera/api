@@ -201,6 +201,12 @@ export async function getUserGeoDetail(adminId, userId) {
 
 export async function audienceReport(adminId, days = 30) {
   const [row] = await sql`SELECT admin_audience_report(${adminId}, ${days}) AS report`;
+  return row?.report ?? { days, summary: {}, byCountry: [], byCity: [], bySource: [], recentRegistrations: [], recentRequests: [], projectTraffic: [] };
+}
+
+export async function deploymentTrafficReport(adminId, days = 30, deploymentId = null) {
+  const [row] = await sql`SELECT admin_deployment_traffic_report(${adminId}, ${days}, ${deploymentId}::uuid) AS report`;
+  return row?.report ?? { days, projects: [] };
 }
 
 export async function designPartnerPilotStatus() {

@@ -28,6 +28,16 @@ const registration = adminVerifiedUserTemplate({
     surname: "Lovelace",
     status: "ACTIVE",
     email_verified: true,
+    signup_country_code: "JP",
+    signup_country: "Japan",
+    signup_city: "Tokyo",
+    signup_ip: "203.0.113.42",
+    signup_isp: "NTT Communications",
+    preferred_language: "zh",
+    source: "referral",
+    medium: "forum",
+    referrer_host: "linux.do",
+    landing_path: "/zh/register",
   },
   registeredAt: "2026-09-09T12:00:00.000Z",
 });
@@ -35,6 +45,10 @@ const registration = adminVerifiedUserTemplate({
 assert.equal(registration.subject, "Yeni kullanıcı hesabı doğrulandı");
 assert.doesNotMatch(registration.html, /PENDING_VERIFICATION/);
 assert.match(registration.html, /Doğrulama zamanı/);
+assert.match(registration.html, /JP · Japan \/ Tokyo/);
+assert.match(registration.html, /203\.0\.113\.42 · NTT Communications/);
+assert.match(registration.html, /linux\.do \(referral \/ forum\)/);
+assert.match(registration.text, /Nereden geldi: linux\.do/);
 assert.match(registration.text, /new-user@example\.com/);
 assert.match(registration.html, /Ada &lt;script&gt; Lovelace/);
 assert.doesNotMatch(registration.html, /Ada <script>/);
