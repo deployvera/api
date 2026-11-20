@@ -795,12 +795,12 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   return { delivered: true };
 }
 
-/** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({
     severity: "danger",
     theme,
+    body: (c) => `
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
   });
   return { subject, text, html };

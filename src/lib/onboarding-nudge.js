@@ -52,6 +52,7 @@ export async function deliverOnboardingNudges({
         to: recipient.recipient_email,
         name: recipient.recipient_name,
         lang: recipient.recipient_language,
+        stage: recipient.recipient_stage || "none",
         senderName: config.senderName,
       });
       if (result?.delivered) outcome = "SENT";

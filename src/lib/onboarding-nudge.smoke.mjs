@@ -18,7 +18,36 @@ for (const bad of ["0", "4", "1441", "abc", "15.5"]) {
   assert.equal(onboardingNudgeConfig({ ONBOARDING_NUDGE_DELAY_MINUTES: bad }).delayMinutes, 15, `delay ${bad} falls back`);
 }
 
+const trNone = onboardingNudgeTemplate({ name: "Ayşe Yılmaz", lang: "tr", senderName: "Ada", stage: "none" });
+assert.match(trNone.text, /^Merhaba Ayşe,\n/);
+assert.match(trNone.text, /Ben Ada, DeployVera'nın kurucusuyum\./);
+assert.match(trNone.text, /kalıcı ücretsiz planı \(1 uygulama\) deneyebilir/);
+assert.doesNotMatch(trNone.text, /Yanıtlar doğrudan bana gelir/);
+assert.match(trNone.text, /\/docs\/tr\/quickstart/);
+assert.match(trNone.text, /bir kez gönderildi/);
+
+const trFree = onboardingNudgeTemplate({ name: "Ayşe", lang: "tr", senderName: "Ada Deniz Kaya", stage: "free" });
+assert.match(trFree.text, /Ben Ada, DeployVera/);
+
+const trPaid = onboardingNudgeTemplate({ name: "Ayşe", lang: "tr", senderName: "Ada", stage: "paid" });
+
+const enFallback = onboardingNudgeTemplate({ name: "", lang: "es", senderName: "Ada", stage: "none" });
+assert.match(enFallback.text, /^Hi,\n/);
+assert.match(enFallback.text, /I'm Ada, founder of DeployVera\./);
+assert.match(enFallback.text, /permanent free plan \(1 app included\)/);
+assert.match(enFallback.text, /\/docs\/en\/quickstart/);
+assert.match(enFallback.text, /sent once/);
+
+const enPaid = onboardingNudgeTemplate({ name: "Alex", lang: "en", senderName: "Ada", stage: "paid" });
+assert.match(enPaid.text, /^Hi Alex,\n/);
+assert.match(enPaid.text, /Your paid plan is active/);
+assert.match(enPaid.text, /connecting a repository/);
+
+const zh = onboardingNudgeTemplate({ name: "Wei", lang: "zh", senderName: "Ada", stage: "free" });
+const de = onboardingNudgeTemplate({ name: "Hans", lang: "de", senderName: "Ada", stage: "none" });
 assert.match(de.text, /Hallo Hans,\n/);
+const fr = onboardingNudgeTemplate({ name: "Claire", lang: "fr", senderName: "Ada", stage: "paid" });
+assert.match(fr.text, /Bonjour Claire,\n/);
 const hostile = onboardingNudgeTemplate({ name: "Eve\r\nBcc: x@example.test <b>", lang: "en", senderName: "Ada" });
 assert.match(hostile.text, /^Hi Eve,\n/, "only the first word of the name is used");
 }
@@ -34,6 +63,8 @@ function fakeDb(recipients) {
   return { db, calls };
 }
 const recipients = [
+  { recipient_id: "u1", recipient_email: "a@example.test", recipient_name: "Ayşe", recipient_language: "tr", recipient_stage: "free" },
+  { recipient_id: "u2", recipient_email: "b@example.test", recipient_name: "Bob", recipient_language: "en", recipient_stage: "paid" },
 ];
 const { db, calls } = fakeDb(recipients);
 const sends = [];
