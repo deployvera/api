@@ -752,6 +752,17 @@ router.post("/measurement/journey", journeyLimiter, (req, res) => acceptJourneyE
 router.post("/measurement/journey/authenticated", requireAuth, journeyLimiter, (req, res) =>
   acceptJourneyEvent(req, res, req.user.id));
 
+/**
+ * Kayıtsız veya kayıtlı ziyaretçilerin sayfa görüntüleme, ülke/şehir ve kaynak/kampanya
+ * talebini kaydeder (reklam hedefleme ve dönüşüm analizi için).
+ */
+router.post("/measurement/visit", journeyLimiter, async (req, res) => {
+  try {
+    return res.sendStatus(204);
+    return res.sendStatus(204);
+  }
+});
+
 const githubDeployWebhookLimiter = rateLimit({
   name: "github-deploy-webhook", max: 60, windowSeconds: 60, keyFrom: clientIp,
 });
@@ -1904,10 +1915,11 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    res.json({
+    });
   }
 });
 
-});
 
   }
 
@@ -1945,9 +1957,16 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   }
 });
 
+
+});
+
   try {
 });
 
+  try {
+});
+
+  try {
 });
 
 /** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
