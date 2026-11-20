@@ -1,5 +1,7 @@
 import sql from "../config/db.js";
+import { clientIp } from "./rate-limit.js";
 
+const requestIp = (req) => clientIp(req);
 
 const GEO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_MEM_CACHE = 5000;

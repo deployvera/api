@@ -52,9 +52,14 @@ const toUser = (id, row) => ({
   created_at: row.created_at,
 });
 
+import { clientIp } from "./rate-limit.js";
+
 /** İstek üstbilgilerinden cihaz bilgisi — oturum listesinde gösterilir. */
 export function deviceInfoFrom(req) {
   const userAgent = (req.headers["user-agent"] || "").slice(0, 300) || null;
+  // Doğrulanmış iç vekil (Traefik/HAProxy) ve Cloudflare kenar başlığından geçmiş gerçek IP'yi kullan.
+  const resolved = clientIp(req);
+  const ip = resolved && resolved !== "unknown" ? resolved : null;
   return { userAgent, ip };
 }
 
