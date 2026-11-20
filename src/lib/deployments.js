@@ -3090,6 +3090,17 @@ export async function getRuntimeDiagnosis(userId, deploymentId) {
 export async function logs(userId, deploymentId, lines = 200) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (!deployment.coolify_app_uuid || ["STOPPED", "FAILED", "QUEUED", "BUILDING"].includes(deployment.status)) {
+    return { logs: "" };
+  }
+  try {
+  } catch (error) {
+    const msg = String(error?.body?.message || error?.message || "").toLowerCase();
+    if (error?.status === 400 || error?.status === 404 || msg.includes("not running") || msg.includes("not found")) {
+      return { logs: "" };
+    }
+    throw error;
+  }
 }
 
 // ----------------------------------------------------------- derlemeler ---
