@@ -60,6 +60,9 @@ assert.equal(hasPaddleSubscriptionAccess({ status: "past_due" }, { revokeOnPastD
 
 // 4) Env fiyat eşlemesi ve müşteri portalı oturumu.
 const priceMap = envPaddlePriceMap({
+  PADDLE_PRICE_STARTER_PRODUCT_ID: "pro_1",
+  PADDLE_PRICE_STARTER_MONTHLY_ID: "pri_m1",
+  PADDLE_PRICE_STARTER_YEARLY_ID: "pri_y1",
 });
 assert.deepEqual(priceMap["container-basic"], {
   productId: "pro_1",

@@ -23,6 +23,9 @@ const env = {
   PADDLE_ENABLED: "true",
   PADDLE_ENV: "sandbox",
   PADDLE_WEBHOOK_SECRET: secret,
+  PADDLE_PRICE_STARTER_PRODUCT_ID: `pro_basic_${tag}`,
+  PADDLE_PRICE_STARTER_MONTHLY_ID: `pri_basic_m_${tag}`,
+  PADDLE_PRICE_STARTER_YEARLY_ID: `pri_basic_y_${tag}`,
 };
 
 function sign(raw) {
@@ -69,6 +72,7 @@ try {
       customer_id: cusId,
       status: "trialing",
       currency_code: "USD",
+      items: [{ price: { id: env.PADDLE_PRICE_STARTER_MONTHLY_ID, product_id: env.PADDLE_PRICE_STARTER_PRODUCT_ID, billing_cycle: { interval: "month" } } }],
       current_billing_period: { starts_at: t1, ends_at: "2026-11-27T12:00:00Z" },
       custom_data: { userId, planId: "container-basic", billingCycle: "MONTHLY", label: `Paddle Test ${tag}` },
     },
@@ -97,6 +101,7 @@ try {
       subscription_id: subId,
       currency_code: "USD",
       details: { totals: { subtotal: "0", tax: "0", grand_total: "0", currency_code: "USD" } },
+      items: [{ price: { id: env.PADDLE_PRICE_STARTER_MONTHLY_ID, product_id: env.PADDLE_PRICE_STARTER_PRODUCT_ID, billing_cycle: { interval: "month" } } }],
       billing_period: { starts_at: t1, ends_at: "2026-12-20T12:00:00Z" },
       custom_data: { userId, planId: "container-basic", billingCycle: "MONTHLY" },
     },
@@ -130,6 +135,7 @@ try {
       status: "active",
       currency_code: "USD",
       scheduled_change: { action: "cancel", effective_at: "2026-12-20T12:00:00Z" },
+      items: [{ price: { id: env.PADDLE_PRICE_STARTER_MONTHLY_ID, product_id: env.PADDLE_PRICE_STARTER_PRODUCT_ID } }],
       current_billing_period: { starts_at: t1, ends_at: "2026-12-20T12:00:00Z" },
     },
   });
@@ -165,6 +171,7 @@ try {
       customer_id: cusId,
       status: "canceled",
       currency_code: "USD",
+      items: [{ price: { id: env.PADDLE_PRICE_STARTER_MONTHLY_ID, product_id: env.PADDLE_PRICE_STARTER_PRODUCT_ID } }],
     },
   });
   const [svcAfterCancel] = await owner`SELECT status FROM services WHERE id = ${created.outcome.service_id}`;

@@ -83,6 +83,7 @@ export function envPaddlePriceMap(env = process.env) {
   }
   const aliases = [
     ["container-basic", "PADDLE_PRICE_BASIC"],
+    ["container-basic", "PADDLE_PRICE_STARTER"],
     ["container-standard", "PADDLE_PRICE_STANDARD"],
     ["container-pro", "PADDLE_PRICE_PRO"],
   ];
