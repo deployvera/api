@@ -2832,6 +2832,12 @@ function deployErrorResponse(res, error) {
   if (error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS") {
     return res.status(409).json({ status: "Deployment already in progress", code: "BUILD_IN_PROGRESS" });
   }
+  if (error.name === "CoolifyError" && error.code === "DEPLOYMENT_POLICY_BLOCKED") {
+    return res.status(422).json({ status: error.message, code: error.code, rule: error.rule });
+  }
+  if (error.name === "CoolifyError" && error.code === "DEPLOYMENT_SECURITY_SCAN_UNAVAILABLE") {
+    return res.status(503).json({ status: error.message, code: error.code });
+  }
   if (error instanceof ComposeRejectedError) {
     return res.status(422).json({ status: "Compose configuration rejected", code: "COMPOSE_INVALID", issues: error.issues });
   }

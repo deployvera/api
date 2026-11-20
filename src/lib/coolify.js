@@ -1,5 +1,6 @@
 import { applicationAccessSettings } from "./service-network.js";
 import { assertComposeDeployable, composeDeploymentsEnabled, ComposeRejectedError } from "./compose-guard.js";
+import { inspectRepositoryRisk, RepositoryRiskScanError } from "./repository-risk-policy.js";
 import { appsNoindexDomains, applicationDomains, sameDomainSet } from "./apps-noindex.js";
 import dotenv from "dotenv";
 
@@ -934,6 +935,7 @@ export const moveResource = (kind, uuid, environmentUuid) =>
     method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
   });
 
+/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
   uuid,
     method: "PATCH",
     body: {
@@ -1002,9 +1004,42 @@ export async function composeGate(uuid, application) {
     if (enforce) throw new ComposeRejectedError("COMPOSE_INVALID", [{ severity: "blocker", code: "compose_context_missing" }]);
     return;
   }
+  return assertComposeDeployable({
     userId: deployment.user_id, deployment, application: { ...application, uuid }, enforce,
     pinCommit: (sha) => setApplicationCommit(uuid, sha),
   });
+}
+
+/** Stop high-confidence open-proxy and hidden remote-command-agent projects before Coolify builds them. */
+export async function repositoryRiskGate(uuid, application, validatedSha = null) {
+  try {
+    // Platform-owned infrastructure has no customer deployment context and is outside this gate.
+    if (!deployment) return { skipped: true };
+      userId: deployment.user_id,
+      sourceProvider: deployment.source_provider,
+      repoUrl: deployment.repo_url,
+      branch: application?.git_branch || deployment.branch,
+    });
+    if (validatedSha && result.sha !== validatedSha) {
+      // Compose validation and risk inspection must refer to the same immutable tree.
+      throw new RepositoryRiskScanError();
+    }
+    if (result.finding) {
+      const error = new CoolifyError(422, result.finding.message);
+      error.code = "DEPLOYMENT_POLICY_BLOCKED";
+      error.rule = result.finding.code;
+      throw error;
+    }
+    return result;
+  } catch (error) {
+    if (error?.code === "DEPLOYMENT_POLICY_BLOCKED") throw error;
+    const unavailable = new CoolifyError(
+      503,
+      "Depo güvenlik denetimi tamamlanamadı; doğrulama sağlanana kadar yayın durduruldu.",
+    );
+    unavailable.code = "DEPLOYMENT_SECURITY_SCAN_UNAVAILABLE";
+    throw unavailable;
+  }
 }
 
 export async function startApplication(uuid) {
@@ -1174,6 +1209,9 @@ export async function triggerDeploy(uuid, { force = false, source = "MANUAL", br
       return { deployments: [], ignored: true, reason: "BRANCH_MISMATCH" };
     }
   }
+  // Compose validation and risk screening run against a commit pinned before Coolify starts.
+  application ??= await getApplication(uuid);
+  const composeResult = await composeGate(uuid, application);
   // Coolify owns per-application ordering. Forward a second request so a new
   // commit can wait in its queue instead of returning a panel-side conflict.
   // Temporary platform policy: managed builds always retain reusable layers.

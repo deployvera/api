@@ -263,6 +263,8 @@ const toCommit = (entry) => ({
 });
 
 /** Bağlı GitLab projesinin dal geçmişindeki son commit'leri döndürür. */
+export async function listRepositoryCommits(userId, projectId, branch, limit = 50, publicRepository = false) {
+  const token = publicRepository ? null : (await validToken(userId)).token;
   const query = new URLSearchParams({
     ref_name: String(branch || "main"),
     per_page: String(Math.min(100, Math.max(1, Number(limit) || 50))),
