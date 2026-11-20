@@ -101,6 +101,8 @@ assert.equal(fetchedDiscount.times_used, 3);
 
 const founderActive = await getPaddleFounderOffer({
   env: { PADDLE_ENABLED: "true", PADDLE_ENV: "live", PADDLE_API_KEY: "k", PADDLE_CLIENT_TOKEN: "t", PADDLE_FOUNDER_DISCOUNT_ID: "dsc_test_1" },
+  db: null,
+  founderOfferFn: async () => ({ total: 10, claimed: 0, remaining: 10, discount_percent: 50 }),
   getDiscountFn: async () => ({ id: "dsc_test_1", status: "active", enabled_for_checkout: true, type: "percentage", amount: "50", usage_limit: 10, times_used: 4 }),
 });
 assert.deepEqual(founderActive, {
@@ -115,6 +117,8 @@ assert.deepEqual(founderActive, {
 
 const founderFull = await getPaddleFounderOffer({
   env: { PADDLE_ENABLED: "true", PADDLE_ENV: "live", PADDLE_API_KEY: "k", PADDLE_CLIENT_TOKEN: "t", PADDLE_FOUNDER_DISCOUNT_ID: "dsc_test_1" },
+  db: null,
+  founderOfferFn: async () => ({ total: 10, claimed: 0, remaining: 10, discount_percent: 50 }),
   getDiscountFn: async () => ({ id: "dsc_test_1", status: "active", enabled_for_checkout: true, type: "percentage", amount: "50", usage_limit: 10, times_used: 10 }),
 });
 assert.equal(founderFull.active, false);

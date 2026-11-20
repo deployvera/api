@@ -42,8 +42,11 @@ export async function getPaddleFounderOffer({
   env = process.env,
   db = sql,
   getDiscountFn = getDiscount,
+  founderOfferFn = null,
   nowMs = Date.now(),
 } = {}) {
+  const fetchDbOffer = founderOfferFn ?? (db ? founderOfferStatus : null);
+  const dbOffer = fetchDbOffer ? await fetchDbOffer().catch(() => null) : null;
   const dbTotal = Number(dbOffer?.total ?? 10);
   const dbClaimed = Number(dbOffer?.claimed ?? 0);
   const dbRemaining = Number(dbOffer?.remaining ?? Math.max(0, dbTotal - dbClaimed));

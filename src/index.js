@@ -505,6 +505,7 @@ app.get(/^\/api\/connector\/git\/repo\.git\/(.+)$/, async (req, res) => {
 app.use(/^\/api\/deployments\/[^/]+\/workspace$/, requireAuth, express.json({limit:"8mb"}));
 app.use(express.json({ limit: "64kb" }));
 app.use(userActivityMiddleware);
+app.use(trafficTelemetryMiddleware());
 // Sunucu/sağlayıcı hata kodlarını (5xx) kullanıcıya yanıt verilirken yöneticiye de gönder. Bildirim
 // aynı isteğin hata yanıtından tetiklenir; tekrar deneme zamanlayıcısına bağlı
 // değildir ve e-postaya ham sağlayıcı metni/secret eklenmez.
@@ -1920,7 +1921,6 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
 
   try {
 });
-
 
 });
 

@@ -186,6 +186,23 @@ export const counts = async () => {
 export const listUsers = ({ limit = 50, offset = 0, search = null, scope = "VERIFIED" } = {}) =>
   sql`SELECT * FROM admin_list_users(${limit}, ${offset}, ${search}, ${scope})`;
 
+export async function listUsersGeoMap(adminId, userIds = []) {
+  const ids = Array.isArray(userIds) ? userIds.filter(Boolean) : [];
+  if (!adminId || ids.length === 0) return new Map();
+  const rows = await sql`SELECT * FROM admin_users_geo_map(${adminId}, ${sql.array(ids, 2950)})`;
+  return new Map(rows.map((r) => [r.user_id, r]));
+}
+
+export async function getUserGeoDetail(adminId, userId) {
+  if (!adminId || !userId) return null;
+  const [row] = await sql`SELECT admin_user_geo_detail(${adminId}, ${userId}) AS detail`;
+  return row?.detail ?? null;
+}
+
+export async function audienceReport(adminId, days = 30) {
+  const [row] = await sql`SELECT admin_audience_report(${adminId}, ${days}) AS report`;
+}
+
 export async function designPartnerPilotStatus() {
   const [row] = await sql`SELECT * FROM design_partner_pilot_status()`;
   return row ?? { total: 3, claimed: 0, remaining: 3 };
