@@ -13,6 +13,7 @@
     "test:domains": "node src/lib/domain-registrations.smoke.mjs && node src/lib/domain-registrations.integration.mjs",
     "test:account-domains": "node src/lib/account-domains.smoke.mjs && node src/lib/account-domains.integration.mjs",
     "test:iyzico": "node src/lib/iyzico.smoke.mjs",
+    "test:paddle": "node src/lib/paddle.smoke.mjs && node src/lib/paddle-billing.integration.mjs",
     "test:payments": "node src/lib/payment-lifecycle.integration.mjs",
     "test:founder": "node src/lib/founder-offer.smoke.mjs",
     "test:runtime-env": "node src/lib/environment-scope.smoke.mjs && node src/lib/environment-mutation.smoke.mjs",

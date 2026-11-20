@@ -322,6 +322,9 @@ export async function updatePlan(planId, input) {
   });
 }
 
+export async function setPlanPaddle(adminId, planId, { productId = null, monthlyPriceId = null, yearlyPriceId = null } = {}) {
+}
+
 export async function setServiceStatus(serviceId, status) {
   const [service] = await sql`SELECT * FROM admin_set_service_status(${serviceId}, ${status})`;
   return service;

@@ -31,6 +31,7 @@ export function listPlans({ category = null, includeUnavailable = false, currenc
            CASE WHEN ${currency}='USD' THEN monthly_price_usd WHEN ${currency}='EUR' THEN monthly_price_eur ELSE monthly_price END AS monthly_price,
            CASE WHEN ${currency}='USD' THEN yearly_price_usd WHEN ${currency}='EUR' THEN yearly_price_eur ELSE yearly_price END AS yearly_price,
            ${currency}::text AS currency,
+           paddle_product_id, paddle_monthly_price_id, paddle_yearly_price_id
     FROM plans
     WHERE (${includeUnavailable} OR active = true)
       AND (${category}::text IS NULL OR category = ${category})

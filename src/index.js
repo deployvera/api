@@ -124,6 +124,13 @@ import {
 } from "./lib/invoices.js";
 import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
+  createPaddlePortalUrl,
+  getPaddleClientConfig,
+  PaddleError,
+  PaddleWebhookAuthError,
+  preparePaddleCheckout,
+  processPaddleWebhook,
+} from "./lib/paddle-billing.js";
 import {
   AccountDomainError,
   listAccountDomains,
@@ -362,6 +369,7 @@ app.use((req, res, next) => {
 app.use("/api/webhooks/github/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use("/api/webhooks/gitlab/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use("/api/webhooks/gitea/deploy", express.raw({ type: "application/json", limit: "1mb" }));
+app.use("/api/payments/paddle/webhook", express.raw({ type: "application/json", limit: "1mb" }));
 
 // Git smart HTTP: read-only, repository-scoped credentials; PAT stays in the API.
 const giteaCloneLimiter = rateLimit({ name: "gitea-clone", max: 300, windowSeconds: 60, keyFrom: clientIp });
@@ -1911,11 +1919,12 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   }
 });
 
+
+
   try {
+
 });
 
-
-  try {
 });
 
 /** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
@@ -1960,27 +1969,7 @@ router.get("/plans", async (req, res) => {
       }),
       founderOfferStatus(),
     ]);
-    res.json({ status: "ok", plans, founderOffer });
-  } catch (error) {
-    if(error instanceof OrderError) return res.status(400).json({code:error.code});
-    res.status(500).json({ status: "Error listing plans", error: error.message });
-  }
 });
-
-/** Kullanıcının hizmetleri. Satırları RLS sınırlıyor. */
-// Resolve only an authorized resource owner; authentication/MFA/audit keep the real actor.
-router.use(makeSharedServiceMiddleware({authenticate:requireAuth,resolve:async(actor,kind,id,method)=>{
- const [row]=await withUser(actor,tx=>tx`SELECT shared_resource_owner(${kind},${id}::uuid,${method}) AS owner`);
-}}));
-
-// Derinlemesine savunma: erişim jetonu rota eşleşmesinden sonra da yalnız KENDİ kaynak kimliğine dokunabilir.
-const resolveSharedOwner = async (actor, kind, id, method) => {
- const [row]=await withUser(actor,tx=>tx`SELECT shared_resource_owner(${kind},${id}::uuid,${method}) AS owner`);
- return row?.owner??null;
-};
-const tokenResourceGuard = makeTokenResourceGuard({ authenticate: requireAuth, resolve: resolveSharedOwner });
-router.param("id", tokenResourceGuard);
-router.param("deploymentId", tokenResourceGuard);
 
 router.get("/services", requireAuth, async (req, res) => {
   try {
@@ -2223,6 +2212,10 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
     res.status(500).json({ status: "Error creating service", error: error.message });
   }
 });
+
+// ------------------------------------------------------------- faturalar ---
+
+
 
 /**
  * Ödemeyi BAŞLATIR — artık doğrudan ONAYLAMIYOR.
@@ -2496,6 +2489,77 @@ router.post("/payments/iyzico/webhook", paymentWebhookLimiter, async (req, res) 
     return res.status(503).json({ status: "Webhook processing deferred", code: "WEBHOOK_RETRY" });
   }
   return res.sendStatus(200);
+});
+
+// ------------------------------------------------------------------ Paddle ---
+
+router.get("/payments/paddle/config", async (_req, res) => {
+  try {
+    res.json(await getPaddleClientConfig());
+  } catch (error) {
+    if (error instanceof PaddleError) {
+      return res.status(503).json({ status: error.message, code: error.code });
+    }
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+    const checkout = await preparePaddleCheckout(resourceUserId(req), {
+      planId,
+      billingCycle,
+      invoiceId,
+      agreementsAccepted: agreementsAccepted === true,
+      label,
+    });
+    recordServerJourney(req.user.id, "payment", "attempted");
+    res.json({ status: "ok", checkout });
+  } catch (error) {
+    if (error instanceof PaddleError) {
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+router.post("/payments/paddle/portal", requireAuth, paymentStartLimiter, async (req, res) => {
+  try {
+    const session = await createPaddlePortalUrl(resourceUserId(req));
+    res.json({ status: "ok", url: session.url });
+  } catch (error) {
+    if (error instanceof PaddleError) {
+      const status = error.code === "PADDLE_CUSTOMER_NOT_FOUND"
+        ? 404
+        : ["PADDLE_NOT_CONFIGURED", "PADDLE_ENV_INVALID", "PADDLE_PORTAL_UNAVAILABLE", "PADDLE_UNAVAILABLE"].includes(error.code)
+          ? 503
+          : 400;
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+router.post("/payments/paddle/webhook", paymentWebhookLimiter, async (req, res) => {
+  const signature = req.get("paddle-signature") || req.get("Paddle-Signature") || "";
+  try {
+    const result = await processPaddleWebhook(
+      { rawBody: req.body, signature },
+      {
+      },
+    );
+    return res.status(200).json({ status: "ok", ...result });
+  } catch (error) {
+    if (error instanceof PaddleWebhookAuthError) {
+      console.warn(`[paddle] webhook imza doğrulaması reddedildi: ${error.code}`);
+      return res.status(401).json({ status: error.message, code: error.code });
+    }
+    if (error instanceof PaddleError && error.code === "PADDLE_PAYLOAD_INVALID") {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error(`[paddle] webhook işlenemedi: ${error?.message ?? error}`);
+    // 2xx dönülmez: Paddle teslimatı yeniden dener.
+    return res.status(503).json({ status: "Webhook processing deferred", code: "WEBHOOK_RETRY" });
+  }
 });
 
 /** Ayrı Veritabanları ekranındaki bütün harici bağlantılar. */
