@@ -1,9 +1,11 @@
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
+import { findPlan, founderOfferStatus } from "./services.js";
 import {
   amountFromLowestDenomination,
   createCustomerPortalSession,
   envPaddlePriceMap,
+  getDiscount,
   isPaddleConfigured,
   isPaddleEnabled,
   paddleEnvironment,
@@ -13,6 +15,110 @@ import {
 } from "./paddle.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FOUNDER_CACHE_TTL_MS = 15_000;
+let founderCache = { key: "", expiresAt: 0, value: null };
+
+export function invalidatePaddleFounderCache() {
+  founderCache = { key: "", expiresAt: 0, value: null };
+}
+
+async function resolveFounderDiscountId({ env = process.env, db = sql } = {}) {
+  const fromEnv = String(env.PADDLE_FOUNDER_DISCOUNT_ID ?? "").trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const [row] = await db`SELECT paddle_founder_discount_id() AS discount_id`;
+    const fromDb = String(row?.discount_id ?? "").trim();
+    return fromDb || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Kurucu indiriminin canlı kontenjanını Paddle API (`/discounts/:id`) ve
+ * yerel veritabanı (`founder_offer_status()`) üzerinden hesaplar.
+ */
+export async function getPaddleFounderOffer({
+  env = process.env,
+  db = sql,
+  getDiscountFn = getDiscount,
+  nowMs = Date.now(),
+} = {}) {
+  const dbTotal = Number(dbOffer?.total ?? 10);
+  const dbClaimed = Number(dbOffer?.claimed ?? 0);
+  const dbRemaining = Number(dbOffer?.remaining ?? Math.max(0, dbTotal - dbClaimed));
+  const dbPercent = Number(dbOffer?.discount_percent ?? 50);
+
+  if (!isPaddleConfigured(env)) {
+    return {
+      active: dbRemaining > 0 && dbPercent > 0,
+      discountId: null,
+      discountPercent: dbPercent,
+      total: dbTotal,
+      claimed: dbClaimed,
+      remaining: dbRemaining,
+      source: "db",
+    };
+  }
+
+  const discountId = await resolveFounderDiscountId({ env, db });
+  if (!discountId) {
+    return {
+      active: false,
+      discountId: null,
+      discountPercent: dbPercent,
+      total: dbTotal,
+      claimed: dbClaimed,
+      remaining: dbRemaining,
+      source: "db",
+    };
+  }
+
+  const cacheKey = `${paddleEnvironment(env)}:${discountId}`;
+  if (getDiscountFn === getDiscount && founderCache.key === cacheKey && founderCache.expiresAt > nowMs && founderCache.value) {
+    return founderCache.value;
+  }
+
+  try {
+    const discount = await getDiscountFn(discountId, { env });
+    const usageLimitRaw = Number(discount?.usage_limit);
+    const total = Number.isFinite(usageLimitRaw) && usageLimitRaw > 0 ? usageLimitRaw : dbTotal;
+    const timesUsedRaw = Number(discount?.times_used);
+    const claimed = Number.isFinite(timesUsedRaw) && timesUsedRaw >= 0 ? timesUsedRaw : 0;
+    const remaining = Math.max(0, total - claimed);
+    const discountPercent = discount?.type === "percentage"
+      ? Number(discount?.amount || dbPercent)
+      : dbPercent;
+    const active = String(discount?.status || "").toLowerCase() === "active"
+      && discount?.enabled_for_checkout === true
+      && remaining > 0
+      && discountPercent > 0;
+
+    const value = {
+      active,
+      discountId: active ? discountId : null,
+      discountPercent,
+      total,
+      claimed,
+      remaining,
+      source: "paddle",
+    };
+    if (getDiscountFn === getDiscount) {
+      founderCache = { key: cacheKey, expiresAt: nowMs + FOUNDER_CACHE_TTL_MS, value };
+    }
+    return value;
+  } catch {
+    return {
+      active: false,
+      discountId: null,
+      discountPercent: dbPercent,
+      total: dbTotal,
+      claimed: dbClaimed,
+      remaining: dbRemaining,
+      source: "db",
+    };
+  }
+}
 
 /**
  * Paddle aboneliği o anda ücretli erişim hakkı veriyor mu?
@@ -59,6 +165,7 @@ export async function getPaddleClientConfig({ env = process.env, db = sql } = {}
     };
   }).filter((item) => item.monthlyPriceId || item.yearlyPriceId);
 
+  const founderOffer = await getPaddleFounderOffer({ env, db });
 }
 
 export async function preparePaddleCheckout(
@@ -125,6 +232,7 @@ export async function preparePaddleCheckout(
     priceId,
     planId: plan.id,
     billingCycle: resolvedCycle,
+    discountId,
     customerId: customerRow?.customer_id || null,
     customerEmail: userRow?.email || null,
     successUrl,
@@ -275,6 +383,7 @@ export async function processPaddleWebhook(
           stopDbs(outcome.user_id, outcome.service_id),
         ]);
       }
+      invalidatePaddleFounderCache();
       return { handled: true, eventId, eventType, outcome };
     }
 
@@ -307,6 +416,9 @@ export async function processPaddleWebhook(
           ${parseIsoTimestamp(data?.billing_period?.ends_at)}::timestamptz,
         )
       `;
+      invalidatePaddleFounderCache();
+        await db`SELECT claim_founder_discount(${outcome.user_id}::uuid)`.catch(() => {});
+      }
       if (outcome?.newly_paid && outcome?.user_id && onPaymentCompleted) {
           logger.warn(`[paddle] ödeme sonrası bildirim/ölçüm hatası: ${err?.message ?? err}`);
         }

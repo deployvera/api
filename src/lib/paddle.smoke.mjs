@@ -5,6 +5,7 @@ import {
   amountFromLowestDenomination,
   createCustomerPortalSession,
   envPaddlePriceMap,
+  getDiscount,
   paddleApiBaseUrl,
   paddleEnvironment,
   PaddleError,
@@ -88,5 +89,36 @@ assert.throws(() => paddleEnvironment({}), PaddleError);
 const rawMount = indexSource.indexOf('app.use("/api/payments/paddle/webhook", express.raw(');
 const jsonMount = indexSource.indexOf("app.use(express.json(");
 assert.ok(rawMount > 0 && jsonMount > 0 && rawMount < jsonMount, "Paddle webhook raw parser must precede express.json()");
+
+// 6) Kurucu indirim sayacı ve getDiscount isteği.
+const fetchedDiscount = await getDiscount("dsc_test_1", {
+  env: { PADDLE_ENV: "live", PADDLE_API_KEY: "pdl_live_key" },
+  fetchImpl: async () => new Response(JSON.stringify({
+    data: { id: "dsc_test_1", status: "active", enabled_for_checkout: true, type: "percentage", amount: "50", usage_limit: 10, times_used: 3 },
+  }), { status: 200 }),
+});
+assert.equal(fetchedDiscount.times_used, 3);
+
+const founderActive = await getPaddleFounderOffer({
+  env: { PADDLE_ENABLED: "true", PADDLE_ENV: "live", PADDLE_API_KEY: "k", PADDLE_CLIENT_TOKEN: "t", PADDLE_FOUNDER_DISCOUNT_ID: "dsc_test_1" },
+  getDiscountFn: async () => ({ id: "dsc_test_1", status: "active", enabled_for_checkout: true, type: "percentage", amount: "50", usage_limit: 10, times_used: 4 }),
+});
+assert.deepEqual(founderActive, {
+  active: true,
+  discountId: "dsc_test_1",
+  discountPercent: 50,
+  total: 10,
+  claimed: 4,
+  remaining: 6,
+  source: "paddle",
+});
+
+const founderFull = await getPaddleFounderOffer({
+  env: { PADDLE_ENABLED: "true", PADDLE_ENV: "live", PADDLE_API_KEY: "k", PADDLE_CLIENT_TOKEN: "t", PADDLE_FOUNDER_DISCOUNT_ID: "dsc_test_1" },
+  getDiscountFn: async () => ({ id: "dsc_test_1", status: "active", enabled_for_checkout: true, type: "percentage", amount: "50", usage_limit: 10, times_used: 10 }),
+});
+assert.equal(founderFull.active, false);
+assert.equal(founderFull.remaining, 0);
+assert.equal(founderFull.discountId, null);
 
 console.log("paddle smoke ok");

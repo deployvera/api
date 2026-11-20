@@ -126,6 +126,7 @@ import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
   createPaddlePortalUrl,
   getPaddleClientConfig,
+  getPaddleFounderOffer,
   PaddleError,
   PaddleWebhookAuthError,
   preparePaddleCheckout,
@@ -1958,13 +1959,21 @@ router.get("/plans", async (req, res) => {
     // gösterilebilir. Sipariş ucu yine `active=true` şartıyla plan bulur;
     // yani vitrindeki “Yakında” kartı API çağrısı değiştirilerek satın alınamaz.
     const includeUnavailable = Boolean(category && req.query.includeUnavailable === "true");
+    const [plans, dbFounderOffer, paddleFounderOffer] = await Promise.all([
       listPlans({
         category,
         includeUnavailable,
         currency: String(req.query.currency || "TRY").toUpperCase(),
       }),
       founderOfferStatus(),
+      getPaddleFounderOffer().catch(() => null),
     ]);
+    const founderOffer = paddleFounderOffer?.source === "paddle"
+      ? {
+          total: paddleFounderOffer.total,
+          claimed: paddleFounderOffer.claimed,
+        }
+      : dbFounderOffer;
 });
 
 router.get("/services", requireAuth, async (req, res) => {

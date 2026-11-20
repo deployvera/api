@@ -213,6 +213,12 @@ export function amountFromLowestDenomination(rawAmount, currencyCode = "USD") {
   }
 }
 
+export async function getDiscount(discountId, options = {}) {
+  const id = String(discountId || "").trim();
+  if (!id) throw new PaddleError("PADDLE_DISCOUNT_REQUIRED", "Paddle indirim kimliği gerekli");
+  return paddleRequest(`/discounts/${encodeURIComponent(id)}`, options);
+}
+
 export async function createCustomerPortalSession(customerId, subscriptionIds = [], options = {}) {
   const id = String(customerId || "").trim();
   if (!id) throw new PaddleError("PADDLE_CUSTOMER_REQUIRED", "Paddle müşteri kimliği gerekli");
