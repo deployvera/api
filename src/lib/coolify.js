@@ -1,6 +1,7 @@
 import { applicationAccessSettings } from "./service-network.js";
 import { assertComposeDeployable, composeDeploymentsEnabled, ComposeRejectedError } from "./compose-guard.js";
 import { inspectRepositoryRisk, RepositoryRiskScanError } from "./repository-risk-policy.js";
+import { notifyAdminDeploymentRiskOnce } from "./deployment-risk-notification.js";
 import { appsNoindexDomains, applicationDomains, sameDomainSet } from "./apps-noindex.js";
 import dotenv from "dotenv";
 
@@ -935,7 +936,6 @@ export const moveResource = (kind, uuid, environmentUuid) =>
     method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
   });
 
-/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
   uuid,
     method: "PATCH",
     body: {
@@ -1012,7 +1012,9 @@ export async function composeGate(uuid, application) {
 
 /** Stop high-confidence open-proxy and hidden remote-command-agent projects before Coolify builds them. */
 export async function repositoryRiskGate(uuid, application, validatedSha = null) {
+  let deployment = null;
   try {
+    deployment = composeContextResolver ? await composeContextResolver(uuid) : null;
     // Platform-owned infrastructure has no customer deployment context and is outside this gate.
     if (!deployment) return { skipped: true };
       userId: deployment.user_id,
@@ -1025,6 +1027,12 @@ export async function repositoryRiskGate(uuid, application, validatedSha = null)
       throw new RepositoryRiskScanError();
     }
     if (result.finding) {
+      await notifyAdminDeploymentRiskOnce({
+        deployment: { id: deployment.id, name: application?.name || application?.git_repository || "Uygulama" },
+        finding: result.finding,
+        sha: result.sha,
+        source: "deploy",
+      });
       const error = new CoolifyError(422, result.finding.message);
       error.code = "DEPLOYMENT_POLICY_BLOCKED";
       error.rule = result.finding.code;
@@ -1033,6 +1041,8 @@ export async function repositoryRiskGate(uuid, application, validatedSha = null)
     return result;
   } catch (error) {
     if (error?.code === "DEPLOYMENT_POLICY_BLOCKED") throw error;
+    const providerName = String(error?.causeCode || error?.code || "UNKNOWN").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
+    const providerLabel = String(deployment?.source_provider || "UNKNOWN").replace(/[^A-Z0-9_]/gi, "").slice(0, 16);
     const unavailable = new CoolifyError(
       503,
       "Depo güvenlik denetimi tamamlanamadı; doğrulama sağlanana kadar yayın durduruldu.",

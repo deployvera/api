@@ -84,6 +84,7 @@ import {
 } from "./lib/cookies.js";
 
 import { runExclusiveTick } from "./lib/tick-lock.js";
+import { scanLiveDeploymentRisks } from "./lib/deployment-risk-monitor.js";
 import { rateLimit, clientIp, ipAndEmail, normalizedEmail, bodyToken } from "./lib/rate-limit.js";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
@@ -1912,8 +1913,8 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   try {
 });
 
-  try {
 
+  try {
 });
 
 /** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
@@ -2221,10 +2222,6 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
     res.status(500).json({ status: "Error creating service", error: error.message });
   }
 });
-
-// ------------------------------------------------------------- faturalar ---
-
-
 
 /**
  * Ödemeyi BAŞLATIR — artık doğrudan ONAYLAMIYOR.
@@ -4132,6 +4129,36 @@ function scheduleDeploymentMonitor() {
   setInterval(() => void run(), DEPLOYMENT_MONITOR_INTERVAL_MS);
 }
 
+const DEPLOYMENT_RISK_SCAN_ENABLED = process.env.DEPLOYMENT_RISK_SCAN_ENABLED !== "false";
+const deploymentRiskScanInterval = Number(process.env.DEPLOYMENT_RISK_SCAN_INTERVAL_MS || 6 * 60 * 60 * 1000);
+const DEPLOYMENT_RISK_SCAN_INTERVAL_MS = Number.isFinite(deploymentRiskScanInterval)
+  ? Math.max(60 * 60 * 1000, deploymentRiskScanInterval)
+  : 6 * 60 * 60 * 1000;
+
+function scheduleDeploymentRiskMonitor() {
+  if (!DEPLOYMENT_RISK_SCAN_ENABLED) {
+    console.log("[deployment-risk] periyodik tarama kapalı (DEPLOYMENT_RISK_SCAN_ENABLED=false)");
+    return;
+  }
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runExclusiveTick(redisClient, "deployment-risk-monitor", DEPLOYMENT_RISK_SCAN_INTERVAL_MS, async () => {
+        const result = await scanLiveDeploymentRisks();
+        console.info(`[deployment-risk] owners=${result.owners} checked=${result.checked} findings=${result.findings} unavailable=${result.unavailable}`);
+      });
+    } catch (error) {
+      console.error(`[deployment-risk] periyodik tarama başarısız: ${error.message}`);
+    } finally {
+      running = false;
+    }
+  };
+  void run();
+  setInterval(() => void run(), DEPLOYMENT_RISK_SCAN_INTERVAL_MS).unref();
+}
+
 const RESOURCE_RECONCILE_INTERVAL_MS = Math.max(
   60 * 60 * 1000,
   Number(process.env.RESOURCE_RECONCILE_INTERVAL_MS || 6 * 60 * 60 * 1000),
@@ -4289,6 +4316,7 @@ app.use((error, _req, res, next) => {
   scheduleVeyraInternalTokenPurge();
   adminPush.scheduleAdminPush();
   scheduleDeploymentMonitor();
+  scheduleDeploymentRiskMonitor();
   scheduleDeploymentResourceReconciler();
   scheduleAutoDeployRecovery();
 });

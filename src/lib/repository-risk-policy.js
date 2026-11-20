@@ -2,6 +2,7 @@ export class RepositoryRiskScanError extends Error {
     super(code === "DEPLOYMENT_RISK_BLOCKED" ? code : "DEPLOYMENT_SECURITY_SCAN_UNAVAILABLE");
     this.name = "RepositoryRiskScanError";
     this.code = code;
+    this.causeCode = /^[A-Z0-9_]{1,80}$/.test(String(causeCode || "")) ? String(causeCode) : null;
   }
 }
 

@@ -822,6 +822,21 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
 
 export const sendAdminDeploymentFailureMail = (options) =>
 
+/** High-confidence repository abuse finding; never include source files, logs, or credentials. */
+  const name = String(deployment?.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+  const id = String(deployment?.id || "").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 80);
+  const rule = String(finding?.code || "DEPLOYMENT_RISK").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
+  const reason = String(finding?.message || "Güvenlik politikası eşleşmesi").replace(/[\r\n<>]/g, " ").slice(0, 500);
+    <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(mode)}. Kaynak kodu ve günlükler bu e-postaya eklenmedi.</p>
+    <table role="presentation" style="width:100%;border-collapse:collapse;">
+    </table>
+    <p class="nb-muted" style="margin:18px 0;color:${c.muted};font-size:14px;line-height:1.6;">${escapeHtml(reason)}</p>
+    ${cta(adminUrl, "Yönetim panelinde incele")}` });
+  return { subject, text, html };
+}
+
+export const sendAdminDeploymentRiskMail = (options) =>
+
 /** Havuz kilitleri için yöneticiye kod ve güvenli kaynak bağlamı gönderir; secret/log içermez. */
 export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, poolState, poolError, action }) {
   const safeCode = String(code || "UNKNOWN").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
