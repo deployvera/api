@@ -232,3 +232,55 @@ export async function createCustomerPortalSession(customerId, subscriptionIds = 
   if (!url) throw new PaddleError("PADDLE_PORTAL_UNAVAILABLE", "Müşteri portalı bağlantısı oluşturulamadı");
   return { id: data?.id || null, url };
 }
+
+const MAX_INVOICE_PDF_BYTES = 10 * 1024 * 1024;
+
+function pdfFilenameFromUrl(rawUrl, transactionId) {
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    const base = pathname.split("/").pop() || "";
+    const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, "");
+    if (cleaned.toLowerCase().endsWith(".pdf")) return cleaned;
+  } catch {
+    // URL ayrıştırılamazsa varsayılan dosya adına düş.
+  }
+  const safeId = String(transactionId || "invoice").replace(/[^a-zA-Z0-9_-]/g, "");
+  return `DeployVera-Invoice-${safeId}.pdf`;
+}
+
+/**
+ * Tamamlanan Paddle işlemi için resmi fatura PDF'ini indirir.
+ * Paddle PDF'i henüz oluşturmadıysa veya indirme başarısız olursa `null` döner.
+ */
+export async function getTransactionInvoicePdf(transactionId, options = {}) {
+  const id = String(transactionId || "").trim();
+  if (!id) return null;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  try {
+    const data = await paddleRequest(`/transactions/${encodeURIComponent(id)}/invoice`, {
+      ...options,
+      fetchImpl,
+    });
+    const url = typeof data?.url === "string" ? data.url.trim() : "";
+    if (!url) return null;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const pdfRes = await fetchImpl(url, { method: "GET", signal: controller.signal });
+      if (!pdfRes.ok) return null;
+      const buf = Buffer.from(await pdfRes.arrayBuffer());
+      if (buf.length === 0 || buf.length > MAX_INVOICE_PDF_BYTES) return null;
+      return {
+        filename: pdfFilenameFromUrl(url, id),
+        content: buf,
+        contentType: "application/pdf",
+        url,
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch {
+    return null;
+  }
+}

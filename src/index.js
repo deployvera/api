@@ -127,6 +127,7 @@ import {
   createPaddlePortalUrl,
   getPaddleClientConfig,
   getPaddleFounderOffer,
+  notifyPaddlePaymentCompleted,
   PaddleError,
   PaddleWebhookAuthError,
   preparePaddleCheckout,
@@ -1965,15 +1966,6 @@ router.get("/plans", async (req, res) => {
         includeUnavailable,
         currency: String(req.query.currency || "TRY").toUpperCase(),
       }),
-      founderOfferStatus(),
-      getPaddleFounderOffer().catch(() => null),
-    ]);
-    const founderOffer = paddleFounderOffer?.source === "paddle"
-      ? {
-          total: paddleFounderOffer.total,
-          claimed: paddleFounderOffer.claimed,
-        }
-      : dbFounderOffer;
 });
 
 router.get("/services", requireAuth, async (req, res) => {
@@ -2550,6 +2542,16 @@ router.post("/payments/paddle/webhook", paymentWebhookLimiter, async (req, res) 
     const result = await processPaddleWebhook(
       { rawBody: req.body, signature },
       {
+        onPaymentCompleted: ({ user_id, invoice_id, transactionId }) => {
+          recordServerJourney(user_id, "payment");
+          void notifyPaddlePaymentCompleted({
+            userId: user_id,
+            invoiceId: invoice_id,
+            transactionId,
+          }).catch((err) => {
+            console.warn(`[paddle] fatura e-postası gönderilemedi: ${err?.message ?? err}`);
+          });
+        },
       },
     );
     return res.status(200).json({ status: "ok", ...result });

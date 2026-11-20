@@ -664,9 +664,15 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
 }
 
 /** Ödeme alındı bildirimi. */
+export function paymentTemplate({ invoice, lang, theme, panelUrl, hasAttachment = false }) {
   const tr = lang !== "en";
     ? "Ödemeniz onaylandı ve hizmetiniz etkinleştirildi. Teşekkür ederiz."
     : "Your payment is confirmed and your service is active. Thank you.");
+  const attachmentNote = hasAttachment
+      : lang === "fr"
+        : tr
+          : "Your official PDF invoice is attached to this email.")
+    : null;
 
 
   const html = layout({
@@ -675,6 +681,7 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
     lang,
     body: (c) => `
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      ${attachmentNote ? `<p class="nb-muted" style="margin:0 0 20px;font-size:14px;line-height:1.5;color:${c.muted};">${escapeHtml(attachmentNote)}</p>` : ""}
       ${invoiceRows(c, invoice, lang)}
       ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
@@ -732,6 +739,14 @@ ${panelUrl}
 const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://localhost:5173").replace(/\/+$/, "");
 
   const panelUrl = `${PANEL}/clientarea/invoices/${invoice.id ?? ""}`;
+  const validAttachments = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
+  const { subject, text, html } = template({
+    invoice,
+    lang,
+    theme,
+    panelUrl,
+    hasAttachment: validAttachments.length > 0,
+  });
 
     return { delivered: false };
   }
@@ -741,6 +756,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
     subject,
     text,
     html,
+    ...(validAttachments.length > 0 ? { attachments: validAttachments } : {}),
 
   return { delivered: true };
 }
@@ -756,19 +772,17 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   const html = layout({
     body: (c) => `
   });
-}
-
-    ...senderHeaders(MANUAL_REPLY_TO_EMAIL), to, subject, text, html,
-  });
-  return { delivered: true };
-}
-
-/**
- */
 }
 
     return { delivered: false };
   }
+}
+
+}
+
+    return { delivered: false };
+  }
+  });
   return { delivered: true };
 }
 

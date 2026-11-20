@@ -1,11 +1,14 @@
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
+import { findInvoice } from "./invoices.js";
+import { sendPaymentMail } from "./mailer.js";
 import { findPlan, founderOfferStatus } from "./services.js";
 import {
   amountFromLowestDenomination,
   createCustomerPortalSession,
   envPaddlePriceMap,
   getDiscount,
+  getTransactionInvoicePdf,
   isPaddleConfigured,
   isPaddleEnabled,
   paddleEnvironment,
@@ -338,6 +341,8 @@ export async function processPaddleWebhook(
 
   try {
     const custom = normalizeCustomData(data);
+    // Yenileme ödemesi gecikirse (past_due) aksi açıkça belirtilmedikçe erişimi askıya al.
+    const revokeOnPastDue = String(env.PADDLE_REVOKE_ON_PAST_DUE ?? "true").trim().toLowerCase() !== "false";
 
     if (eventType === "customer.created" || eventType === "customer.updated") {
       const customerId = String(data?.id || "").trim();
@@ -424,6 +429,7 @@ export async function processPaddleWebhook(
         await db`SELECT claim_founder_discount(${outcome.user_id}::uuid)`.catch(() => {});
       }
       if (outcome?.newly_paid && outcome?.user_id && onPaymentCompleted) {
+        try { await onPaymentCompleted({ ...outcome, transactionId }); } catch (err) {
           logger.warn(`[paddle] ödeme sonrası bildirim/ölçüm hatası: ${err?.message ?? err}`);
         }
       }
@@ -436,6 +442,58 @@ export async function processPaddleWebhook(
     await db`SELECT paddle_release_webhook_event(${eventId})`.catch(() => {});
     throw error;
   }
+}
+
+const PDF_RETRY_DELAY_MS = 1500;
+
+/**
+ * Paddle üzerinden ilk veya yenileme ödemesi onaylandığında müşteriye
+ * "Ödemeniz alındı" e-postası ve mümkünse resmi Paddle PDF faturasını gönderir.
+ */
+export async function notifyPaddlePaymentCompleted(
+  { userId, invoiceId, transactionId } = {},
+  {
+    env = process.env,
+    findInv = findInvoice,
+    getPdf = getTransactionInvoicePdf,
+    sendMail = sendPaymentMail,
+    loadRecipient = async (uid) => {
+      const [row] = await withUser(uid, (tx) => tx`SELECT email, preferred_language FROM users WHERE id = ${uid}`);
+      return row ?? null;
+    },
+    retryDelayMs = PDF_RETRY_DELAY_MS,
+    logger = console,
+  } = {},
+) {
+  if (!userId || !invoiceId) return { delivered: false, reason: "missing-ids" };
+  const [invoice, recipient] = await Promise.all([
+    findInv(userId, invoiceId),
+    loadRecipient(userId),
+  ]);
+  if (!invoice || !recipient?.email) {
+    return { delivered: false, reason: !invoice ? "invoice-not-found" : "recipient-not-found" };
+  }
+
+  let pdf = transactionId ? await getPdf(transactionId, { env }) : null;
+  if (!pdf && transactionId && retryDelayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    pdf = await getPdf(transactionId, { env });
+  }
+
+  const attachments = pdf
+    ? [{ filename: pdf.filename, content: pdf.content, contentType: pdf.contentType || "application/pdf" }]
+    : undefined;
+
+  const result = await sendMail({
+    to: recipient.email,
+    invoice,
+    lang: recipient.preferred_language || "tr",
+    ...(attachments ? { attachments } : {}),
+  });
+  logger.log(
+    `[paddle] ödeme onay e-postası → ${recipient.email} · fatura ${invoice.number}${pdf ? ` · PDF ekli (${pdf.filename})` : " · PDF olmadan"}`,
+  );
+  return { ...result, invoiceNumber: invoice.number, hasPdf: Boolean(pdf) };
 }
 
 export { PaddleError, PaddleWebhookAuthError };

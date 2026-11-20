@@ -6,12 +6,19 @@ import {
   createCustomerPortalSession,
   envPaddlePriceMap,
   getDiscount,
+  getTransactionInvoicePdf,
   paddleApiBaseUrl,
   paddleEnvironment,
   PaddleError,
   PaddleWebhookAuthError,
   verifyWebhookSignature,
 } from "./paddle.js";
+import {
+  getPaddleFounderOffer,
+  hasPaddleSubscriptionAccess,
+  notifyPaddlePaymentCompleted,
+} from "./paddle-billing.js";
+import { paymentTemplate } from "./mailer.js";
 
 // 1) Ortam seçimi asla sessizce varsayılana düşmemeli.
 assert.throws(() => paddleEnvironment({}), { code: "PADDLE_ENV_INVALID" });
@@ -124,5 +131,81 @@ const founderFull = await getPaddleFounderOffer({
 assert.equal(founderFull.active, false);
 assert.equal(founderFull.remaining, 0);
 assert.equal(founderFull.discountId, null);
+
+// 7) Paddle fatura PDF'i indirme ve ödeme onay e-postası bildirimi.
+const pdfBytes = Buffer.from("%PDF-1.4\n%DeployVera test invoice\n%%EOF", "utf8");
+const pdfCalls = [];
+const downloadedPdf = await getTransactionInvoicePdf("txn_pdf_1", {
+  env: { PADDLE_ENV: "sandbox", PADDLE_API_KEY: "pdl_sdbx_key" },
+  fetchImpl: async (url) => {
+    pdfCalls.push(url);
+    if (url.endsWith("/transactions/txn_pdf_1/invoice")) {
+      return new Response(JSON.stringify({
+        data: { url: "https://s3.us-east-1.amazonaws.com/bucket/invoice_152830-10004_DeployVera.pdf?X-Amz-Signature=abc" },
+      }), { status: 200 });
+    }
+    return new Response(pdfBytes, { status: 200, headers: { "content-type": "application/pdf" } });
+  },
+});
+assert.equal(pdfCalls.length, 2);
+assert.equal(downloadedPdf.filename, "invoice_152830-10004_DeployVera.pdf");
+assert.equal(downloadedPdf.contentType, "application/pdf");
+assert.equal(downloadedPdf.content.toString("utf8"), pdfBytes.toString("utf8"));
+
+const missingPdf = await getTransactionInvoicePdf("txn_missing", {
+  env: { PADDLE_ENV: "sandbox", PADDLE_API_KEY: "pdl_sdbx_key" },
+  fetchImpl: async () => new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 }),
+});
+assert.equal(missingPdf, null);
+
+const tplWithPdf = paymentTemplate({
+  invoice: { id: "inv-1", number: "DV-2026-0099", total: 899.4, currency: "TRY" },
+  lang: "tr",
+  panelUrl: "https://deployvera.com/clientarea/invoices/inv-1",
+  hasAttachment: true,
+});
+
+let pdfAttempt = 0;
+const sentEmails = [];
+const notifyWithRetry = await notifyPaddlePaymentCompleted(
+  { userId: "user-1", invoiceId: "inv-1", transactionId: "txn_pdf_1" },
+  {
+    retryDelayMs: 1,
+    findInv: async () => ({ id: "inv-1", number: "DV-2026-0099", total: 899.4, currency: "TRY", status: "PAID" }),
+    loadRecipient: async () => ({ email: "customer@example.com", preferred_language: "tr" }),
+    getPdf: async () => {
+      pdfAttempt += 1;
+      return pdfAttempt === 1 ? null : downloadedPdf;
+    },
+    sendMail: async (opts) => {
+      sentEmails.push(opts);
+      return { delivered: true };
+    },
+    logger: { log: () => {} },
+  },
+);
+assert.equal(pdfAttempt, 2);
+assert.equal(notifyWithRetry.delivered, true);
+assert.equal(notifyWithRetry.hasPdf, true);
+assert.equal(sentEmails[0].to, "customer@example.com");
+assert.equal(sentEmails[0].attachments.length, 1);
+assert.equal(sentEmails[0].attachments[0].filename, "invoice_152830-10004_DeployVera.pdf");
+
+const notifyWithoutPdf = await notifyPaddlePaymentCompleted(
+  { userId: "user-1", invoiceId: "inv-1", transactionId: "txn_missing" },
+  {
+    retryDelayMs: 0,
+    findInv: async () => ({ id: "inv-1", number: "DV-2026-0099", total: 899.4, currency: "TRY", status: "PAID" }),
+    loadRecipient: async () => ({ email: "customer@example.com", preferred_language: "en" }),
+    getPdf: async () => null,
+    sendMail: async (opts) => {
+      sentEmails.push(opts);
+      return { delivered: true };
+    },
+    logger: { log: () => {} },
+  },
+);
+assert.equal(notifyWithoutPdf.hasPdf, false);
+assert.equal(sentEmails[1].attachments, undefined);
 
 console.log("paddle smoke ok");
