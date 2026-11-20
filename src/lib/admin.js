@@ -53,8 +53,11 @@ export function requireAdmin(req, res, next) {
 }
 
 /**
+ * Yönetim alanında SALT OKUNUR gezinme: yönetici rolü + açık yönetim kilidi
+ * (TOTP, 30 dk) gerekir; kilitsiz panel veri döndürmez. Kilit açıkken
  * Her okuma denetim kaydına yazılmaya devam eder (logAdmin).
  */
+export const requireAdminRead = requireAdminUnlocked;
 
 /**
  * Yazma ve hassas okuma için ikinci kapı: geçerli oturumun ÜSTÜNE taze kod

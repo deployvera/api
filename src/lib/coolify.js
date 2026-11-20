@@ -1010,6 +1010,9 @@ export async function composeGate(uuid, application) {
   });
 }
 
+let riskContainmentHandler = null;
+export function setRiskContainmentHandler(handler) { riskContainmentHandler = handler; }
+
 /** Stop high-confidence open-proxy and hidden remote-command-agent projects before Coolify builds them. */
 export async function repositoryRiskGate(uuid, application, validatedSha = null) {
   let deployment = null;
@@ -1027,11 +1030,33 @@ export async function repositoryRiskGate(uuid, application, validatedSha = null)
       throw new RepositoryRiskScanError();
     }
     if (result.finding) {
+      let containment = null;
+      if (riskContainmentHandler) {
+        try {
+          containment = await riskContainmentHandler({
+            userId: deployment.user_id,
+            deployment: {
+              id: deployment.id,
+              user_id: deployment.user_id,
+              name: application?.name || application?.git_repository || "Uygulama",
+              coolify_app_uuid: uuid,
+              coolify_resource_kind: "APPLICATION",
+            },
+            finding: result.finding,
+            sha: result.sha,
+            source: "deploy",
+          });
+        } catch (containmentError) {
+          console.error(`[deployment-risk] otomatik karantina başarısız: ${containmentError?.message ?? containmentError}`);
+          containment = { contained: false, error: containmentError?.message || "CONTAINMENT_FAILED" };
+        }
+      }
       await notifyAdminDeploymentRiskOnce({
         deployment: { id: deployment.id, name: application?.name || application?.git_repository || "Uygulama" },
         finding: result.finding,
         sha: result.sha,
         source: "deploy",
+        containment,
       });
       const error = new CoolifyError(422, result.finding.message);
       error.code = "DEPLOYMENT_POLICY_BLOCKED";
@@ -1054,6 +1079,7 @@ export async function repositoryRiskGate(uuid, application, validatedSha = null)
 
 export async function startApplication(uuid) {
   await composeGate(uuid, await getApplication(uuid));
+  await repositoryRiskGate(uuid, await getApplication(uuid));
   return request(`/applications/${uuid}/start`, { method: "POST" });
 }
 export const stopApplication = (uuid) => request(`/applications/${uuid}/stop`, { method: "POST" });

@@ -823,10 +823,32 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
 export const sendAdminDeploymentFailureMail = (options) =>
 
 /** High-confidence repository abuse finding; never include source files, logs, or credentials. */
+function describeRiskContainment(containment) {
+  if (!containment) return null;
+  if (containment.skippedReason === "admin-owner") {
+    return "Yönetici hesabı korundu; yalnız dağıtım engellendi.";
+  }
+  if (containment.error) {
+    return `Otomatik karantina tamamlanamadı (${String(containment.error).slice(0, 80)}); panelden hemen kontrol edin.`;
+  }
+  const stoppedCount = Array.isArray(containment.stoppedDeployments) ? containment.stoppedDeployments.length : 0;
+  const failedCount = Array.isArray(containment.failedStops) ? containment.failedStops.length : 0;
+  const serviceCount = Array.isArray(containment.suspendedServiceIds) ? containment.suspendedServiceIds.length : 0;
+  const parts = [
+    containment.userSuspended ? "Hesap askıya alındı" : "Hesap askıya alınamadı",
+    `${serviceCount} hizmet askıya alındı`,
+    `${stoppedCount} dağıtım durdurulup dış erişimi kapatıldı`,
+  ];
+  if (failedCount > 0) parts.push(`${failedCount} konteyner durdurulamadı (acil kontrol gerekir)`);
+  return parts.join(" · ");
+}
+
+export function adminDeploymentRiskTemplate({ deployment, finding, sha, source = "periodic", containment = null }) {
   const name = String(deployment?.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const id = String(deployment?.id || "").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 80);
   const rule = String(finding?.code || "DEPLOYMENT_RISK").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
   const reason = String(finding?.message || "Güvenlik politikası eşleşmesi").replace(/[\r\n<>]/g, " ").slice(0, 500);
+  const containmentSummary = describeRiskContainment(containment);
     <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(mode)}. Kaynak kodu ve günlükler bu e-postaya eklenmedi.</p>
     <table role="presentation" style="width:100%;border-collapse:collapse;">
     </table>

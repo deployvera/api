@@ -85,6 +85,7 @@ import {
 
 import { runExclusiveTick } from "./lib/tick-lock.js";
 import { scanLiveDeploymentRisks } from "./lib/deployment-risk-monitor.js";
+import { containDeploymentRisk } from "./lib/deployment-risk-containment.js";
 import { rateLimit, clientIp, ipAndEmail, normalizedEmail, bodyToken } from "./lib/rate-limit.js";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
