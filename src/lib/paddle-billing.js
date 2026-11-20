@@ -376,6 +376,7 @@ export async function processPaddleWebhook(
           ${eventId},
           ${occurredAt}::timestamptz,
           ${custom.label},
+          ${revokeOnPastDue},
         )
       `;
       if (outcome?.should_stop_resources && outcome?.service_id && outcome?.user_id) {

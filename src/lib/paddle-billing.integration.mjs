@@ -178,6 +178,52 @@ try {
   assert.equal(svcAfterCancel.status, "SUSPENDED");
   assert.equal(stoppedCalls.length, 2);
 
+  // 6) Existing invoice payment: subscription.created before transaction.completed must reuse invoice service and mark invoice PAID.
+  const [invSvc] = await owner`
+    INSERT INTO services (user_id, plan_id, status, billing_cycle, unit_price, currency, cpu_limit, memory_mb, disk_gb, app_quota)
+    VALUES (${userId}, 'container-basic', 'PENDING', 'MONTHLY', 190, 'TRY', 1, 1024, 5, 3)
+    RETURNING id
+  `;
+  const invNo = `DV-TEST-${tag}`;
+  const [pendingInv] = await owner`
+    INSERT INTO invoices (user_id, service_id, number, status, currency, subtotal, tax_rate, tax_amount, total, billing_kind, due_at)
+    VALUES (${userId}, ${invSvc.id}, ${invNo}, 'UNPAID', 'TRY', 190, 0, 0, 190, 'INITIAL', NOW() + interval '1 day')
+    RETURNING id
+  `;
+  const invSubId = `sub_inv_${tag}`;
+  await sendEvent({
+    event_id: `evt_inv_sub_${tag}`,
+    event_type: "subscription.created",
+    occurred_at: "2026-11-20T12:15:00Z",
+    data: {
+      id: invSubId,
+      customer_id: cusId,
+      status: "active",
+      currency_code: "TRY",
+      items: [{ price: { id: env.PADDLE_PRICE_STARTER_MONTHLY_ID, product_id: env.PADDLE_PRICE_STARTER_PRODUCT_ID, billing_cycle: { interval: "month" } } }],
+      custom_data: { userId, planId: "container-basic", billingCycle: "MONTHLY", invoiceId: pendingInv.id },
+    },
+  });
+  const invTxnRes = await sendEvent({
+    event_id: `evt_inv_txn_${tag}`,
+    event_type: "transaction.completed",
+    occurred_at: "2026-11-20T12:15:02Z",
+    data: {
+      id: `txn_inv_${tag}`,
+      customer_id: cusId,
+      subscription_id: invSubId,
+      currency_code: "TRY",
+      details: { totals: { subtotal: "19000", tax: "0", grand_total: "19000", currency_code: "TRY" } },
+      custom_data: { userId, planId: "container-basic", billingCycle: "MONTHLY", invoiceId: pendingInv.id },
+    },
+  });
+  assert.equal(invTxnRes.outcome.newly_paid, true);
+  assert.equal(invTxnRes.outcome.service_id, invSvc.id);
+  assert.equal(paidInv.status, "PAID");
+  assert.equal(activatedSvc.status, "ACTIVE");
+  assert.equal(activatedSvc.payment_provider, "PADDLE");
+  assert.equal(activatedSvc.paddle_subscription_id, invSubId);
+
   console.log("paddle-billing integration ok");
 } finally {
   if (userId) {
