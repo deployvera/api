@@ -1941,6 +1941,8 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
   if (enabled && (deployment.quarantined_at || String(deployment.last_error || "").startsWith("RUNTIME_"))) {
     throw new DeployError("DEPLOYMENT_QUARANTINED", "Güvenlik incelemesi nedeniyle kilitlenmiş dağıtımda otomatik dağıtım açılamaz");
   }
+  if (enabled && deployment.plan_id === "container-free") {
+  }
 
   if (enabled) await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 

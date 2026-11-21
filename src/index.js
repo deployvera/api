@@ -1987,19 +1987,18 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+
+
+
+
+});
+
   try {
 });
 
+  try {
 });
 
-/** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
-// Herkese açık abonelikten çıkış: imzalı bağlantı (HMAC) olmadan işlem yapılmaz.
-// RFC 8058 tek tık için POST; e/t sorgu dizgesinde gelir.
-const newsletterUnsubscribeLimiter = rateLimit({ name: "newsletter-unsubscribe", max: 30, windowSeconds: 3600, keyFrom: clientIp });
-router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req, res) => {
-  const email = normalizeNewsletterEmail(req.query.e ?? req.body?.email);
-  const token = String(req.query.t ?? req.body?.token ?? "");
-  if (!email || !verifyUnsubscribeToken(email, token, process.env.SESSION_SECRET)) {
   }
 });
 
@@ -3557,7 +3556,19 @@ const previewAuthFailure=(res,error)=>res.status(error instanceof PreviewAuthErr
 router.get("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccountUnlock,deploymentProviderReadLimiter,async(req,res)=>{
  try{res.json({previewAuth:await previewAuth.get(resourceUserId(req),req.params.id)})}catch(error){previewAuthFailure(res,error)}
 });
+async function requirePaidDeploymentFeature(req, res, code, message) {
+  const deployment = await findDeployment(resourceUserId(req), req.params.id);
+  if (deployment?.plan_id === "container-free") {
+    res.status(403).json({ status: message, code });
+    return false;
+  }
+  return true;
+}
+
 router.patch("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccountUnlock,requireAccountReauth,deploymentMutationLimiter,async(req,res)=>{
+ try{
+   res.json({previewAuth:await previewAuth.set(resourceUserId(req),req.params.id,req.body)})
+ }catch(error){previewAuthFailure(res,error)}
 });
 
   try {
@@ -3571,6 +3582,9 @@ router.get("/deployments/:id/public-port", requireAuth, requirePrivilegedAccount
   try { res.json({ publicPort: await publicPorts.get(resourceUserId(req), req.params.id), available: publicPorts.available() }); }
   catch (error) { deployErrorResponse(res, error); }
 });
+  try {
+    res.json({ status: "Public port assigned", publicPort: await publicPorts.assign(resourceUserId(req), req.params.id, req.body) });
+  }
   catch (error) { deployErrorResponse(res, error); }
 });
   try { res.json({ status: "Public port released", released: await publicPorts.release(resourceUserId(req), req.params.id) }); }
