@@ -81,6 +81,7 @@ const ticketCreated = adminTicketActivityTemplate({
   activity: "CREATED",
   message: "Yardım <img src=x onerror=alert(1)>",
 });
+assert.match(ticketCreated.subject, /^\[Destek\] Yeni destek talebi #\d{4}-10-0142/);
 assert.doesNotMatch(ticketCreated.subject, /\r|\n/);
 assert.match(ticketCreated.text, /customer@example\.com/);
 assert.match(ticketCreated.text, /tiramisu\/tickets\/ticket-1/);

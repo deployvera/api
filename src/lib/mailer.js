@@ -634,8 +634,20 @@ export function adminProjectLiveTemplate({ event, user, project, buildDurationMs
 
 export const sendAdminProjectLiveMail = (options) =>
 
+export function formatTicketNumber(ticket) {
+  const num = Number(ticket?.number || 0);
+  const dt = ticket?.created_at ? new Date(ticket.created_at) : new Date();
+  const valid = !Number.isNaN(dt.getTime()) ? dt : new Date();
+  const yy = String(valid.getUTCFullYear()).slice(-2);
+  const mm = String(valid.getUTCMonth() + 1).padStart(2, "0");
+  const dept = { TECHNICAL: "10", BILLING: "20", SALES: "30" }[String(ticket?.department || "").toUpperCase()] || "50";
+  const seq = String(100 + Math.max(1, num)).padStart(4, "0");
+  return `#${yy}${mm}-${dept}-${seq}`;
+}
+
 /** Yeni talep ve müşteri yanıtı için yönetici operasyon bildirimi. */
 export function adminTicketActivityTemplate({ ticket, customerEmail, activity, message }) {
+  const number = formatTicketNumber(ticket);
   const subjectLabel = String(ticket.subject || "Destek talebi")
     .replace(/[\r\n]+/g, " ")
     .trim()
@@ -811,22 +823,18 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   });
 }
 
-  const panelUrl = `${PANEL}/clientarea/support/${ticket.id}`;
+    },
+    de: {
+    },
+    fr: {
+    },
+    },
+
+}
+
     return { delivered: false };
   }
-    ...senderHeaders(MANUAL_REPLY_TO_EMAIL), to, subject, text, html,
   });
-  return { delivered: true };
-}
-
-/**
- */
-
-
-}
-
-    return { delivered: false };
-  }
   return { delivered: true };
 }
 
