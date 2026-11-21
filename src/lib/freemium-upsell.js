@@ -1,5 +1,10 @@
 import sql from "../config/db.js";
 import { checkEmailDomain } from "./email-domain.js";
+import {
+  sendFirstDeployReviewMail,
+  sendFreemiumUpsellMail,
+  sendReferralInvitePromptMail,
+} from "./mailer.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
 let timer = null;
@@ -45,6 +50,12 @@ export async function deliverFreemiumUpsells({
       await db`SELECT record_freemium_upsell_result(${recipient.recipient_id}, ${recipient.stage}, ${outcome})`;
     } catch (error) {
       logger.warn(`[freemium-upsell] sonuç kaydedilemedi: ${error.message}`);
+    }
+  }
+
+
+        }
+      }
     }
   }
 

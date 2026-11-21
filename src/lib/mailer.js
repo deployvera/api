@@ -1106,3 +1106,120 @@ export async function sendRuntimeProcessSuspicionMail({ to, name, lang = "en", d
   const mail = runtimeProcessSuspicionTemplate({ name, lang, deploymentName, rule });
   return { delivered: true, messageId: info.messageId };
 }
+
+export function firstDeployReviewTemplate({ name, lang = "en", deploymentName = "" } = {}) {
+  const normalizedLang = ["tr", "en", "de", "fr", "zh"].includes(String(lang).toLowerCase()) ? String(lang).toLowerCase() : "en";
+  const safeName = String(name || "").trim();
+  const safeApp = String(deploymentName || "").trim() || "DeployVera";
+  const panelUrl = `${publicAppOrigin()}/clientarea?feedback=1`;
+  const copy = {
+    tr: {
+    },
+    en: {
+    },
+    de: {
+      button: "Feedback geben",
+    },
+    fr: {
+      button: "Laisser un avis",
+    },
+    zh: {
+      button: "分享评价",
+    },
+  }[normalizedLang];
+
+  const text = `${copy.subject}\n\n${copy.lead}\n\n${copy.body}\n\n${panelUrl}\n`;
+  const html = layout({
+    severity: "info",
+    lang: normalizedLang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 14px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      <p class="nb-muted" style="margin:0 0 24px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.body)}</p>
+      ${cta(panelUrl, escapeHtml(copy.button))}`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+  const mail = firstDeployReviewTemplate({ name, lang, deploymentName });
+  return { delivered: true, messageId: info.messageId };
+}
+
+export function referralInvitePromptTemplate({ name, lang = "en", referralCode = "" } = {}) {
+  const normalizedLang = ["tr", "en", "de", "fr", "zh"].includes(String(lang).toLowerCase()) ? String(lang).toLowerCase() : "en";
+  const safeName = String(name || "").trim();
+  const inviteUrl = `${publicAppOrigin()}/register?ref=${encodeURIComponent(referralCode)}`;
+  const copy = {
+    tr: {
+    },
+    en: {
+      subject: "Invite a friend and both get 20% off",
+    },
+    de: {
+      button: "Einladungslink öffnen",
+    },
+    fr: {
+      body: `Chaque ami inscrit via votre lien reçoit 20 % de réduction, et vous aussi. Votre lien : ${inviteUrl}`,
+      button: "Voir mon lien",
+    },
+    zh: {
+      button: "查看邀请链接",
+    },
+  }[normalizedLang];
+
+  const text = `${copy.subject}\n\n${copy.lead}\n\n${copy.body}\n`;
+  const html = layout({
+    severity: "info",
+    lang: normalizedLang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 14px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      <p class="nb-muted" style="margin:0 0 24px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.body)}</p>
+      ${cta(inviteUrl, escapeHtml(copy.button))}`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+  const mail = referralInvitePromptTemplate({ name, lang, referralCode });
+  return { delivered: true, messageId: info.messageId };
+}
+
+export async function sendReferralJoinedMail({ to, name, lang = "en" }) {
+  const normalizedLang = ["tr", "en", "de", "fr", "zh"].includes(String(lang).toLowerCase()) ? String(lang).toLowerCase() : "en";
+  const panelUrl = `${publicAppOrigin()}/clientarea`;
+  const copy = {
+    tr: {
+    },
+    en: {
+      button: "Open Dashboard",
+    },
+    de: {
+      button: "Zum Dashboard",
+    },
+    fr: {
+      button: "Ouvrir le panneau",
+    },
+    zh: {
+    },
+  }[normalizedLang];
+  const text = `${copy.subject}\n\n${copy.body}\n\n${panelUrl}\n`;
+  const html = layout({
+    severity: "info",
+    lang: normalizedLang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.body)}</p>
+      ${cta(panelUrl, escapeHtml(copy.button))}`,
+  });
+  return { delivered: true, messageId: info.messageId };
+}
+
+export async function sendAdminReviewSubmittedMail({ userEmail, userName, deploymentName, rating, comment }) {
+  const adminTo = process.env.ADMIN_NOTIFY_EMAIL || process.env.SUPPORT_EMAIL || "admin@example.com";
+  const text = `Kullanıcı: ${userName || "-"} (${userEmail})\nProje: ${deploymentName || "-"}\nPuan: ${rating}/5\n\nYorum:\n${comment}\n`;
+  const html = layout({
+    severity: "info",
+    lang: "tr",
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 12px;font-size:14px;color:${c.muted};">Proje: <strong>${escapeHtml(deploymentName || "-")}</strong></p>
+      <p class="nb-text" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.text};">${escapeHtml(comment)}</p>`,
+  });
+  return { delivered: true, messageId: info.messageId };
+}

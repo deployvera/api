@@ -1628,6 +1628,12 @@ async function syncApplicationMetadata(userId, deployment, application) {
  * durumu zaten join ile geldiği için ayrıca sorgu atmıyor.
  */
 export function assertServiceOperable(deployment) {
+  if (deployment.quarantined_at || String(deployment.last_error || "").startsWith("RUNTIME_")) {
+    throw new DeployError(
+      "DEPLOYMENT_QUARANTINED",
+      "Bu dağıtım güvenlik ihlali nedeniyle kilitlenmiştir. Yeniden başlatma ve otomatik dağıtım devre dışı bırakıldı; lütfen destek talebi açın.",
+    );
+  }
   if (deployment.resource_move_source_service_id) {
     throw new DeployError("SERVICE_BUSY", "Hizmet taşıması doğrulanıyor; lütfen tamamlanmasını bekleyin");
   }
@@ -1932,6 +1938,9 @@ async function refreshGiteaPushWebhook(userId, deployment) {
 export async function setAutoDeploy(userId, deploymentId, enabled) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (enabled && (deployment.quarantined_at || String(deployment.last_error || "").startsWith("RUNTIME_"))) {
+    throw new DeployError("DEPLOYMENT_QUARANTINED", "Güvenlik incelemesi nedeniyle kilitlenmiş dağıtımda otomatik dağıtım açılamaz");
+  }
 
   if (enabled) await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
 

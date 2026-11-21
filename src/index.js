@@ -1225,6 +1225,21 @@ router.post(
     ]);
     recordServerJourney(newUser.id, "registration_submit");
 
+    const rawReferralCode = String(req.body.referralCode || req.body.ref || "").trim();
+    if (rawReferralCode) {
+      sql`SELECT * FROM apply_referral_code(${newUser.id}, ${rawReferralCode})`
+        .then(([ref]) => {
+          if (ref?.applied && ref.referrer_email) {
+            return sendReferralJoinedMail({
+              to: ref.referrer_email,
+              name: ref.referrer_name,
+              lang: ref.referrer_language || "en",
+            });
+          }
+        })
+        .catch((err) => console.warn(`[referral] apply failed: ${err.message}`));
+    }
+
     // Burada oturum AÇILMAZ. Kayıtta refresh token verilseydi hesap
     // PENDING_VERIFICATION iken bile tazeleme ile erişim jetonu alınabilir,
     // yani OTP adımı tamamen atlanabilirdi. Oturum doğrulamadan sonra başlar.
@@ -1941,29 +1956,17 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+
+
+/**
+ */
+
+
   try {
-    res.json({
-    });
-  }
-});
-
-
-  }
-
-});
-});
-}
-
-/** Public campaign capacity; contains no customer identity. */
-router.get("/design-partner-pilot", async (_req, res) => {
-  try {
-    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
   } catch (error) {
-    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
   }
 });
 
-router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
     assertPurchaseProfileComplete(purchaseProfile);
@@ -1997,9 +2000,8 @@ router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req,
   const email = normalizeNewsletterEmail(req.query.e ?? req.body?.email);
   const token = String(req.query.t ?? req.body?.token ?? "");
   if (!email || !verifyUnsubscribeToken(email, token, process.env.SESSION_SECRET)) {
-    return res.status(400).json({ status: "Invalid unsubscribe link", code: "UNSUBSCRIBE_INVALID" });
   }
-  await newsletter.unsubscribe(email);
+});
 
 
 // ------------------------------------------------------ katalog ve hizmetler ---
@@ -4508,6 +4510,72 @@ function scheduleAutoDeployRecovery() {
   setInterval(() => void recoverCustomers(), AUTO_DEPLOY_RECOVERY_INTERVAL_MS);
   setInterval(() => void recoverInfrastructure(), INFRASTRUCTURE_RECOVERY_INTERVAL_MS);
 }
+
+router.get("/referrals", requireAuth, async (req, res) => {
+  try {
+    const [row] = await withUser(req.user.id, (tx) => tx`SELECT get_referral_summary(${req.user.id}) AS summary`);
+    const summary = row?.summary || {};
+    const origin = String(process.env.FRONTEND_URL || "https://deployvera.com").replace(/\/+$/, "");
+    return res.json({
+      ...summary,
+      inviteUrl: summary.referralCode ? `${origin}/register?ref=${encodeURIComponent(summary.referralCode)}` : null,
+    });
+  } catch (error) {
+    return res.status(500).json({ status: "Failed to load referrals", code: "REFERRAL_LOAD_FAILED", error: error.message });
+  }
+});
+
+router.get("/feedback", requireAuth, async (req, res) => {
+  try {
+    const [row] = await withUser(req.user.id, (tx) => tx`SELECT get_user_review_status(${req.user.id}) AS feedback`);
+    return res.json(row?.feedback || { eligible: false, review: null });
+  } catch (error) {
+    return res.status(500).json({ status: "Failed to load feedback status", code: "FEEDBACK_LOAD_FAILED", error: error.message });
+  }
+});
+
+  const rating = Number(req.body.rating);
+  const comment = String(req.body.comment || "").trim();
+  const deploymentId = req.body.deploymentId ? String(req.body.deploymentId).trim() : null;
+  const allowPublic = req.body.allowPublic === true;
+  }
+  try {
+    const [saved] = await withUser(req.user.id, (tx) => tx`
+      SELECT * FROM submit_deployment_review(${req.user.id}, ${deploymentId}::uuid, ${rating}, ${comment}, ${allowPublic})
+    `);
+    void sendAdminReviewSubmittedMail({
+      userEmail: saved.user_email,
+      userName: saved.user_name,
+      deploymentName: saved.deployment_name,
+      rating: saved.rating,
+      comment: saved.comment,
+    }).catch((err) => console.warn(`[feedback] admin mail failed: ${err.message}`));
+    return res.status(201).json({
+      review: {
+        id: saved.review_id,
+        rating: saved.rating,
+        comment: saved.comment,
+        allowPublic: saved.allow_public,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({ status: "Failed to submit feedback", code: "FEEDBACK_SAVE_FAILED", error: error.message });
+  }
+});
+
+router.post("/feedback/dismiss", requireAuth, async (req, res) => {
+  try {
+    await withUser(req.user.id, (tx) => tx`SELECT dismiss_deployment_review_prompt(${req.user.id})`);
+    return res.json({ dismissed: true });
+  } catch (error) {
+    return res.status(500).json({ status: "Failed to dismiss feedback", code: "FEEDBACK_DISMISS_FAILED", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
 
 app.use((error, _req, res, next) => {
   if (error?.type === "entity.too.large") {
