@@ -1045,3 +1045,64 @@ export function newsletterConfirmTemplate({ lang, link, theme }) {
   }
   return { delivered: true, messageId: info.messageId };
 }
+
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+
+  const html = layout({
+    lang: normalizedLang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+  });
+  return { subject: copy.subject, text, html };
+}
+
+  return { delivered: true, messageId: info.messageId };
+}
+
+export function runtimeProcessSuspicionTemplate({ name, lang = "en", deploymentName, rule }) {
+  const normalizedLang = ["tr", "en", "de", "fr", "zh"].includes(String(lang || "").trim().toLowerCase())
+    ? String(lang).trim().toLowerCase()
+    : "en";
+  const safeRule = String(rule || "RUNTIME_POLICY").slice(0, 80);
+  const copy = {
+    tr: {
+      subject: `Güvenlik uyarısı: ${safeApp} geçici olarak durduruldu`,
+      button: "Destek talebi aç",
+    },
+    en: {
+      subject: `Security notice: ${safeApp} was temporarily stopped`,
+      button: "Open support ticket",
+    },
+    de: {
+      subject: `Sicherheitshinweis: ${safeApp} wurde vorübergehend gestoppt`,
+      hacked: "Falls dies nicht von Ihnen stammt, wurden möglicherweise Zugangsdaten kompromittiert. Bitte ändern Sie Ihre Secrets und eröffnen Sie ein Support-Ticket.",
+      button: "Support-Ticket öffnen",
+    },
+    fr: {
+      subject: `Alerte sécurité : ${safeApp} a été temporairement arrêté`,
+      hacked: "Si vous n'êtes pas à l'origine de cette activité, vos accès ont peut-être été compromis. Renouvelez vos secrets et ouvrez un ticket de support.",
+      button: "Ouvrir un ticket",
+    },
+    zh: {
+      subject: `安全提醒：${safeApp} 已被临时停止`,
+      button: "提交支持工单",
+    },
+  }[normalizedLang];
+
+  const text = `${copy.subject}\n\n${copy.lead}\n\n${copy.hacked}\n\n${supportUrl}\n`;
+  const html = layout({
+    severity: "warning",
+    lang: normalizedLang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      <p class="nb-muted" style="margin:0 0 24px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.hacked)}</p>
+      ${cta(supportUrl, escapeHtml(copy.button))}`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+export async function sendRuntimeProcessSuspicionMail({ to, name, lang = "en", deploymentName, rule }) {
+  const mail = runtimeProcessSuspicionTemplate({ name, lang, deploymentName, rule });
+  return { delivered: true, messageId: info.messageId };
+}

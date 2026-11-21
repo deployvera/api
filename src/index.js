@@ -6,6 +6,7 @@ import { checkEmailDomain } from "./lib/email-domain.js";
 import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
+import { scheduleFreemiumUpsells } from "./lib/freemium-upsell.js";
 import { scheduleLogArchivePurge } from "./lib/log-archive-retention.js";
 import {withUser} from "./lib/db-context.js";
 import { checkDbRoleSubjectToRls } from "./lib/db-role-check.js";
@@ -1999,7 +2000,6 @@ router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req,
     return res.status(400).json({ status: "Invalid unsubscribe link", code: "UNSUBSCRIBE_INVALID" });
   }
   await newsletter.unsubscribe(email);
-  return res.json({ status: "Unsubscribed" });
 
 
 // ------------------------------------------------------ katalog ve hizmetler ---
@@ -4535,6 +4535,7 @@ app.use((error, _req, res, next) => {
   scheduleJourneyPruning();
   scheduleCriticalSecurityMail();
   scheduleOnboardingNudges();
+  scheduleFreemiumUpsells();
   scheduleLogArchivePurge();
   scheduleVeyraInternalTokenPurge();
   adminPush.scheduleAdminPush();

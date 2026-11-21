@@ -492,7 +492,6 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
-async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -948,6 +947,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
  */
 export async function findDeployment(userId, deploymentId) {
   const rows = await withUser(userId, (tx) => tx`
+    SELECT d.*, s.plan_id AS plan_id, s.status AS service_status, s.is_trial AS service_is_trial, EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS service_payment_overdue,
            s.resource_pool_state AS service_resource_pool_state,
            s.disk_pool_state AS service_disk_pool_state,
            (auth_user_role(${userId}) = 'admin') AS user_is_admin
@@ -2052,6 +2052,7 @@ export function customDomainIneligibility(deployment) {
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() === "SERVICE") return "UNSUPPORTED";
   if (!deployment.domain || !deployment.coolify_app_uuid) return "UNSUPPORTED";
   if (deployment.service_is_trial === true) return "TRIAL";
+  if (deployment.plan_id === "container-free" && !deployment.custom_domain) return "FREE_PLAN";
   try {
     assertServiceOperable(deployment);
   } catch (error) {
@@ -2063,9 +2064,16 @@ export function customDomainIneligibility(deployment) {
 
 function assertCustomDomainEligible(deployment) {
   assertCustomDomainTarget(deployment);
+  const reason = customDomainIneligibility(deployment);
+  if (reason === "TRIAL") {
     throw new DeployError(
       "CUSTOM_DOMAIN_TRIAL_FORBIDDEN",
       "Özel alan adı 14 günlük deneme paketinde kullanılamaz",
+    );
+  }
+  if (reason === "FREE_PLAN") {
+    throw new DeployError(
+      "CUSTOM_DOMAIN_FREE_FORBIDDEN",
     );
   }
   assertServiceOperable(deployment);
@@ -2472,6 +2480,7 @@ const managedHostname = (domain) => {
 /** Kullanıcının bağlı alan adları ve yeni alan adı bağlanabilecek dağıtımlar. */
 export async function listCustomDomainConnections(userId) {
   const rows = await withUser(userId, (tx) => tx`
+    SELECT d.*, s.plan_id AS plan_id, s.status AS service_status, s.is_trial AS service_is_trial,
            EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS service_payment_overdue,
            s.resource_pool_state AS service_resource_pool_state,
            s.disk_pool_state AS service_disk_pool_state,
