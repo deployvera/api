@@ -181,7 +181,59 @@ export async function createDashboardSession(req) {
   return token;
 }
 
+/**
+ * Okuma penceresi: açılışta bir kez biyometrik imzayla açılan, cihaza ve yöneticiye bağlı,
+ * YALNIZCA salt okuma (GET) için geçerli, süreli ve iptal edilebilir kanıt. Yazma uçları
+ * ve eylem kanıtı isteyen hiçbir kapı bu pencereyi kabul etmez (bkz. admin.requireAdminReadWindow).
+ * Durum Redis'te tutulur; jeton yalnız SHA-256 özeti olarak saklanır, TTL anahtar süresidir.
+ */
+const readWindowKey = (deviceId) => `mobile:read-window:${deviceId}`;
+export const readWindowTtlSeconds = () => {
+  const value = Number(process.env.MOBILE_READ_WINDOW_TTL_SECONDS);
+  const ttl = Number.isFinite(value) && value > 0 ? Math.floor(value) : 60 * 60;
+  return Math.min(Math.max(ttl, 30), 2 * 60 * 60);
+};
+
+export async function openReadWindow(req) {
+  const token = deviceToken();
+  const windowId = crypto.randomBytes(12).toString("base64url");
+  const ttl = readWindowTtlSeconds();
+  const expiresAtMs = Date.now() + ttl * 1000;
+  const key = readWindowKey(req.mobileDevice.id);
+  await redisClient.del(key);
+  await redisClient.hSet(key, { h: hash(token), a: String(req.admin.id), j: windowId, e: String(expiresAtMs), n: "0" });
+  await redisClient.expire(key, ttl);
+  return { token, windowId, expiresInSeconds: ttl, expiresAt: new Date(expiresAtMs).toISOString() };
+}
+
+const CONSUME_READ_WINDOW = `
+  local h = redis.call('HGET', KEYS[1], 'h')
+  if not h or h ~= ARGV[1] then return {-1} end
+  if redis.call('HGET', KEYS[1], 'a') ~= ARGV[2] then return {-1} end
+  if tonumber(redis.call('HGET', KEYS[1], 'e')) <= tonumber(ARGV[3]) then return {-1} end
+  local n = redis.call('HINCRBY', KEYS[1], 'n', 1)
+  return {n, redis.call('HGET', KEYS[1], 'j')}
+`;
+
+/** Geçerliyse okuma sayacını atomik artırır; {windowId, reads} döner, yoksa null. */
+export async function useReadWindow(req, token) {
+  if (typeof token !== "string" || !/^[A-Za-z0-9_-]{40,100}$/.test(token)) return null;
+  const result = await redisClient.eval(CONSUME_READ_WINDOW, {
+    keys: [readWindowKey(req.mobileDevice.id)], arguments: [hash(token), String(req.admin.id), String(Date.now())],
+  });
+  if (!Array.isArray(result) || Number(result[0]) < 1) return null;
+  return { reads: Number(result[0]), windowId: String(result[1]) };
+}
+
+/** Pencereyi kapatır; kapanan pencerenin kimliği ve okuma sayısı denetim için döner. */
+export async function closeReadWindow(deviceId) {
+  const key = readWindowKey(deviceId);
+  const [info] = await redisClient.multi().hGetAll(key).del(key).exec();
+  return info && info.j ? { windowId: info.j, reads: Number(info.n || 0) } : null;
+}
+
 export async function revokeOwnDevice(req) {
+  await redisClient.del(readWindowKey(req.mobileDevice.id)).catch(() => {});
   await sql`
     UPDATE admin_mobile_devices
     SET revoked_at = now(), revoked_reason = 'REVOKED_FROM_DEVICE', push_token = NULL

@@ -5,6 +5,7 @@ import { clientIp } from "./rate-limit.js";
 import { decrypt } from "../config/crypto.js";
 import { checkUnlock, checkReauth, consumeActionReauth } from "./mfa.js";
 import * as iyzico from "./iyzico.js";
+import { requireMobileAdmin, useReadWindow } from "./admin-mobile.js";
 import { captureAdminLifecycle } from "./log-archive-capture.js";
 
 /**
@@ -106,6 +107,34 @@ export function requireAdminReauth(req, res, next) {
     return res.status(401).json({ status: "Re-authentication required", code: "REAUTH_REQUIRED" });
   });
 }
+
+/**
+ * Mobil "okuma penceresi" kapısı (yalnız GET). Web istekleri `webGate` ile aynen devam eder.
+ * Cihaz isteğinde: pencere jetonu (X-Admin-Read-Window) cihaza + yöneticiye + süreye bağlı
+ * doğrulanır, her okuma sayaçlı denetim kaydına yazılır (ham URL/sorgu yazılmaz, yalnız rota şablonu).
+ * Eski kanıt (X-Admin-Reauth, parola+TOTP) yedek olarak kabul edilir. Pencere yazma kapılarında
+ * (requireAdminActionReauth/requireAdminReauth) hiç aranmaz: yazma için asla geçerli değildir.
+ */
+export const requireAdminReadWindow = (webGate) => (req, res, next) =>
+  requireAdmin(req, res, async () => {
+    if (!req.mobileDevice) return webGate(req, res, next);
+    try {
+      const windowRead = req.method === "GET"
+        ? await useReadWindow(req, req.headers["x-admin-read-window"]) : null;
+      if (windowRead) {
+        await logAdmin(req, "MOBILE_READ_WINDOW_READ", {
+          targetType: "route", targetId: req.params?.id ?? null,
+          detail: { route: req.route?.path ?? null, windowId: windowRead.windowId, reads: windowRead.reads,
+            mobileDeviceId: req.mobileDevice.id },
+        });
+        return next();
+      }
+      if (req.method === "GET" && await checkReauth(req.user.id, req.headers["x-admin-reauth"])) return next();
+    } catch (error) {
+      console.error("[admin] okuma penceresi doğrulanamadı:", error.message);
+      return res.status(503).json({ status: "Audit logging unavailable", code: "AUDIT_UNAVAILABLE" });
+    }
+    return res.status(401).json({ status: "Re-authentication required", code: "REAUTH_REQUIRED", readWindow: true });
 
 /** İstemci ve Redis'in birebir aynı hedefe bağladığı kanonik işlem kapsamı. */
 export function actionScope(req) {
