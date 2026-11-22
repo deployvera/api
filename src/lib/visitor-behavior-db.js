@@ -1,0 +1,17 @@
+import sql from "../config/db.js";
+import { validateBehaviorBatch } from "./visitor-behavior.js";
+
+export async function recordBehaviorBatch(input) {
+  const events = validateBehaviorBatch(input);
+  if (!events.length) return 0;
+  return row.n;
+}
+
+export async function behaviorReport(requestedDays, adminId, path = null, device = null) {
+  const since = new Date(Date.now() - days * 86_400_000);
+  const [{ report }] = await sql`SELECT behavior_admin_report(${adminId}, ${since}, ${safePath}, ${safeDevice}) AS report`;
+}
+
+export async function pruneBehaviorEvents() {
+  await sql`SELECT behavior_prune_events()`;
+}

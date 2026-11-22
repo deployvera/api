@@ -97,6 +97,7 @@ import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
+import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
@@ -749,6 +750,21 @@ async function acceptJourneyEvent(req, res, userId = null) {
     return res.status(503).json({ status: "Measurement unavailable", code: "MEASUREMENT_UNAVAILABLE" });
   }
 }
+
+/** Onaya bağlı toplu davranış olayları (sendBeacon). IP/kullanıcı kimliği saklanmaz; VISITOR_BEHAVIOR_ENABLED=true gerekir. */
+const behaviorLimiter = rateLimit({ name: "visitor-behavior", max: 60, windowSeconds: 600, keyFrom: clientIp });
+router.post("/measurement/behavior", behaviorLimiter, async (req, res) => {
+  if (!behaviorEnabled()) return res.sendStatus(204);
+  if (!isAllowedOrigin(req.headers.origin)) return res.sendStatus(403);
+  try {
+    await recordBehaviorBatch(req.body || {});
+    return res.sendStatus(204);
+  } catch (error) {
+    if (error instanceof BehaviorError) return res.status(400).json({ code: error.code });
+    console.error("[behavior] olaylar kaydedilemedi:", error.message);
+    return res.status(503).json({ code: "MEASUREMENT_UNAVAILABLE" });
+  }
+});
 
 router.post("/measurement/journey", journeyLimiter, (req, res) => acceptJourneyEvent(req, res));
 router.post("/measurement/journey/authenticated", requireAuth, journeyLimiter, (req, res) =>
@@ -1960,7 +1976,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 
 /**
- */
 
 
   try {
@@ -1969,15 +1984,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
-    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
-      projectName: String(req.body.projectName || "").trim(),
-      repoUrl: String(req.body.repoUrl || "").trim(),
-      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
-      targetLaunchDate: req.body.targetLaunchDate || null,
-    });
-    res.status(201).json({ status: "Design partner pilot started", ...result });
   } catch (error) {
     if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
       return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
@@ -1999,7 +2005,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
   try {
 });
-
   }
 });
 
@@ -4327,6 +4332,7 @@ function scheduleBillingCron() {
 }
 
 function scheduleJourneyPruning() {
+  const run = () => Promise.all([pruneProductJourney(), pruneBehaviorEvents()]).catch((error) =>
     console.warn(`[journey] eski olaylar temizlenemedi: ${error.message}`));
   void run();
   setInterval(run, 24 * 60 * 60 * 1000).unref();
