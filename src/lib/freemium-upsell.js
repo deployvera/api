@@ -1,6 +1,8 @@
 import sql from "../config/db.js";
 import { checkEmailDomain } from "./email-domain.js";
 import {
+  recordFailedAttempt,
+  recordSuppressedSkip,
   sendFirstDeployReviewMail,
   sendFreemiumUpsellMail,
   sendReferralInvitePromptMail,
@@ -20,6 +22,8 @@ export async function deliverFreemiumUpsells({
   send = sendFreemiumUpsellMail,
   config = freemiumUpsellConfig(),
   checkDomain = checkEmailDomain,
+  sendFirstDeployReview = sendFirstDeployReviewMail,
+  sendReferralInvitePrompt = sendReferralInvitePromptMail,
   logger = console,
 } = {}) {
   if (!config.enabled) return { claimed: 0, sent: 0 };
@@ -31,8 +35,14 @@ export async function deliverFreemiumUpsells({
       const domain = await checkDomain(recipient.recipient_email);
       if (!domain.ok) {
         logger.warn(`[freemium-upsell] alan adı posta almıyor (${domain.code})`);
+        recordFailedAttempt("freemium_upsell", recipient.recipient_email, "EMAIL_DOMAIN_UNREACHABLE", { userId: recipient.recipient_id });
+      } else if (await isSuppressed(recipient.recipient_email)) {
+        // SES bounce/complaint (email_suppressions) SQL talebinde görülmez; gönderimden önce burada kontrol edilir.
+        recordSuppressedSkip("freemium_upsell", recipient.recipient_email, { userId: recipient.recipient_id });
+        outcome = "SKIPPED_SUPPRESSED";
       } else {
         const res = await send({
+          userId: recipient.recipient_id,
           to: recipient.recipient_email,
           name: recipient.recipient_name,
           stage: recipient.stage,
@@ -53,9 +63,67 @@ export async function deliverFreemiumUpsells({
     }
   }
 
+  const claimedMailJobs = [
+    {
+      kind: "first_deploy_review",
+      claim: () => db`SELECT * FROM claim_first_deploy_review_mails(20)`,
+      release: (id) => db`SELECT release_first_deploy_review_mail(${id})`,
+      send: (r) => sendFirstDeployReview({
+        userId: r.recipient_id,
+        to: r.recipient_email,
+        name: r.recipient_name,
+        lang: r.recipient_language || "en",
+        deploymentName: r.deployment_name,
+      }),
+    },
+    {
+      kind: "referral_invite_prompt",
+      claim: () => db`SELECT * FROM claim_referral_invite_prompts(20)`,
+      release: (id) => db`SELECT release_referral_invite_prompt(${id})`,
+      send: (r) => sendReferralInvitePrompt({
+        userId: r.recipient_id,
+        to: r.recipient_email,
+        name: r.recipient_name,
+        lang: r.recipient_language || "en",
+        referralCode: r.referral_code,
+      }),
+    },
+  ];
 
+  for (const job of claimedMailJobs) {
+    try {
+      const targets = await job.claim();
+      for (const r of targets) {
+        // Talep anında işaretlenen "gönderildi" damgası SONUCA göre düzeltilir: başarısızsa
+        // geri alınır (en çok 3 başarısız denemeye kadar, bkz. db/170) ve sonraki turda yeniden denenir.
+        let delivered = false;
+        let release = true;
+        try {
+          const domain = await checkDomain(r.recipient_email);
+          if (!domain.ok) {
+            recordFailedAttempt(job.kind, r.recipient_email, "EMAIL_DOMAIN_UNREACHABLE", { userId: r.recipient_id });
+          } else if (await isSuppressed(r.recipient_email)) {
+            recordSuppressedSkip(job.kind, r.recipient_email, { userId: r.recipient_id });
+            release = false;
+          } else {
+            const res = await job.send(r);
+            delivered = res?.delivered === true;
+          }
+        } catch (err) {
+          logger.warn(`[${job.kind}] gönderilemedi: ${err.message}`);
+        }
+        if (delivered) {
+          sent += 1;
+        } else if (release) {
+          try {
+            await job.release(r.recipient_id);
+          } catch (err) {
+            logger.warn(`[${job.kind}] işaret geri alınamadı: ${err.message}`);
+          }
         }
       }
+    } catch (err) {
+      logger.warn(`[${job.kind}] sorgu hatası: ${err.message}`);
     }
   }
 

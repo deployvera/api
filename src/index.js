@@ -1976,6 +1976,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 
 /**
+ */
 
 
   try {
@@ -1984,6 +1985,15 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
+    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
+      projectName: String(req.body.projectName || "").trim(),
+      repoUrl: String(req.body.repoUrl || "").trim(),
+      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
+      targetLaunchDate: req.body.targetLaunchDate || null,
+    });
+    res.status(201).json({ status: "Design partner pilot started", ...result });
   } catch (error) {
     if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
       return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
@@ -2005,8 +2015,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
   try {
 });
-  }
-});
+
+
 
 
 // ------------------------------------------------------ katalog ve hizmetler ---
@@ -4625,6 +4635,7 @@ app.use((error, _req, res, next) => {
   scheduleCriticalSecurityMail();
   scheduleOnboardingNudges();
   scheduleFreemiumUpsells();
+  scheduleEmailOutboxRetry();
   scheduleLogArchivePurge();
   userIpAudit.scheduleUserIpHistoryPrune();
   scheduleVeyraInternalTokenPurge();

@@ -25,6 +25,7 @@
     "test:profile": "node src/lib/profile.smoke.mjs",
     "test:session": "node src/lib/session.smoke.mjs && node src/lib/reauth.smoke.mjs",
     "test:mobile-security": "node src/lib/mobile-signature.smoke.mjs",
+    "test:notifications": "node src/lib/mailer-notifications.smoke.mjs && node src/lib/verified-user-notification.smoke.mjs && node src/lib/onboarding-nudge.smoke.mjs && node src/lib/email-outbox.smoke.mjs",
     "test:trial": "node src/lib/trial.smoke.mjs",
     "test:db-admin": "node src/lib/database-connections.smoke.mjs",
     "test:db-tools": "node src/lib/database-admin-tools.smoke.mjs && cd adminer/redis-commander && npm ci --ignore-scripts --omit=optional && node harden.mjs && node integration.mjs",

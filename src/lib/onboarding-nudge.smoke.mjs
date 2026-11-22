@@ -74,6 +74,7 @@ const send = async (mail) => {
   return { delivered: mail.to !== "c@example.test" };
 };
 const reachable = async () => ({ ok: true });
+const result = await deliverOnboardingNudges({ db, send, config: on, checkDomain: reachable, isSuppressed: async () => false });
 assert.deepEqual(result, { claimed: 3, sent: 1 });
 assert.deepEqual(calls[0].values, [15], "claim uses the configured delay");
 assert.deepEqual(calls.slice(1).map((c) => c.values), [["u1", "SENT"], ["u2", "FAILED"], ["u3", "FAILED"]]);
@@ -86,6 +87,7 @@ const flakyDb = (strings, ...values) => {
   return flaky.db(strings, ...values);
 };
 const delivered = [];
+assert.deepEqual(await deliverOnboardingNudges({ db: flakyDb, send: async (mail) => { delivered.push(mail.to); return { delivered: true }; }, config: on, checkDomain: reachable, isSuppressed: async () => false }), { claimed: 2, sent: 2 });
 assert.deepEqual(delivered, ["a@example.test", "b@example.test"]);
 
 // A mail domain without MX/A records is skipped without an SMTP attempt and marked FAILED.
@@ -95,11 +97,24 @@ const deadResult = await deliverOnboardingNudges({
   db: dead.db,
   send: async (mail) => { attempted.push(mail.to); return { delivered: true }; },
   config: on,
+  isSuppressed: async () => false,
   checkDomain: async (email) => (email === "a@example.test" ? { ok: false, reason: "EMAIL_DOMAIN_UNREACHABLE" } : { ok: true }),
 });
 assert.deepEqual(deadResult, { claimed: 2, sent: 1 });
 assert.deepEqual(attempted, ["b@example.test"], "no SMTP attempt for an unreachable domain");
 assert.deepEqual(dead.calls.slice(1).map((c) => c.values), [["u1", "FAILED"], ["u2", "SENT"]]);
+
+// SES/operator suppression: no SMTP attempt, outcome FAILED (the SQL function only accepts SENT/FAILED).
+const suppressedRun = fakeDb(recipients.slice(0, 2));
+const suppressedSends = [];
+const suppressedResult = await deliverOnboardingNudges({
+  db: suppressedRun.db, config: on, checkDomain: reachable,
+  isSuppressed: async (email) => email === "a@example.test",
+  send: async (mail) => { suppressedSends.push(mail.to); return { delivered: true }; },
+});
+assert.deepEqual(suppressedResult, { claimed: 2, sent: 1 });
+assert.deepEqual(suppressedSends, ["b@example.test"], "suppressed recipients are never mailed");
+assert.deepEqual(suppressedRun.calls.slice(1).map((c) => c.values), [["u1", "FAILED"], ["u2", "SENT"]]);
 
 // Enqueue is a no-op while the feature is off, so no row is stored without a purpose.
 const off = fakeDb([]);

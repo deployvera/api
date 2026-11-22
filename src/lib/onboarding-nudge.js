@@ -48,6 +48,11 @@ export async function deliverOnboardingNudges({
       // posta gönderici itibarını düşürür. DNS'e ulaşılamazsa kontrol açık geçer.
       const domain = await checkDomain(recipient.recipient_email);
       if (!domain.ok) throw new Error(`alan adı posta almıyor (${domain.reason ?? "EMAIL_DOMAIN_UNREACHABLE"})`);
+      // SES bounce/complaint ve operatör bastırma listesi (SQL yalnız auth_mail_suppressions'a bakar).
+      if (await isSuppressed(recipient.recipient_email)) {
+        recordSuppressedSkip("onboarding_nudge", recipient.recipient_email, { userId: recipient.recipient_id });
+        throw new Error("alıcı bastırma listesinde");
+      }
       const result = await send({
         to: recipient.recipient_email,
         name: recipient.recipient_name,

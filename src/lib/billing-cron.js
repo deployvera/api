@@ -4,6 +4,7 @@ import { stopAllForService } from "./deployments.js";
 import { stopAllManagedDatabasesForService } from "./managed-databases.js";
 import { withUser } from "./db-context.js";
 import { sendComplimentaryExpiryMail } from "./mailer.js";
+import { maskRecipient } from "./email-outbox.js";
 import { processPaidDomainRegistrations } from "./domain-registrations.js";
 
 /**
@@ -79,6 +80,7 @@ async function renewDueServices() {
       await notifyInvoice(service.user_email, invoice, { paid: invoice.paid });
       issued += 1;
       console.log(
+        `[billing] yenileme faturası ${invoice.number} · ${maskRecipient(service.user_email)} · ${invoice.paid ? "ödendi" : "bekliyor"}${service.is_trial ? " · deneme" : ""}`,
       );
     } catch (error) {
       console.error(`[billing] yenileme faturası kesilemedi (hizmet ${service.id}): ${error.message}`);
@@ -102,6 +104,7 @@ async function remindOverdue() {
       await notifyOverdue(row.user_email, invoice);
       await sql`SELECT billing_mark_overdue_reminded(${row.id})`;
       sent += 1;
+      console.log(`[billing] vade hatırlatması ${invoice.number} · ${maskRecipient(row.user_email)}`);
     } catch (error) {
       console.error(`[billing] hatırlatma gönderilemedi (fatura ${row.id}): ${error.message}`);
     }
@@ -129,6 +132,7 @@ async function suspendOverdueServices() {
       if (invoice) await notifySuspended(row.user_email, invoice);
 
       suspended += 1;
+      console.log(`[billing] hizmet askıya alındı (ödeme gecikmesi) · ${maskRecipient(row.user_email)} · fatura ${row.invoice_number}`);
     } catch (error) {
       console.error(`[billing] askıya alınamadı (hizmet ${row.id}): ${error.message}`);
     }
@@ -156,6 +160,7 @@ async function suspendExpiredTrials() {
       );
 
       suspended += 1;
+      console.log(`[billing] deneme süresi doldu, hizmet askıya alındı · ${maskRecipient(row.user_email)} · fatura ${row.invoice_number}`);
     } catch (error) {
       console.error(`[billing] deneme askıya alınamadı (hizmet ${row.id}): ${error.message}`);
     }
@@ -185,16 +190,23 @@ async function remindExpiringComplimentaryServices() {
   let sent = 0;
   for (const row of due) {
     try {
+      const result = await sendComplimentaryExpiryMail({
         to: row.user_email,
         service: { id: row.id, label: row.label },
         daysRemaining: row.days_remaining,
       });
+      // Gönderilmediyse (SMTP yok / izin listesi) hatırlatma "yapıldı" yazılmaz; sonraki turda yeniden denenir.
+      if (result?.delivered !== true) {
+        console.warn(`[billing] ücretsiz hizmet hatırlatması gönderilemedi, tekrar denenecek (hizmet ${row.id})`);
+        continue;
+      }
       await sql`
         INSERT INTO complimentary_service_reminders (service_id, reminder_key)
         VALUES (${row.id}, ${row.reminder_key})
         ON CONFLICT DO NOTHING
       `;
       sent += 1;
+      console.log(`[billing] ücretsiz hizmet hatırlatması ${row.reminder_key} · ${maskRecipient(row.user_email)}`);
     } catch (error) {
       console.error(`[billing] ücretsiz hizmet hatırlatması gönderilemedi (hizmet ${row.id}): ${error.message}`);
     }

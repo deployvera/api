@@ -2,6 +2,7 @@ import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 import emailFeedbackStore from "./email-feedback-store.js";
 import { createGuardedSmtpSender, smtpDeliverySettings } from "./mail-delivery.js";
+import emailOutbox, { maskRecipient } from "./email-outbox.js";
 
 dotenv.config();
 
@@ -77,6 +78,55 @@ const sendSmtpMail = createGuardedSmtpSender({
   isSuppressed: (hash) => suppressionEnabled ? emailFeedbackStore.isSuppressed(hash) : false,
   configurationSet,
 });
+
+
+/**
+ * Merkezi izleme sarmalayıcısı: her gönderimin sonucu email_outbox'a düşer
+ * (adres yok; hash + alan adı + sabit hata kodu). Davranış değişmez: hata aynen
+ * fırlatılır, kayıt ateşle-unut yapılır ve istek yolunu bekletmez.
+ * `meta`: { userId, context, retryOf } (kişisel olmayan başvurular).
+ */
+async function sendTracked(kind, options, meta = {}) {
+  try {
+    const info = await sendSmtpMail(options);
+    emailOutbox.record({ kind, to: options.to, messageId: info?.messageId, ...meta });
+    return info;
+  } catch (error) {
+    emailOutbox.record({ kind, to: options.to, error, ...meta });
+    throw error;
+  }
+}
+
+/** Gönderilemeyen (yapılandırma/izin listesi) durumları da kayda geçirir; true dönerse çağıran erken çıkar. */
+function notConfigured(kind, to, meta = {}) {
+  if (isConfigured()) return false;
+  emailOutbox.record({ kind, to, code: "MAIL_NOT_CONFIGURED", ...meta });
+  return true;
+}
+function notDeliverable(kind, to, meta = {}) {
+  if (isDeliverable(to)) return false;
+  emailOutbox.record({ kind, to, code: "MAIL_DOMAIN_NOT_ALLOWED", ...meta });
+  return true;
+}
+const undelivered = (kind, to, meta = {}) => notConfigured(kind, to, meta) || notDeliverable(kind, to, meta);
+
+/**
+ * Bastırma listesi kontrolü (SES bounce/complaint + operatör listesi). Zamanlanmış/pazarlama
+ * türlerinden önce çağrılır; MAIL_SUPPRESSION_ENABLED'dan bağımsızdır. true: gönderme.
+ */
+export async function isRecipientSuppressed(to) {
+  return emailOutbox.isSuppressed(to);
+}
+
+/** Bastırılmış alıcı için gönderilmeyen denemeyi kayda geçirir. */
+export function recordSuppressedSkip(kind, to, meta = {}) {
+  emailOutbox.record({ kind, to, code: "MAIL_RECIPIENT_SUPPRESSED", ...meta });
+}
+
+/** Gönderim öncesi başarısız kaydı (ör. alan adı posta almıyor) yazar. */
+export function recordFailedAttempt(kind, to, code, meta = {}) {
+  emailOutbox.record({ kind, to, code, ...meta });
+}
 
 let transporter = null;
 
@@ -223,12 +273,17 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
   const minutes = Math.max(1, Math.round(expiresInSeconds / 60));
   const { subject, text, html } = otpTemplate({ otp, minutes, lang, theme });
 
+  if (notConfigured("otp", to)) {
+    console.log(`[mail] (gönderilmedi, SMTP yok) ${maskRecipient(to)} → kod ${otp}`);
     return { delivered: false };
   }
 
+  if (notDeliverable("otp", to)) {
+    console.log(`[mail] (gönderilmedi, alan adı listede değil) ${maskRecipient(to)} → kod ${otp}`);
     return { delivered: false };
   }
 
+  const info = await sendTracked("otp", {
     ...senderHeaders(),
     to,
     subject,
@@ -236,6 +291,7 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
     html,
   });
 
+  console.log(`[mail] doğrulama kodu gönderildi → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
@@ -267,12 +323,17 @@ export function resetTemplate({ link, minutes, lang, theme }) {
   const minutes = Math.max(1, Math.round(expiresInSeconds / 60));
   const { subject, text, html } = resetTemplate({ link, minutes, lang, theme });
 
+  if (notConfigured("password_reset", to)) {
+    console.log(`[mail] (gönderilmedi, SMTP yok) ${maskRecipient(to)} → sıfırlama bağlantısı ${link}`);
     return { delivered: false };
   }
 
+  if (notDeliverable("password_reset", to)) {
+    console.log(`[mail] (gönderilmedi, alan adı listede değil) ${maskRecipient(to)} → ${link}`);
     return { delivered: false };
   }
 
+  const info = await sendTracked("password_reset", {
     ...senderHeaders(),
     to,
     subject,
@@ -280,6 +341,7 @@ export function resetTemplate({ link, minutes, lang, theme }) {
     html,
   });
 
+  console.log(`[mail] sıfırlama bağlantısı gönderildi → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
@@ -316,9 +378,12 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
 
   const { subject, text, html } = passwordChangedTemplate({ lang, theme, byAdmin });
 
+  if (undelivered("password_changed", to)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → şifre değişikliği bildirimi`);
     return { delivered: false };
   }
 
+  const info = await sendTracked("password_changed", {
     ...senderHeaders(),
     to,
     subject,
@@ -326,6 +391,7 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
     html,
   });
 
+  console.log(`[mail] şifre değişikliği bildirimi → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true };
 }
 
@@ -346,8 +412,12 @@ export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
 }
 
   const { subject, text, html } = agentAccessGrantedTemplate({ lang, theme, kind, label: String(label).slice(0, 80) });
+  if (undelivered("agent_access", to)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ajan erişimi bildirimi`);
     return { delivered: false };
   }
+  const info = await sendTracked("agent_access", { ...senderHeaders(), to, subject, text, html });
+  console.log(`[mail] ajan erişimi bildirimi → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true };
 }
 
@@ -416,10 +486,14 @@ export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
   const securityUrl = `${PANEL}/clientarea/settings`;
     name, signedInAt, ip, userAgent, lang, theme, securityUrl,
   });
+  if (undelivered("login_alert", to)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → giriş uyarısı`);
     return { delivered: false };
   }
+  const info = await sendTracked("login_alert", {
     ...senderHeaders(), to, subject, text, html,
   });
+  console.log(`[mail] giriş uyarısı → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
@@ -497,6 +571,7 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
     console.log(`[mail] (gönderilmedi) yönetici → ${template.subject}`);
     return { delivered: false };
   }
+  const info = await sendTracked(kind, {
     ...senderHeaders(),
     to: ADMIN_NOTIFICATION_EMAIL,
     subject: template.subject,
@@ -510,9 +585,11 @@ export const sendAdminVerifiedUserMail = (options) => {
   if (options?.user?.status !== "ACTIVE" || options.user.email_verified !== true) {
     return Promise.resolve({ delivered: false });
   }
+  return sendAdminNotification(adminVerifiedUserTemplate(options), "admin_verified_user");
 };
 
 export const sendAdminServiceOrderMail = (options) =>
+  sendAdminNotification(adminServiceOrderTemplate(options), "admin_service_order");
 
 /** Telefon eşleştirme kodu e-postaya asla yazılmaz; yalnızca işlem haberi verilir. */
 export function adminMobilePairingTemplate({ adminEmail, expiresAt, replacedPending }) {
@@ -537,6 +614,7 @@ export function adminMobilePairingTemplate({ adminEmail, expiresAt, replacedPend
 }
 
 export const sendAdminMobilePairingMail = (options) =>
+  sendAdminNotification(adminMobilePairingTemplate(options), "admin_mobile_pairing");
 
 /** Deneme başlangıcı — faturasız olduğu için ayrı, daha sade bir şablon. */
 export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt }) {
@@ -557,6 +635,7 @@ export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt
 }
 
 export const sendAdminTrialStartedMail = (options) =>
+  sendAdminNotification(adminTrialStartedTemplate(options), "admin_trial_started");
 
 /** Yayın e-postasında gösterilecek derleme yöntemi etiketi. */
 const BUILD_METHOD_LABELS = {
@@ -633,6 +712,7 @@ export function adminProjectLiveTemplate({ event, user, project, buildDurationMs
 }
 
 export const sendAdminProjectLiveMail = (options) =>
+  sendAdminNotification(adminProjectLiveTemplate(options), "admin_project_live");
 
 export function formatTicketNumber(ticket) {
   const num = Number(ticket?.number || 0);
@@ -677,6 +757,7 @@ export function adminTicketActivityTemplate({ ticket, customerEmail, activity, m
 }
 
 export const sendAdminTicketActivityMail = (options) =>
+  sendAdminNotification(adminTicketActivityTemplate(options), "admin_ticket_activity");
 
 /** Tutarı okunur biçime çevirir; e-postada Intl'e güvenmiyoruz. */
 const money = (amount, currency = "TRY") => {
@@ -790,56 +871,98 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
     panelUrl,
     hasAttachment: validAttachments.length > 0,
   });
+  // Yeniden deneme için kişisel olmayan başvurular (fatura kimliği + sahibi).
+  const meta = { userId: outbox.userId ?? invoice.user_id ?? null, context: { invoiceId: invoice.id }, retryOf: outbox.retryOf ?? null };
 
+  if (undelivered(kind, to, meta)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
     return { delivered: false };
   }
 
+  const info = await sendTracked(kind, {
     ...senderHeaders(),
     to,
     subject,
     text,
     html,
     ...(validAttachments.length > 0 ? { attachments: validAttachments } : {}),
+  }, meta);
 
+  console.log(`[mail] ${subject} → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true };
 }
 
+export const sendInvoiceMail = (options) => sendInvoiceLike("invoice_issued", invoiceTemplate, options);
+export const sendPaymentMail = (options) => sendInvoiceLike("invoice_paid", paymentTemplate, options);
+export const sendOverdueMail = (options) => sendInvoiceLike("invoice_overdue", overdueTemplate, options);
+export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended", suspendedTemplate, options);
 
+  const text = `${copy.title}\n\n${copy.lead}\n\n${panelUrl}\n`;
   const html = layout({
+    severity: "warning",
+    theme,
+    lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      ${cta(panelUrl, `${escapeHtml(copy.button)}`)}`,
   });
+  return { subject: copy.title, text, html };
 }
 
+  const panelUrl = `${PANEL}/clientarea/services/${service.id}`;
+  const { subject, text, html } = complimentaryExpiryTemplate({
   });
+  if (undelivered("complimentary_expiry", to)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
     return { delivered: false };
   }
+  const info = await sendTracked("complimentary_expiry", {
+    ...senderHeaders(), to, subject, text, html,
+  });
+  console.log(`[mail] ${subject} → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
+/** Destek ekibi yanıt verdiğinde müşteriye gönderilen bildirim. */
+  const tr = lang !== "en";
+  const number = formatTicketNumber(ticket);
+    ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
+    : `DeployVera replied to your ticket ${number}, “${ticket.subject}”.`);
+  const text = `${title}\n\n${lead}\n\n${reply}\n\n${panelUrl}\n`;
   const html = layout({
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 }
 
+  const panelUrl = `${PANEL}/clientarea/support/${ticket.id}`;
+  if (undelivered("ticket_reply", to)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
+    return { delivered: false };
+  }
+  const info = await sendTracked("ticket_reply", {
+    ...senderHeaders(MANUAL_REPLY_TO_EMAIL), to, subject, text, html,
+  });
+  console.log(`[mail] ${subject} → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true };
+}
+
+/**
+ */
+
+    tr: {
+    },
+    en: {
     },
     de: {
     },
     fr: {
     },
+    zh: {
     },
-
-}
-
-    return { delivered: false };
-  }
-  });
-  return { delivered: true };
-}
-
-/** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
-  const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({
     severity: "danger",
@@ -858,13 +981,18 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
   });
 }
 
+  if (undelivered("security_advisory", to)) return;
 }
 
   const panelUrl = `${PANEL}/clientarea/deployments/${deployment.id}`;
+  if (undelivered("deployment_failure", to)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
     return { delivered: false };
   }
+  const info = await sendTracked("deployment_failure", {
     ...senderHeaders(), to, subject, text, html,
   });
+  console.log(`[mail] ${subject} → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true };
 }
 
@@ -873,7 +1001,6 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
-  const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const html = layout({
     severity: "danger",
     lang: "tr",
@@ -887,6 +1014,7 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
 }
 
 export const sendAdminDeploymentFailureMail = (options) =>
+  sendAdminNotification(adminDeploymentFailureTemplate(options), "admin_deployment_failure");
 
 /** High-confidence repository abuse finding; never include source files, logs, or credentials. */
 function describeRiskContainment(containment) {
@@ -924,6 +1052,7 @@ export function adminDeploymentRiskTemplate({ deployment, finding, sha, source =
 }
 
 export const sendAdminDeploymentRiskMail = (options) =>
+  sendAdminNotification(adminDeploymentRiskTemplate(options), "admin_deployment_risk");
 
 /** Havuz kilitleri için yöneticiye kod ve güvenli kaynak bağlamı gönderir; secret/log içermez. */
 export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, poolState, poolError, action }) {
@@ -943,6 +1072,7 @@ export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, 
 }
 
 export const sendAdminOperationalErrorMail = (options) =>
+  sendAdminNotification(adminOperationalErrorTemplate(options), "admin_operational_error");
 
 /** Yönetici dağıtım detayından müşteriye gönderilen teknik destek mesajı. */
   const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
@@ -956,13 +1086,17 @@ export const sendAdminOperationalErrorMail = (options) =>
   return { subject: safeSubject, text, html };
 }
 
+  if (undelivered("deployment_support", to)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${safeSubject}`);
     return { delivered: false };
   }
+  const info = await sendTracked("deployment_support", {
     to,
     subject: safeSubject,
     text,
     html,
   });
+  console.log(`[mail] teknik destek → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
@@ -981,6 +1115,7 @@ export const sendAdminOperationalErrorMail = (options) =>
 
   if (!isConfigured()) throw new Error("SMTP_NOT_CONFIGURED");
   const { subject: safeSubject, text, html } = publicContactTemplate({ name, email, subject, message, lang });
+  const info = await sendTracked("public_contact", {
     from: { name: FROM_NAME, address: FROM },
     replyTo: { name: String(name).slice(0, 100), address: email },
     subject: `[İletişim] ${safeSubject}`,
@@ -1012,6 +1147,7 @@ export function newsletterTemplate({ lang, subject, body, unsubscribeUrl, theme 
 }
 
   const mail = newsletterTemplate({ lang, subject, body, unsubscribeUrl: link });
+  return sendTracked("newsletter", {
     ...senderHeaders(),
     to,
     subject: mail.subject,
@@ -1047,10 +1183,16 @@ export function newsletterConfirmTemplate({ lang, link, theme }) {
 }
 
   const mail = newsletterConfirmTemplate({ lang, link, theme });
+  if (notConfigured("newsletter_confirm", to)) {
+    console.log(`[mail] (gönderilmedi, SMTP yok) bülten onayı → ${maskRecipient(to)}`);
     return { delivered: false };
   }
+  if (notDeliverable("newsletter_confirm", to)) {
+    console.log(`[mail] (gönderilmedi, alan adı listede değil) bülten onayı → ${maskRecipient(to)}`);
     return { delivered: false };
   }
+  const info = await sendTracked("newsletter_confirm", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html });
+  console.log(`[mail] bülten onayı gönderildi → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
@@ -1060,11 +1202,13 @@ export function newsletterConfirmTemplate({ lang, link, theme }) {
     lang: normalizedLang,
     body: (c) => `
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
-      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
   });
   return { subject: copy.subject, text, html };
 }
 
+  if (undelivered("freemium_upsell", to, { userId })) return { delivered: false };
+  const info = await sendTracked("freemium_upsell", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
+  console.log(`[mail] freemium upsell (${stage}) → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
@@ -1112,6 +1256,9 @@ export function runtimeProcessSuspicionTemplate({ name, lang = "en", deploymentN
 
 export async function sendRuntimeProcessSuspicionMail({ to, name, lang = "en", deploymentName, rule }) {
   const mail = runtimeProcessSuspicionTemplate({ name, lang, deploymentName, rule });
+  if (undelivered("runtime_suspicion", to)) return { delivered: false };
+  const info = await sendTracked("runtime_suspicion", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html });
+  console.log(`[mail] runtime suspicion (${rule}) → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
@@ -1148,7 +1295,11 @@ export function firstDeployReviewTemplate({ name, lang = "en", deploymentName = 
   return { subject: copy.subject, text, html };
 }
 
+export async function sendFirstDeployReviewMail({ userId, to, name, lang = "en", deploymentName }) {
   const mail = firstDeployReviewTemplate({ name, lang, deploymentName });
+  if (undelivered("first_deploy_review", to, { userId })) return { delivered: false };
+  const info = await sendTracked("first_deploy_review", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
+  console.log(`[mail] first deploy review → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
@@ -1186,7 +1337,11 @@ export function referralInvitePromptTemplate({ name, lang = "en", referralCode =
   return { subject: copy.subject, text, html };
 }
 
+export async function sendReferralInvitePromptMail({ userId, to, name, lang = "en", referralCode }) {
   const mail = referralInvitePromptTemplate({ name, lang, referralCode });
+  if (undelivered("referral_invite_prompt", to, { userId })) return { delivered: false };
+  const info = await sendTracked("referral_invite_prompt", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
+  console.log(`[mail] referral invite prompt → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
@@ -1208,6 +1363,7 @@ export async function sendReferralJoinedMail({ to, name, lang = "en" }) {
     zh: {
     },
   }[normalizedLang];
+  if (undelivered("referral_joined", to)) return { delivered: false };
   const text = `${copy.subject}\n\n${copy.body}\n\n${panelUrl}\n`;
   const html = layout({
     severity: "info",
@@ -1216,11 +1372,14 @@ export async function sendReferralJoinedMail({ to, name, lang = "en" }) {
       <p class="nb-muted" style="margin:0 0 24px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.body)}</p>
       ${cta(panelUrl, escapeHtml(copy.button))}`,
   });
+  const info = await sendTracked("referral_joined", { ...senderHeaders(), to, subject: copy.subject, text, html });
+  console.log(`[mail] referral joined → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
 export async function sendAdminReviewSubmittedMail({ userEmail, userName, deploymentName, rating, comment }) {
   const adminTo = process.env.ADMIN_NOTIFY_EMAIL || process.env.SUPPORT_EMAIL || "admin@example.com";
+  if (undelivered("admin_review_notice", adminTo)) return { delivered: false };
   const text = `Kullanıcı: ${userName || "-"} (${userEmail})\nProje: ${deploymentName || "-"}\nPuan: ${rating}/5\n\nYorum:\n${comment}\n`;
   const html = layout({
     severity: "info",
@@ -1229,5 +1388,7 @@ export async function sendAdminReviewSubmittedMail({ userEmail, userName, deploy
       <p class="nb-muted" style="margin:0 0 12px;font-size:14px;color:${c.muted};">Proje: <strong>${escapeHtml(deploymentName || "-")}</strong></p>
       <p class="nb-text" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.text};">${escapeHtml(comment)}</p>`,
   });
+  const info = await sendTracked("admin_review_notice", { ...senderHeaders(), to: adminTo, subject, text, html });
+  console.log(`[mail] admin review notice → ${maskRecipient(adminTo)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
