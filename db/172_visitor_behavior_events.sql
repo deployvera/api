@@ -80,6 +80,7 @@ BEGIN
   ),
   sess AS (
     SELECT session_id,
+           bool_or(is_returning) AS is_ret,
            bool_or(event_type = 'page_view' AND path ~ '^/(tr|en|de|fr|zh)?/?$') AS saw_landing,
            bool_or(event_type = 'page_view' AND path = '/register') AS saw_register,
            bool_or(event_type = 'goal' AND element = 'signup_completed') AS signed_up
@@ -89,6 +90,8 @@ BEGIN
     'totals', jsonb_build_object(
       'pageViews', (SELECT COUNT(*) FROM ev WHERE event_type = 'page_view'),
       'sessions', (SELECT COUNT(*) FROM sess),
+      'newSessions', (SELECT COUNT(*) FROM sess WHERE NOT is_ret),
+      'returningSessions', (SELECT COUNT(*) FROM sess WHERE is_ret)
     ),
     'funnel', jsonb_build_object(
       'landing', (SELECT COUNT(*) FROM sess WHERE saw_landing),
