@@ -1979,15 +1979,13 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 /**
  */
-  }
-});
+
 
   try {
   } catch (error) {
   }
 });
 
-router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
     assertPurchaseProfileComplete(purchaseProfile);
