@@ -55,6 +55,7 @@ assert.doesNotMatch(registration.html, /Ada <script>/);
 
 const order = adminServiceOrderTemplate({
   user: { email: "customer@example.com" },
+  service: { plan_id: "container-basic", billing_cycle: "MONTHLY" },
   invoice: {
     number: "DV-2026-0003",
     total: 118.8,
@@ -174,3 +175,18 @@ for (const lang of ["de", "fr"]) {
   }
 }
 console.log("German/French customer mail templates: ok");
+
+// Freemium upgrade mails must link to an existing plan id (container-basic), never the retired container-starter.
+{
+  const { freemiumUpsellTemplate } = await import("./mailer.js");
+  for (const lang of ["tr", "en", "de", "fr", "zh"]) {
+    for (const stage of ["day7_custom_domain", "day21_growth"]) {
+      const mail = freemiumUpsellTemplate({ name: "Ada", lang, stage });
+      for (const body of [mail.text, mail.html]) {
+        assert.match(body, /\/clientarea\/order\?category=container&(?:amp;)?plan=container-basic/);
+        assert.doesNotMatch(body, /container-starter/);
+      }
+    }
+  }
+  console.log("freemium upsell mail links: ok");
+}
