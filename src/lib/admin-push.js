@@ -2,6 +2,37 @@ import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 
 export const validPushToken = (token) => typeof token === "string" && /^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]{10,200}\]$/.test(token);
+const departmentLabel = { TECHNICAL: "Teknik", SALES: "Satış", BILLING: "Faturalandırma" };
+const clip = (value, max = 60) => {
+  const text = String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+};
+// Başlık ve özet yalnızca konu, kategori, proje adı ve talep numarası içerir; mesaj gövdesi ve e-posta asla girmez.
+function pushCopy(kind, detail) {
+  const ticket = detail?.number ? `Talep #${detail.number}` : "Destek talebi";
+  const category = departmentLabel[detail?.department] || "Destek";
+  const subject = clip(detail?.subject, 80);
+  const name = clip(detail?.name, 80) || "Proje";
+  return {
+    CUSTOMER_CREATED: ["Yeni kullanıcı kaydı", "Yeni bir müşteri hesabı oluşturuldu."],
+    TICKET_CREATED: ["Yeni destek talebi", `${ticket} · ${category}${subject ? `: ${subject}` : ""}`],
+    TICKET_REPLY: ["Destek talebine yanıt", `${ticket} · ${category}${subject ? `: ${subject}` : ""}`],
+    DEPLOYMENT_LIVE: ["Yeni yayın", `${name} yayınlandı.`],
+    DEPLOYMENT_FAILED: ["Dağıtım başarısız", `${name} dağıtımı başarısız oldu.`],
+    TEST: ["AdminVera bildirimleri hazır", "Bu telefon sunucudan gönderilen test bildirimini aldı."],
+  }[kind];
+}
+const channelByKind = { CUSTOMER_CREATED: "customers", TICKET_CREATED: "support", TICKET_REPLY: "support", DEPLOYMENT_LIVE: "deployments", DEPLOYMENT_FAILED: "deployments", TEST: "support" };
+const resourceByKind = { CUSTOMER_CREATED: "users", TICKET_CREATED: "tickets", TICKET_REPLY: "tickets", DEPLOYMENT_LIVE: "deployments", DEPLOYMENT_FAILED: "deployments" };
+
+export async function pushMessage(tx, event, token) {
+  const [row] = event.target_id && event.kind !== "TEST"
+    ? await tx`SELECT admin_push_event_detail(${event.kind}, ${event.target_id}) AS detail`
+    : [{ detail: null }];
+  const [title, body] = pushCopy(event.kind, row?.detail);
+  const resource = resourceByKind[event.kind];
+  return { to: token, title, body, sound: "default", priority: "high", channelId: channelByKind[event.kind],
+    data: { eventId: event.id, path: resource && event.target_id ? `/resource/${resource}/${event.target_id}` : "/alerts" } };
 }
 
 export async function registerPush(deviceId, token) {
@@ -46,6 +77,7 @@ export async function deliverPushQueue() {
       }
       try {
         const receipt = event.status === "ACCEPTED";
+        const response = await expoRequest(receipt ? "getReceipts" : "send", receipt ? { ids: [event.receipt_id] } : await pushMessage(tx, event, event.push_token));
         const result = receipt ? response.data?.[event.receipt_id] : response.data;
         if (!result && receipt && Date.now() - new Date(event.created_at).getTime() < 24 * 60 * 60_000) {
           await tx`UPDATE admin_mobile_push_queue SET next_attempt_at = now() + interval '15 minutes' WHERE id = ${event.id}`;

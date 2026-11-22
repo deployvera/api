@@ -18,20 +18,25 @@ try {
   assert.equal(await push.registerPush(enrolled.device.id, "not-a-token"), false);
   assert.equal(await push.registerPush(enrolled.device.id, token), true);
   const [user] = await owner`INSERT INTO users(email,password,role,status) VALUES (${`push-customer-${crypto.randomUUID()}@example.test`},'test','user','ACTIVE') RETURNING id`; ids.push(user.id);
+  const [ticket] = await owner`INSERT INTO tickets(user_id,department,subject) VALUES (${user.id},'TECHNICAL','Abonelik sorusu') RETURNING id`; ticketId = ticket.id;
   await owner`INSERT INTO ticket_messages(ticket_id,sender_id,sender_role,author_name,body) VALUES (${ticket.id},${user.id},'CUSTOMER','private name','private message')`;
   assert.equal((await owner`SELECT * FROM admin_mobile_push_queue WHERE device_id=${enrolled.device.id}`).length, 2, "first message must not duplicate new ticket");
   await owner`INSERT INTO ticket_messages(ticket_id,sender_id,sender_role,author_name,body) VALUES (${ticket.id},${user.id},'CUSTOMER','private name','private reply')`;
   await owner`INSERT INTO ticket_messages(ticket_id,sender_id,sender_role,author_name,body) VALUES (${ticket.id},${admin.id},'SUPPORT','Admin','support reply')`;
   const [plan] = await owner`SELECT id FROM plans LIMIT 1`;
   const [service] = await owner`INSERT INTO services(user_id,plan_id,unit_price,status) VALUES (${user.id},${plan.id},0,'ACTIVE') RETURNING id`;
+  const [deployment] = await owner`INSERT INTO deployments(user_id,service_id,name,status) VALUES (${user.id},${service.id},'Test projesi','LIVE') RETURNING id`;
   await owner`UPDATE deployments SET status='FAILED' WHERE id=${deployment.id}`;
   await owner`UPDATE deployments SET status='FAILED' WHERE id=${deployment.id}`;
+  await owner`UPDATE deployments SET status='LIVE' WHERE id=${deployment.id}`;
   const events = await owner`SELECT * FROM admin_mobile_push_queue WHERE device_id=${enrolled.device.id}`;
+  assert.equal(events.length, 5, 'support reply must not be queued'); assert.equal(events.filter(e=>e.kind==='DEPLOYMENT_FAILED').length, 1); assert.equal(events.filter(e=>e.kind==='DEPLOYMENT_LIVE').length, 1);
   const sent = [];
   globalThis.fetch = async (url, init) => {
     assert.ok(String(url).startsWith('https://exp.host/--/api/v2/push/'));
     const payload = JSON.parse(init.body);
     if (String(url).endsWith('/getReceipts')) return Response.json({ data: Object.fromEntries(payload.ids.map(id=>[id,{ status:'ok' }])) });
+    sent.push(payload); assert.doesNotMatch(JSON.stringify(payload), /private (message|reply|name)|example\.test/);
     return Response.json({ data: { status:'ok', id:crypto.randomUUID() } });
   };
   await Promise.all([push.deliverPushQueue(), push.deliverPushQueue()]);
@@ -39,6 +44,10 @@ try {
   await owner`UPDATE admin_mobile_push_queue SET next_attempt_at=now() WHERE device_id=${enrolled.device.id}`;
   await push.deliverPushQueue();
   assert.equal((await owner`SELECT * FROM admin_mobile_push_queue WHERE device_id=${enrolled.device.id} AND status='DELIVERED'`).length, 5);
+  await owner`UPDATE admin_mobile_devices SET push_muted_kinds=ARRAY['TICKET_REPLY']::text[] WHERE id=${enrolled.device.id}`;
+  await owner`INSERT INTO ticket_messages(ticket_id,sender_id,sender_role,author_name,body) VALUES (${ticket.id},${user.id},'CUSTOMER','private name','private reply muted')`;
+  assert.equal((await owner`SELECT count(*)::int AS count FROM admin_mobile_push_queue WHERE device_id=${enrolled.device.id} AND kind='TICKET_REPLY'`)[0].count, 1, 'muted kind must not be queued');
+  await owner`UPDATE admin_mobile_devices SET push_muted_kinds='{}' WHERE id=${enrolled.device.id}`;
   await push.enqueueTest(enrolled.device.id);
   globalThis.fetch = async () => { throw new Error('network error'); };
   await push.deliverPushQueue();
