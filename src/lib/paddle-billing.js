@@ -1,3 +1,4 @@
+import { resolveUpgradeDiscountCode, upgradeOfferPublic } from "./upgrade-discount.js";
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 import { findInvoice } from "./invoices.js";
@@ -184,10 +185,12 @@ export async function getPaddleClientConfig({ env = process.env, db = sql } = {}
   }).filter((item) => item.monthlyPriceId || item.yearlyPriceId);
 
   const founderOffer = await getPaddleFounderOffer({ env, db });
+  return { enabled: true, environment, clientToken, plans, founderOffer, upgradeOffer: upgradeOfferPublic(env) };
 }
 
 export async function preparePaddleCheckout(
   userId,
+  { planId, billingCycle = "MONTHLY", invoiceId = null, agreementsAccepted = false, label = null, adminTestFree = false, discountCode = null } = {},
   { env = process.env, db = sql } = {},
 ) {
   if (!isPaddleConfigured(env)) {
@@ -253,6 +256,7 @@ export async function preparePaddleCheckout(
   }
 
   let discountId = null;
+  let appliedDiscountCode = null;
   if (wantsAdminTest && isAdmin) {
     discountId = await resolveAdminTestDiscountId({ env, db });
     if (!discountId) {
@@ -263,6 +267,9 @@ export async function preparePaddleCheckout(
     const eligibleForFounder = !invMeta
       || String(invMeta.billing_kind || "").toUpperCase() === "INITIAL"
       || Number(invMeta.discount_percent ?? 0) > 0;
+    // Yükseltme kodu: yalnızca yapılandırılmış ve etkin kod kabul edilir; geçersizse sessizce yok sayılır.
+    if (eligibleForFounder) appliedDiscountCode = resolveUpgradeDiscountCode(discountCode, env);
+    if (eligibleForFounder && !appliedDiscountCode) {
       const founderOffer = await getPaddleFounderOffer({ env, db });
       if (founderOffer?.active && founderOffer.discountId) {
         discountId = founderOffer.discountId;
@@ -280,6 +287,7 @@ export async function preparePaddleCheckout(
     planId: plan.id,
     billingCycle: resolvedCycle,
     discountId,
+    discountCode: appliedDiscountCode,
     customerId: customerRow?.customer_id || null,
     customerEmail: userRow?.email || null,
     successUrl,

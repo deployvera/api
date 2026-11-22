@@ -217,8 +217,6 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
       </table>`;
 }
 
-/**
- */
   void theme;
 
   return `<!doctype html>
@@ -953,16 +951,22 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
 /**
  */
 
-    tr: {
-    },
-    en: {
-    },
-    de: {
-    },
-    fr: {
-    },
-    zh: {
-    },
+
+}
+
+export async function sendOnboardingNudgeMail({ userId, to, name, lang, senderName, stage = "none" }) {
+  if (undelivered("onboarding_nudge", to, { userId })) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
+    return { delivered: false };
+  }
+  const info = await sendTracked("onboarding_nudge", {
+  }, { userId });
+  console.log(`[mail] ${subject} → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true };
+}
+
+/** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
+  const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({
     severity: "danger",
@@ -1197,16 +1201,27 @@ export function newsletterConfirmTemplate({ lang, link, theme }) {
   return { delivered: true, messageId: info.messageId };
 }
 
+  const normalizedLang = UPSELL_LANGS.includes(String(lang || "").trim().toLowerCase()) ? String(lang).trim().toLowerCase() : "en";
   const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const orderUrl = upsellOrderUrl({ panel: PANEL, offer, lang: normalizedLang });
+  const copy = upsellCopy({ lang: normalizedLang, stage, firstName, project, limit, offer, monthlyPrice });
+  const parts = [copy.lead, copy.price, copy.offer, copy.help].filter(Boolean);
 
+  const text = `${copy.greeting}\n\n${parts.join("\n\n")}\n\n${orderUrl}\n\n${copy.sign}\n${copy.footer}\n`;
   const html = layout({
     lang: normalizedLang,
     body: (c) => `
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+      ${parts.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
+      ${cta(orderUrl, escapeHtml(copy.cta))}
+      <p class="nb-muted" style="margin:16px 0 0;font-size:14px;color:${c.muted};">${escapeHtml(copy.sign)}</p>
+      <p class="nb-subtle" style="margin:8px 0 0;font-size:12px;color:${c.subtle};">${escapeHtml(copy.footer)}</p>`,
   });
   return { subject: copy.subject, text, html };
 }
 
+export async function sendFreemiumUpsellMail({ userId, to, name, lang = "en", stage = "day7_custom_domain", project = "", limit = "resource", monthlyPrice = null }) {
+  const mail = freemiumUpsellTemplate({ name, lang, stage, project, limit, monthlyPrice });
   if (undelivered("freemium_upsell", to, { userId })) return { delivered: false };
   const info = await sendTracked("freemium_upsell", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] freemium upsell (${stage}) → ${maskRecipient(to)} (${info.messageId})`);

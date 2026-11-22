@@ -1,4 +1,6 @@
 import sql from "../config/db.js";
+import { UPGRADE_PLAN_ID } from "./upgrade-discount.js";
+import { currencyForLang } from "./upgrade-upsell-copy.js";
 import { checkEmailDomain } from "./email-domain.js";
 import {
   recordFailedAttempt,
@@ -15,6 +17,17 @@ let inFlight = false;
 export function freemiumUpsellConfig(env = process.env) {
   return {
   };
+}
+
+/** Kişiselleştirme için proje adı ve Starter aylık fiyatı (plans tablosundan; uydurma değer yok). Hata e-postayı engellemez. */
+export async function loadUpsellContext(db, userId, lang) {
+  const out = { project: "", monthlyPrice: null };
+  try {
+    const [row] = await db`SELECT project_name FROM freemium_upsell_context(${userId})`;
+    out.project = row?.project_name ? String(row.project_name) : "";
+  } catch { /* bağlam yoksa genel metin kullanılır */ }
+  try {
+    const [row] = await db`SELECT ${db(col)} AS price FROM plans WHERE id = ${UPGRADE_PLAN_ID}`;
 }
 
 export async function deliverFreemiumUpsells({
@@ -41,10 +54,14 @@ export async function deliverFreemiumUpsells({
         recordSuppressedSkip("freemium_upsell", recipient.recipient_email, { userId: recipient.recipient_id });
         outcome = "SKIPPED_SUPPRESSED";
       } else {
+        const lang = recipient.recipient_language || "en";
+        const context = await loadUpsellContext(db, recipient.recipient_id, lang);
         const res = await send({
+          ...context,
           userId: recipient.recipient_id,
           to: recipient.recipient_email,
           name: recipient.recipient_name,
+          lang,
           stage: recipient.stage,
         });
         if (res?.delivered) {

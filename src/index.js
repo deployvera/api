@@ -2009,6 +2009,9 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
 });
 
 
+
+
+
 });
 
   try {
@@ -2617,6 +2620,7 @@ router.get("/payments/paddle/config", async (_req, res) => {
 
 router.post("/payments/paddle/checkout", requireAuth, requirePrivilegedAccountUnlock, paymentGuard, paymentStartLimiter, async (req, res) => {
   try {
+    const { planId, billingCycle, invoiceId, agreementsAccepted, label, adminTestFree, discountCode } = req.body ?? {};
     const checkout = await preparePaddleCheckout(resourceUserId(req), {
       planId,
       billingCycle,
@@ -2624,6 +2628,7 @@ router.post("/payments/paddle/checkout", requireAuth, requirePrivilegedAccountUn
       agreementsAccepted: agreementsAccepted === true,
       label,
       adminTestFree: adminTestFree === true,
+      discountCode: typeof discountCode === "string" ? discountCode : null,
     });
     recordServerJourney(req.user.id, "payment", "attempted");
     res.json({ status: "ok", checkout });
