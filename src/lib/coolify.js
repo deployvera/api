@@ -1029,6 +1029,25 @@ export async function repositoryRiskGate(uuid, application, validatedSha = null)
       // Compose validation and risk inspection must refer to the same immutable tree.
       throw new RepositoryRiskScanError();
     }
+    if (result.finding?.abuse) {
+      // abuse-signals/: allowlist -> denetim kaydı -> proje karantinası -> sahip bildirimi. warn seviyesi engellemez.
+      const { handleAbuseFinding } = await import("./abuse-signals/service.js");
+      const outcome = await handleAbuseFinding({
+        finding: result.finding,
+        userId: deployment.user_id,
+        deployment: {
+          id: deployment.id, user_id: deployment.user_id, coolify_app_uuid: uuid, coolify_resource_kind: "APPLICATION",
+          name: application?.name || application?.git_repository || "Uygulama",
+        },
+        sha: result.sha,
+        source: "deploy",
+      });
+      if (outcome.allowlisted || !outcome.block) return { ...result, finding: null, abuseWarning: result.finding.code };
+      const error = new CoolifyError(422, result.finding.message);
+      error.code = "DEPLOYMENT_POLICY_BLOCKED";
+      error.rule = result.finding.code;
+      throw error;
+    }
     if (result.finding) {
       let containment = null;
       if (riskContainmentHandler) {

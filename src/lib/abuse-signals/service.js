@@ -1,0 +1,131 @@
+/**
+ * Bulguyu eyleme çevirir: allowlist -> denetim kaydı -> proje karantinası -> sahip bildirimi.
+ * Tüm bağımlılıklar enjekte edilebilir (testler DB/Coolify/SMTP'siz çalışır).
+ * Ödeme/fiyat mantığına dokunmaz.
+ */
+import { LEVELS } from "./rules.js";
+import { classifyIncident, containmentPlan, CLASSIFICATION } from "./runtime.js";
+import { buildCompromiseNotice } from "./notice.js";
+
+const safeCode = (v) => String(v || "").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
+
+async function defaultDeps() {
+    import("../../config/db.js"), import("../db-context.js"), import("../coolify.js"),
+  ]);
+  return {
+    allowedRules: async (userId, deploymentId) => {
+      const rows = await sql`SELECT rule_code FROM abuse_signal_allowed_rules(${userId}::uuid, ${deploymentId ?? null}::uuid)`;
+      return new Set(rows.map((r) => r.rule_code));
+    },
+    record: async (e) => {
+      const [row] = await sql`SELECT * FROM abuse_signal_record(${e.kind}, ${e.ruleCode}, ${e.level}, ${e.weight}, ${e.classification},
+      return { id: row?.event_id ?? null, inserted: Boolean(row?.inserted) };
+    },
+    quarantineProject: async ({ userId, deployment }) => {
+      const uuid = deployment?.coolify_app_uuid;
+      if (uuid) {
+        await coolify.setApplicationAutoDeploy(uuid, false).catch(() => {});
+        await coolify.setApplicationAccess(uuid, [], "PRIVATE").catch(() => {});
+      }
+      if (deployment?.id) {
+        await withUser(userId, (tx) => tx`
+          UPDATE deployments SET auto_deploy = FALSE, exposure = 'PRIVATE', status = 'STOPPED',
+                 quarantined_at = COALESCE(quarantined_at, NOW()), quarantine_reason = 'ABUSE_SIGNAL', updated_at = NOW()
+          WHERE id = ${deployment.id}`);
+      }
+      return { quarantined: true };
+    },
+    suspendAccount: async (args) => (await import("../deployment-risk-containment.js")).containDeploymentRisk(args),
+    claimNotice: async (eventId) => (await sql`SELECT * FROM abuse_signal_claim_notice(${eventId}::uuid)`)[0] ?? null,
+    setNoticeResult: (eventId, result) => sql`SELECT abuse_signal_set_notice_result(${eventId}::uuid, ${result})`,
+    sendOwnerMail: mailer.sendOwnerSecurityNoticeMail,
+    notifyAdmin: risk.notifyAdminDeploymentRiskOnce,
+    supportEmail: process.env.SUPPORT_EMAIL || "support@deployvera.com",
+    panelUrl: `${(process.env.PANEL_URL || "https://deployvera.com").replace(/\/+$/, "")}/clientarea`,
+    logger: console,
+  };
+}
+
+/** Sahibe nötr bildirim (tek sefer: claim) + sonucu olay kaydına yaz. */
+async function noticeOwner(eventId, deps) {
+  if (!eventId) return { sent: false, reason: "no-event" };
+  try {
+    const claim = await deps.claimNotice(eventId);
+    if (!claim) return { sent: false, reason: "already-sent-or-no-owner" };
+    const content = buildCompromiseNotice({
+      lang: claim.user_language, name: claim.user_name, projectName: claim.project_name,
+      supportEmail: deps.supportEmail, panelUrl: deps.panelUrl,
+    });
+    const res = await deps.sendOwnerMail({ to: claim.user_email, content });
+    await deps.setNoticeResult(eventId, res?.delivered ? "SENT" : "NOT_DELIVERED").catch(() => {});
+    return { sent: Boolean(res?.delivered) };
+  } catch (error) {
+    await deps.setNoticeResult(eventId, "ERROR").catch(() => {});
+    deps.logger.warn(`[abuse-signals] sahip bildirimi gönderilemedi: ${error?.message ?? error}`);
+    return { sent: false, reason: "error" };
+  }
+}
+
+/**
+ * finding: rules.js / runtime.js çıktısı (abuse:true). ctx: classifyIncident bağlamı.
+ * Dönüş: { allowlisted, block, level, classification, eventId, containment }.
+ */
+export async function handleAbuseFinding({ finding, userId, deployment, source = "deploy", sha = null, ctx = {} }, injected = null) {
+  const deps = injected ?? (await defaultDeps());
+  const logger = deps.logger ?? console;
+  const code = safeCode(finding?.code);
+  const level = finding?.level;
+  const out = { allowlisted: false, block: false, level, classification: null, eventId: null, containment: null };
+  if (!code || !Object.values(LEVELS).includes(level)) return out;
+
+  try {
+    const allowed = await deps.allowedRules(userId, deployment?.id);
+    if (allowed?.has(code)) return { ...out, allowlisted: true };
+  } catch (error) {
+    logger.warn(`[abuse-signals] allowlist okunamadı (kural uygulanmaya devam): ${error?.message ?? error}`);
+  }
+
+  const classification = classifyIncident({
+    source: finding.source || (source === "runtime" ? "runtime" : "repo"),
+    staticRepoFinding: finding.source !== "runtime",
+    ...ctx,
+  });
+  out.classification = classification;
+  out.block = plan.blockDeploy;
+
+  try {
+    const rec = await deps.record({
+      kind: source === "runtime" ? "RUNTIME" : "REPO", ruleCode: code, level, weight: Number(finding.weight) || 0,
+      classification, action, userId, deploymentId: deployment?.id ?? null,
+      evidence: { ...(finding.evidence || {}), sha: sha ? String(sha).slice(0, 12) : undefined },
+    });
+    out.eventId = rec.id;
+    out.firstSeen = rec.inserted;
+  } catch (error) {
+    logger.error(`[abuse-signals] denetim kaydı yazılamadı: ${error?.message ?? error}`);
+  }
+
+  if (plan.quarantineProject) {
+    try { out.containment = await deps.quarantineProject({ userId, deployment }); }
+    catch (error) { logger.error(`[abuse-signals] proje karantinası başarısız: ${error?.message ?? error}`); out.containment = { quarantined: false }; }
+  }
+  if (plan.suspendAccount) {
+  }
+  if (deps.notifyAdmin && deployment?.id) {
+      .catch((e) => logger.warn(`[abuse-signals] admin uyarısı gönderilemedi: ${e?.message ?? e}`));
+  }
+  if (plan.notifyOwner && out.firstSeen !== false) out.notice = await noticeOwner(out.eventId, deps);
+  logger.error(`[abuse-signals] rule=${code} level=${level} class=${classification} action=${action} source=${source}`);
+  return out;
+}
+
+/** Çalışma zamanı kancası (runtime-process-guard vb. çağırır): snapshot -> bulgu -> eylem. */
+export async function handleRuntimeSnapshot({ snapshot, baseline, userId, deployment, ctx = {} }, injected = null) {
+  const { evaluateRuntimeSnapshot } = await import("./runtime.js");
+  const { finding } = evaluateRuntimeSnapshot(snapshot, baseline);
+  if (!finding) return { finding: null };
+  const result = await handleAbuseFinding({ finding, userId, deployment, source: "runtime", ctx: { ...ctx, source: "runtime" } }, injected);
+  return { finding, ...result };
+}
+
+export { CLASSIFICATION };

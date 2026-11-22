@@ -48,6 +48,7 @@ import {
 import emailFeedbackStore from "./lib/email-feedback-store.js";
 import { createSesFeedbackRouter } from "./lib/ses-feedback-route.js";
 import redisClient from "./config/redis.js";
+import { paymentGuard, onPaymentFailed, onSignup, freePlanGuard } from "./lib/abuse-signals/wiring.js";
 import { Router } from "express";
 import { reqBody } from "./middlewares/auth.js";
 import {
@@ -1241,6 +1242,7 @@ router.post(
       new Promise((resolve) => setTimeout(resolve, 1500)),
     ]);
     recordServerJourney(newUser.id, "registration_submit");
+    void onSignup({ userId: newUser.id, email, ip: clientIp(req) });
 
     const rawReferralCode = String(req.body.referralCode || req.body.ref || "").trim();
     if (rawReferralCode) {
@@ -1977,13 +1979,15 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 /**
  */
-
+  }
+});
 
   try {
   } catch (error) {
   }
 });
 
+router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
     assertPurchaseProfileComplete(purchaseProfile);
@@ -2016,7 +2020,14 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
 });
 
+  try {
+});
 
+/** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
+// Herkese açık abonelikten çıkış: imzalı bağlantı (HMAC) olmadan işlem yapılmaz.
+// RFC 8058 tek tık için POST; e/t sorgu dizgesinde gelir.
+  }
+});
 
 
 // ------------------------------------------------------ katalog ve hizmetler ---
@@ -2341,6 +2352,7 @@ const paymentWebhookLimiter = rateLimit({
   keyFrom: clientIp,
 });
 
+router.post("/invoices/:id/pay", requireAuth, requirePrivilegedAccountUnlock, paymentGuard, paymentStartLimiter, async (req, res) => {
   let idempotencyClaim = null;
   try {
     idempotencyClaim = await claimIdempotencyRequest(
@@ -2536,6 +2548,7 @@ router.post(
     try {
       const { succeeded, review, invoice } = await completeIyzicoCheckout(token, { ip: clientIp(req) });
       if (succeeded && invoice?.user_id) recordServerJourney(invoice.user_id, "payment");
+      if (!succeeded && !review && invoice?.user_id) void onPaymentFailed({ userId: invoice.user_id, ip: clientIp(req) });
       const outcome = succeeded ? "success" : review ? "review" : "failed";
       // /pay sayfasına dönüyoruz (fatura detayına değil): sonuç ekranı —
       // başarı ya da "tekrar dene" formu — orada (bkz. invoice-pay.tsx).
@@ -2607,6 +2620,7 @@ router.get("/payments/paddle/config", async (_req, res) => {
   }
 });
 
+router.post("/payments/paddle/checkout", requireAuth, requirePrivilegedAccountUnlock, paymentGuard, paymentStartLimiter, async (req, res) => {
   try {
     const checkout = await preparePaddleCheckout(resourceUserId(req), {
       planId,

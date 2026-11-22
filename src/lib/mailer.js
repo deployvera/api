@@ -1001,6 +1001,7 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
+  const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const html = layout({
     severity: "danger",
     lang: "tr",
@@ -1390,5 +1391,25 @@ export async function sendAdminReviewSubmittedMail({ userEmail, userName, deploy
   });
   const info = await sendTracked("admin_review_notice", { ...senderHeaders(), to: adminTo, subject, text, html });
   console.log(`[mail] admin review notice → ${maskRecipient(adminTo)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId };
+}
+
+/** Proje sahibine nötr güvenlik bildirimi (ele geçirilme şüphesi). İçerik abuse-signals/notice.js'ten gelir; sır/kanıt içermez. */
+export async function sendOwnerSecurityNoticeMail({ to, content }) {
+  if (!isConfigured() || !isDeliverable(to) || !content) return { delivered: false };
+  const stepsText = content.steps.map((s, i) => `${i + 1}. ${s}`).join("\n");
+  const text = `${content.greeting}\n\n${content.paragraphs.join("\n\n")}\n\n${content.stepsTitle}\n${stepsText}\n\n${content.appeal}\n\n${content.url}\n`;
+  const html = layout({
+    severity: "warning",
+    lang: content.lang,
+    body: (c) => `
+      <p class="nb-text" style="margin:0 0 12px;font-size:15px;line-height:1.6;color:${c.text};">${escapeHtml(content.greeting)}</p>
+      ${content.paragraphs.map((p) => `<p class="nb-muted" style="margin:0 0 12px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
+      <p class="nb-text" style="margin:16px 0 8px;font-size:15px;font-weight:600;color:${c.text};">${escapeHtml(content.stepsTitle)}</p>
+      <ol class="nb-muted" style="margin:0 0 16px;padding-left:20px;font-size:15px;line-height:1.6;color:${c.muted};">${content.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ol>
+      <p class="nb-muted" style="margin:0 0 24px;font-size:14px;line-height:1.6;color:${c.muted};">${escapeHtml(content.appeal)}</p>
+      ${cta(content.url, escapeHtml(content.buttonLabel))}`,
+  });
+  console.log(`[mail] owner security notice sent (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
