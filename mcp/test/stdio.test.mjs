@@ -29,6 +29,7 @@ test("missing token fails at startup with a clear stderr message", () => {
 
 test("--version and --help", () => {
   const v = spawnSync(process.execPath, [bin, "--version"], { encoding: "utf8" });
+  assert.equal(v.stdout.trim(), "0.7.0");
   const h = spawnSync(process.execPath, [bin, "--help"], { encoding: "utf8" });
   assert.match(h.stdout, /DEPLOYVERA_TOKEN/);
 });

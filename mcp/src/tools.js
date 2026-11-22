@@ -38,7 +38,16 @@ export function redact(text, secrets = []) {
   return out;
 }
 
+export function redactFeedback(text) {
   return redact(text)
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted private key]")
+    .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[abp]|AKIA|AIza)[-_A-Za-z0-9]{12,}/g, "[redacted key]")
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[redacted jwt]")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi, "$1 [redacted]")
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s:@/]+:[^\s@/]+@/gi, "$1[redacted]@")
+    .replace(/\b([A-Za-z0-9_.-]*(?:password|passwd|parola|şifre|sifre|secret|token|jeton|api[_-]?key|anahtar|credential)[A-Za-z0-9_.-]*)(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1$2[redacted]")
+    .replace(/\b[A-Z][A-Z0-9_]{2,}=(?:"[^"]*"|'[^']*'|[^\s,;]+)/g, (m) => `${m.split("=")[0]}=[redacted]`)
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[redacted email]");
 }
 
 const ok = (data, secrets = []) => ({
@@ -677,14 +686,49 @@ function tailLines(text, n) {
   });
 
   tool("report_to_deployvera", {
+    title: "Report feedback to DeployVera",
     description:
+      "Sends product feedback to the DeployVera team as a labelled `mcp-feedback` item in the signed-in user's support inbox. " +
+      "WHEN: you hit a bug or confusing/failed DeployVera tool behaviour (friction), a missing or wrong documentation piece, or you have a concrete improvement idea or feature request (praise is welcome too). " +
+      "CONSENT FIRST: tell the user what you intend to send (one or two sentences) and call this tool ONLY after the user agrees; never send feedback silently or repeatedly for the same problem. " +
+      "NEVER include secrets, tokens, passwords, environment variable values, private source code, e-mail addresses or other personal data: describe the problem in your own words. The tool also masks obvious secret patterns and e-mail addresses, but reports should not depend on that. " +
+      "Duplicate reports (same summary within 24 hours) are merged, and each user may send at most 5 per hour and 20 per day. Requires the separate support permission. Do not claim the issue was fixed; the team reviews it.",
     inputSchema: {
+      kind: z.enum(["bug", "friction", "suggestion", "docs_gap", "feature_request", "praise"]).describe("bug = something is broken; friction = works but was confusing or slow; suggestion = improvement idea; docs_gap = missing/wrong documentation; feature_request = a capability that does not exist; praise = what worked well."),
+      severity: z.enum(["low", "medium", "high"]).default("low").describe("Impact on the user's goal: high = blocked or data/deploy at risk, medium = significant detour, low = minor."),
+      summary: z.string().trim().min(3).max(140).describe("One-line summary (max 140 characters)."),
+      details: z.string().trim().min(10).max(4000).describe("What happened or what should improve, with enough context to act. No secrets or personal data."),
+      tool_name: z.string().trim().regex(/^[A-Za-z0-9_.:-]{1,60}$/, "Tool name such as deploy.").optional().describe("DeployVera MCP tool involved, e.g. deploy."),
+      error_code: z.string().trim().regex(/^[A-Za-z0-9_.:-]{1,80}$/, "Error code such as BUILD_FAILED.").optional().describe("Error code returned by the tool, if any."),
+      what_was_tried: z.string().trim().max(2000).optional().describe("What was already tried or the steps that reproduce it."),
+      suggestion: z.string().trim().max(2000).optional().describe("Concrete suggestion for improvement."),
+      client: z.string().trim().max(60).optional().describe("Your AI client, e.g. Claude, ChatGPT, Cursor."),
+      can_follow_up: z.boolean().optional().describe("True if the user agrees to be asked follow-up questions."),
+      project_id: projectId.optional().describe("Optional project UUID from list_projects when the report concerns one project."),
     },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  }, async ({ kind, severity = "low", summary, details, tool_name, error_code, what_was_tried, suggestion, client: aiClient, can_follow_up, project_id }) => {
+    const result = await client.post("/mcp-feedback", {
+      kind,
+      severity,
+      summary: redactFeedback(summary),
+      details: redactFeedback(details),
+      ...(tool_name ? { tool_name } : {}),
+      ...(error_code ? { error_code } : {}),
+      ...(what_was_tried ? { what_was_tried: redactFeedback(what_was_tried) } : {}),
+      ...(suggestion ? { suggestion: redactFeedback(suggestion) } : {}),
+      ...(aiClient ? { client: aiClient } : {}),
+      can_follow_up: can_follow_up === true,
+      ...(project_id ? { project_id } : {}),
     });
     const ticketId = result.ticket?.id;
     return ok({
+      status: result.duplicate ? "duplicate" : "created",
       ticket_id: ticketId ?? null,
       ticket_url: ticketId ? `https://deployvera.com/clientarea/support/${encodeURIComponent(ticketId)}` : "https://deployvera.com/clientarea/support",
+      note: result.duplicate
+        ? "The same report was already sent in the last 24 hours, so nothing new was created."
+        : "The feedback was added to the user's support inbox with the mcp-feedback label. Do not claim it was fixed; the DeployVera team will review it.",
     });
   });
 

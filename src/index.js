@@ -193,6 +193,7 @@ import {
   updateProfile,
   ProfileError,
 } from "./lib/profile.js";
+import { FeedbackError, submitMcpFeedback } from "./lib/mcp-feedback.js";
 import {
   scanTicketAttachment,
   validateTicketAttachment,
@@ -1979,13 +1980,15 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 /**
  */
-
+  }
+});
 
   try {
   } catch (error) {
   }
 });
 
+router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
     assertPurchaseProfileComplete(purchaseProfile);
@@ -4084,6 +4087,33 @@ router.post(
     }
   },
 );
+
+const mcpFeedbackLimiter = rateLimit({
+  name: "mcp-feedback", max: 10, windowSeconds: 600,
+  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
+});
+
+// AI-ilk geri bildirim (MCP report_to_deployvera): destek talebinden ayrı etiketlenir (source=MCP, mcp-feedback),
+// tekilleştirilir ve hız sınırlıdır. PAT/OAuth `support` kapsamı gerekir (personal-access-tokens.js izin listesi).
+router.post("/mcp-feedback", requireAuth, mcpFeedbackLimiter, async (req, res) => {
+  try {
+    const { ticket, duplicate } = await submitMcpFeedback(req.user.id, req.body || {}, {
+      customerEmail: req.user.email,
+      audit: (event) => console.info(`[mcp-feedback] ${JSON.stringify({ user: req.user.id, ...event })}`),
+    });
+    res.status(duplicate ? 200 : 201).json({
+      status: duplicate ? "Duplicate feedback" : "Feedback received",
+      duplicate,
+      ticket: { id: ticket.id, number: ticket.number },
+    });
+  } catch (error) {
+    if (error instanceof FeedbackError) {
+      return res.status(error.status).json({ status: error.message, code: error.code });
+    }
+    console.error("[mcp-feedback] oluşturma başarısız", error);
+    res.status(500).json({ status: "Error", code: "FEEDBACK_CREATE_FAILED" });
+  }
+});
 
 router.post(
   "/tickets",

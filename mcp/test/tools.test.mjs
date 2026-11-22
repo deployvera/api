@@ -301,3 +301,52 @@ test("ids are validated strictly so path segments cannot be reshaped", async () 
   assert.match((await call("get_database_logs", { database_id: ".." })).text, /UUID|Input validation|Invalid arguments/);
   assert.equal(calls.length, 0, "geçersiz kimlikle hiçbir API isteği atılmamalı");
 });
+
+const FEEDBACK = { kind: "friction", severity: "medium", summary: "deploy returned vague error", details: "The deploy tool returned an unclear message after a failed build.", tool_name: "deploy", error_code: "BUILD_FAILED", what_was_tried: "Retried twice", suggestion: "Name the failing step", client: "Claude", can_follow_up: true };
+
+test("report_to_deployvera posts to /mcp-feedback with the new fields and masks secrets and e-mail addresses", async () => {
+  const { call, calls } = await connect(() => res(201, { status: "Feedback received", duplicate: false, ticket: { id: "t-1", number: 7 } }));
+  const r = await call("report_to_deployvera", {
+    ...FEEDBACK,
+    details: `Failed with Authorization: Bearer abcdefghijklmnop1234 and DATABASE_URL=postgres://u:pw123456@h/db, mail me at dev@example.com, token=abc123secret, key dvp_ABCDEFGHIJKL1234 ${TOKEN}`,
+  });
+  assert.ok(!r.isError, r.text);
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].path, "/mcp-feedback");
+  const sent = JSON.stringify(calls[0].body);
+  for (const leak of ["abcdefghijklmnop1234", "pw123456", "dev@example.com", "abc123secret", "dvp_ABCDEFGHIJKL1234", TOKEN]) assert.ok(!sent.includes(leak), `leaked ${leak}`);
+  assert.equal(calls[0].body.kind, "friction");
+  assert.equal(calls[0].body.can_follow_up, true);
+  assert.equal(JSON.parse(r.text).status, "created");
+});
+
+test("report_to_deployvera validates kind, severity and length before calling the API", async () => {
+  const { call, calls, client } = await connect(() => res(201, { ticket: { id: "t" } }));
+  assert.ok((await call("report_to_deployvera", { ...FEEDBACK, kind: "issue" })).isError);
+  assert.ok((await call("report_to_deployvera", { ...FEEDBACK, severity: "critical" })).isError);
+  assert.ok((await call("report_to_deployvera", { ...FEEDBACK, summary: "x".repeat(141) })).isError);
+  assert.ok((await call("report_to_deployvera", { ...FEEDBACK, tool_name: "bad name!" })).isError);
+  assert.equal(calls.length, 0);
+  const { tools } = await client.listTools();
+  const t = tools.find((x) => x.name === "report_to_deployvera");
+  assert.match(t.description, /user agrees/i);
+  assert.match(t.description, /NEVER include secrets/);
+  assert.deepEqual(t.inputSchema.properties.kind.enum, ["bug", "friction", "suggestion", "docs_gap", "feature_request", "praise"]);
+});
+
+test("report_to_deployvera reports duplicates, rate limits and 401 without claiming a fix", async () => {
+  const dup = await connect(() => res(200, { duplicate: true, ticket: { id: "t-1" } }));
+  assert.equal(JSON.parse((await dup.call("report_to_deployvera", FEEDBACK)).text).status, "duplicate");
+  const limited = await connect(() => res(429, { status: "Feedback limit reached", code: "FEEDBACK_RATE_LIMITED" }));
+  assert.ok((await limited.call("report_to_deployvera", FEEDBACK)).isError);
+  const unauth = await connect(() => res(401, { status: "Unauthorized", code: "UNAUTHORIZED" }));
+  assert.ok((await unauth.call("report_to_deployvera", FEEDBACK)).isError);
+});
+
+test("server instructions contain the feedback section", async () => {
+  const { client } = await connect(() => res(200, {}));
+  const text = client.getInstructions();
+  assert.match(text, /Feedback:/);
+  assert.match(text, /only after they agree/);
+  assert.match(text, /Never send secrets/);
+});

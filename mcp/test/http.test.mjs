@@ -67,6 +67,7 @@ test("/healthz, / , GET/DELETE /mcp, unknown path", async () => {
   try {
     const hz = await fetch(`${h.url}/healthz`);
     assert.equal(hz.status, 200);
+    assert.deepEqual(await hz.json(), { status: "ok", version: "0.7.0" });
     const root = await fetch(`${h.url}/`);
     assert.equal(root.status, 200);
     assert.match(await root.text(), /deployvera\.com/);

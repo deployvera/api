@@ -95,6 +95,8 @@ const ALLOWLIST = new Map([
   // Onay durumunu yoklama: yalnız onayı isteyen jeton (rota içinde jeton kimliği denetlenir).
   ["GET /approvals/:id/status", "read"],
   // AI-generated issue reports and product suggestions create an owner-scoped support ticket.
+  ["POST /tickets", "support"], // eski MCP sürümleri; yeni sürüm /mcp-feedback kullanır
+  ["POST /mcp-feedback", "support"],
 ]);
 
 /** `/api/deployments/:id` -> `/deployments/:id` (sondaki eğik çizgi atılır). */
