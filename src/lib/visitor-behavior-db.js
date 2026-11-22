@@ -10,6 +10,7 @@ export async function recordBehaviorBatch(input) {
 export async function behaviorReport(requestedDays, adminId, path = null, device = null) {
   const since = new Date(Date.now() - days * 86_400_000);
   const [{ report }] = await sql`SELECT behavior_admin_report(${adminId}, ${since}, ${safePath}, ${safeDevice}) AS report`;
+  return { days, generatedAt: new Date().toISOString(), ...report, firstDeploys: report?.firstDeploys ?? 0 };
 }
 
 export async function pruneBehaviorEvents() {

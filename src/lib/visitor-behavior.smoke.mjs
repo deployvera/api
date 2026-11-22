@@ -36,3 +36,12 @@ assert.equal(cleanPath("/register?x=1"), "/register");
 assert.equal(behaviorEnabled({}), false);
 assert.equal(behaviorEnabled({ VISITOR_BEHAVIOR_ENABLED: "true" }), true);
 console.log("✓ visitor behavior batch validation and privacy allowlist passed");
+
+// Rapor: hosting_app ham tablolara SELECT yetkisine sahip değildir; API yalnız SECURITY DEFINER fonksiyonu çağırmalıdır.
+import { readFileSync } from "node:fs";
+const dbSrc = readFileSync(new URL("./visitor-behavior-db.js", import.meta.url), "utf8");
+const m176 = readFileSync(new URL("../../db/176_fix_visitor_behavior_report.sql", import.meta.url), "utf8");
+assert.doesNotMatch(dbSrc, /FROM\s+(product_journey_events|visitor_behavior_events)/i);
+assert.match(m176, /'firstDeploys'/);
+assert.match(m176, /GRANT EXECUTE ON FUNCTION behavior_admin_report\(uuid, timestamptz, text, text\) TO hosting_app/);
+console.log("✓ behavior report reads only through the SECURITY DEFINER function");
