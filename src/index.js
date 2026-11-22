@@ -1980,15 +1980,13 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 /**
  */
-  }
-});
+
 
   try {
   } catch (error) {
   }
 });
 
-router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
   try {
     const purchaseProfile = await getBillingProfile(req.user.id);
     assertPurchaseProfileComplete(purchaseProfile);
@@ -2008,9 +2006,6 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
     res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
-
-
-
 
 
 });
