@@ -135,10 +135,13 @@ END $$;
 CREATE OR REPLACE FUNCTION admin_abuse_signal_list(p_status text DEFAULT 'OPEN', p_limit integer DEFAULT 100)
 RETURNS TABLE (id uuid, kind text, rule_code text, level text, weight integer, classification text, action_taken text,
                status text, user_id uuid, deployment_id uuid, evidence jsonb, notice_sent_at timestamptz,
+               notice_result text, created_at timestamptz, resolved_at timestamptz, deployment_name text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
     PERFORM abuse_assert_admin();
     RETURN QUERY SELECT e.id, e.kind, e.rule_code, e.level, e.weight, e.classification, e.action_taken, e.status,
+        e.user_id, e.deployment_id, e.evidence, e.notice_sent_at, e.notice_result, e.created_at, e.resolved_at, d.name::text
+    FROM abuse_signal_events e LEFT JOIN deployments d ON d.id = e.deployment_id WHERE (p_status IS NULL OR e.status = p_status)
     ORDER BY e.created_at DESC LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500);
 END $$;
 
