@@ -8,6 +8,7 @@ import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
 import { scheduleFreemiumUpsells } from "./lib/freemium-upsell.js";
 import { scheduleLogArchivePurge } from "./lib/log-archive-retention.js";
+import * as userIpAudit from "./lib/user-ip-audit.js";
 import {withUser} from "./lib/db-context.js";
 import { checkDbRoleSubjectToRls } from "./lib/db-role-check.js";
 import { redactRuntimeLogs } from "./lib/build-log-sanitizer.js";
@@ -1999,7 +2000,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
 });
 
-  try {
   }
 });
 
@@ -4620,6 +4620,7 @@ app.use((error, _req, res, next) => {
   scheduleOnboardingNudges();
   scheduleFreemiumUpsells();
   scheduleLogArchivePurge();
+  userIpAudit.scheduleUserIpHistoryPrune();
   scheduleVeyraInternalTokenPurge();
   adminPush.scheduleAdminPush();
   scheduleDeploymentMonitor();
