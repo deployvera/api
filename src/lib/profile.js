@@ -8,6 +8,7 @@ import {
   normalizePhone,
   phoneIndex,
 } from "../config/crypto.js";
+import { isForeignPaddleOrder, isTurkeyCountry, normalizeIdentityDocument } from "./billing-region.js";
 
 export class ProfileError extends Error {
   constructor(code, message = code) {
@@ -56,6 +57,7 @@ export const profileForResponse = (
     ? decrypt(user.social_security_number, "users.social_security_number")
     : null,
   has_identity_record: Boolean(user.social_security_number),
+  signup_country_code: includeSensitiveFields ? user.signup_country_code ?? null : undefined,
   email_verified: user.email_verified,
   phone_verified: user.phone_verified,
   discount_percent: Number(user.discount_percent ?? 0),
@@ -68,6 +70,7 @@ export async function getProfile(userId, options = {}) {
     const [user] = await tx`
       SELECT id, email, name, surname, phone, address, city, country, zip,
              role, status, birthdate, gender, social_security_number,
+             email_verified, phone_verified, created_at, signup_country_code,
              build_failure_notifications, founder_discount_percent AS discount_percent
       FROM users
     `;
@@ -83,8 +86,28 @@ export const getBillingProfile = (userId) =>
  * Sipariş ve fatura için gereken kimlik/iletişim alanları.
  * Kayıtta zorunlu değiller; kullanıcı ancak bir ürün edinmeden önce
  * tamamlar. Denetim sunucuda yapılır, arayüzü atlamak işe yaramaz.
+ *
+ * Yabancı Paddle siparişinde (bkz. isForeignPaddleOrder) yalnız ad, soyad,
+ * ülke ve doğrulanmış e-posta gerekir; telefon, adres, posta kodu ve
+ * kimlik/pasaport no opsiyoneldir (Paddle faturalama alanlarını toplar).
+ * `currency` verilmezse ülkenin varsayılan para birimi esas alınır.
  */
+export function missingPurchaseProfileFields(profile, { currency } = {}) {
   const present = (value) => typeof value === "string" && value.trim().length > 0;
+  if (isForeignPaddleOrder({
+    country: profile?.country,
+    signupCountryCode: profile?.signup_country_code,
+    currency,
+  })) {
+    const foreignRequired = {
+      name: present(profile?.name),
+      surname: present(profile?.surname),
+      country: present(profile?.country),
+      emailVerified: profile?.email_verified === true,
+    };
+    return Object.entries(foreignRequired).filter(([, ok]) => !ok).map(([field]) => field);
+  }
+  const phone = normalizePhone(profile?.phone);
   const required = {
     name: present(profile?.name),
     surname: present(profile?.surname),
@@ -100,6 +123,8 @@ export const getBillingProfile = (userId) =>
     .map(([field]) => field);
 }
 
+export function assertPurchaseProfileComplete(profile, options = {}) {
+  const missingFields = missingPurchaseProfileFields(profile, options);
   if (missingFields.length > 0) {
     const error = new ProfileError("PURCHASE_PROFILE_INCOMPLETE", "Sipariş için profil eksik");
     error.missingFields = missingFields;

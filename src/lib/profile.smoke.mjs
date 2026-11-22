@@ -38,6 +38,34 @@ assert.deepEqual(
   missingPurchaseProfileFields({ ...complete, social_security_number: "11111111111" }),
 );
 
+// Yabancı (Paddle) sipariş: yalnız ad, soyad, ülke ve doğrulanmış e-posta.
+const foreignBase = { name: "Jane", surname: "Doe", country: "US", email_verified: true };
+for (const country of ["US", "SG", "IN"]) {
+  assert.deepEqual(missingPurchaseProfileFields({ ...foreignBase, country }), []);
+  assert.deepEqual(missingPurchaseProfileFields({ ...foreignBase, country }, { currency: "EUR" }), []);
+}
+assert.deepEqual(missingPurchaseProfileFields({ ...foreignBase, email_verified: false }), ["emailVerified"]);
+assert.deepEqual(missingPurchaseProfileFields({ ...foreignBase, surname: " " }), ["surname"]);
+// Yabancı ülke ama TRY (iyzico) yolu: katı kural.
+assert.equal(missingPurchaseProfileFields({ ...foreignBase }, { currency: "TRY" }).includes("address"), true);
+// TR: eksik adres/telefon reddedilir; USD seçilse de ülke TR ise katı.
+assert.deepEqual(missingPurchaseProfileFields({ ...complete, address: "" }, { currency: "USD" }), ["address"]);
+assert.deepEqual(missingPurchaseProfileFields({ ...complete, phone: "" }), ["phone"]);
+assert.deepEqual(
+  missingPurchaseProfileFields({ name: "Ali", surname: "Veli", country: "TR", email_verified: true }, { currency: "USD" }),
+);
+// Ülke bilinmiyor: kayıt ülkesi yabancı + USD ise yalnız ülke eksik; kayıt ülkesi de yoksa katı.
+assert.deepEqual(
+  missingPurchaseProfileFields({ name: "Jane", surname: "Doe", email_verified: true, signup_country_code: "US" }),
+  ["country"],
+);
+assert.deepEqual(
+  missingPurchaseProfileFields({ name: "Jane", surname: "Doe", email_verified: true, signup_country_code: "TR" }),
+);
+assert.deepEqual(
+  missingPurchaseProfileFields({ name: "Jane", surname: "Doe", email_verified: true }),
+);
+
 const encryptedIdentity = encrypt("10000000146", "users.social_security_number");
 const baseUser = {
   id: "user-1",

@@ -2023,9 +2023,6 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
   try {
 });
 
-/** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
-// Herkese açık abonelikten çıkış: imzalı bağlantı (HMAC) olmadan işlem yapılmaz.
-// RFC 8058 tek tık için POST; e/t sorgu dizgesinde gelir.
   }
 });
 
@@ -2257,6 +2254,7 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
     // Kayıt için yalnızca e-posta/şifre yeterli; ürün edinmek fatura ve
     // sağlayıcı kimliği doğurduğu için bu sınırda profil eksiksiz olmalı.
     const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile, { currency: req.body.currency });
 
     /*
      * Yönetici hesabı kendi sistemini kullanırken ücret ödemiyor: fatura
