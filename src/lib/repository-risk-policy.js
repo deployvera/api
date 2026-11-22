@@ -6,6 +6,8 @@ export class RepositoryRiskScanError extends Error {
   }
 }
 
+}
+
 async function providerReader(context) {
   const providerName = String(context.sourceProvider || "PUBLIC").toUpperCase();
   const host = new URL(context.repoUrl).hostname.toLowerCase();
@@ -13,13 +15,6 @@ async function providerReader(context) {
   if (providerName === "GITHUB" || (providerName === "PUBLIC" && host === "github.com")) {
     const github = await import("./github.js");
     const publicRepository = providerName === "PUBLIC";
-    const commits = publicRepository
-      ? await github.listPublicRepositoryCommits(context.userId, context.repoUrl, context.branch, 1)
-      : await github.listRepositoryCommits(context.userId, context.repoUrl, context.branch, 1);
-    const sha = commits[0]?.sha;
-    if (!sha) throw new RepositoryRiskScanError();
-    const root = await github.readRepositoryRoot(context.userId, context.repoUrl, sha, publicRepository);
-    return { sha, ...root };
   }
 
   if (providerName === "GITLAB" || (providerName === "PUBLIC" && host === "gitlab.com")) {
