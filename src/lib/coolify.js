@@ -376,6 +376,32 @@ export function findApplicationGitHubInstallation(application, apps) {
   return normalizeInstallationId(source.installation_id);
 }
 
+/** GitHub kaynak listesi 5 dk önbellekte; yazma (kaynak oluşturma vb.) önbelleği zaten temizler. */
+export const GITHUB_APPS_CACHE_MS = 5 * 60_000;
+const listGitHubAppsCached = () =>
+  cachedRead("github-apps", { ttlMs: GITHUB_APPS_CACHE_MS, staleMs: 30 * 60_000 }, () => request("/github-apps"));
+
+/** Tüm uygulamalar tek istekte (kısa önbellek); tur başına 1 çağrı. */
+export const LIST_APPLICATIONS_CACHE_MS = 60_000;
+export const listApplications = () =>
+  cachedRead("applications", { ttlMs: LIST_APPLICATIONS_CACHE_MS, staleMs: 10 * 60_000 }, async () => {
+    const applications = await request("/applications");
+    return Array.isArray(applications) ? applications : [];
+  });
+
+/**
+ * `application` verilirse (listeden gelen nesne, source_id içeren) getApplication atlanır.
+ * Önbellekteki kaynak listesinde bağlı kaynak yoksa (yeni oluşturulmuş olabilir) liste
+ * bir kez taze çekilip yeniden denenir.
+ */
+export async function applicationGitHubInstallationId(uuid, { application = null } = {}) {
+  const app = application && application.source_id !== undefined ? application : await getApplication(uuid);
+  try {
+    return findApplicationGitHubInstallation(app, await listGitHubAppsCached());
+  } catch (error) {
+    if (!(error instanceof CoolifyError) || error.status !== 0) throw error;
+    return findApplicationGitHubInstallation(app, await request("/github-apps"));
+  }
 }
 
 // ------------------------------------------------------------- projeler ---
@@ -938,7 +964,6 @@ export const moveResource = (kind, uuid, environmentUuid) =>
     method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
   });
 
-/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
   uuid,
     method: "PATCH",
     body: {

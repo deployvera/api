@@ -581,6 +581,7 @@ async function assertActingUserRepositoryAccess(provider, ownerId, repoUrl) {
         );
       }
         deployment.coolify_app_uuid,
+        { application },
       );
       if (!coolifyInstallationId) {
         if (!repairLegacy) {
@@ -1872,9 +1873,19 @@ export async function deployGiteaPush({ fullName, branch, commit, deliveryId, si
  * GitHub teslimatı kaybolursa dal HEAD'i ile Coolify geçmişini karşılaştırıp
  * eksik build'i telafi eder. Webhook hızlı yol, bu işlev dayanıklılık ağıdır.
  */
+const RECOVERY_KNOWN_TTL_S = 7 * 86_400;
 export async function recoverMissedGitHubPushes(limit = 100) {
   const targets = await sql`SELECT * FROM github_auto_deploy_recovery_targets(${limit})`;
   const result = { checked: 0, queued: 0, skipped: 0, failed: 0 };
+  // Tur başına tek /applications çağrısı; listede olmayan uygulama için getApplication'a düşülür.
+  const applicationsByUuid = new Map();
+  if (targets.length) {
+    try {
+      for (const app of await coolify.listApplications()) if (app?.uuid) applicationsByUuid.set(app.uuid, app);
+    } catch (error) {
+      console.warn(`[github-recovery] uygulama listesi alınamadı, tekil okumaya düşülüyor: ${error.message}`);
+    }
+  }
 
   for (const target of targets) {
     result.checked += 1;
@@ -1889,6 +1900,7 @@ export async function recoverMissedGitHubPushes(limit = 100) {
         repo_url: target.repo_url,
         branch: target.branch,
         coolify_app_uuid: target.coolify_app_uuid,
+      }, { application: applicationsByUuid.get(target.coolify_app_uuid) ?? null });
       const head = await github.branchHeadCommit(
         target.user_id,
         target.repo_url,
@@ -1898,7 +1910,15 @@ export async function recoverMissedGitHubPushes(limit = 100) {
         result.failed += 1;
         continue;
       }
+      // Bu HEAD için geçmişte zaten build'li/kuyruklu olduğu doğrulandıysa Coolify'a hiç sorulmaz.
+      const knownKey = `github:recovery-known:${target.deployment_id}`;
+      const known = await redisClient.get(knownKey).catch(() => null);
+      if (known && known.toLowerCase() === head.sha.toLowerCase()) {
+        result.skipped += 1;
+        continue;
+      }
       if (deploymentHistoryContainsCommit(history, head.sha)) {
+        await redisClient.set(knownKey, head.sha, { EX: RECOVERY_KNOWN_TTL_S }).catch(() => {});
         result.skipped += 1;
         continue;
       }
@@ -1911,6 +1931,7 @@ export async function recoverMissedGitHubPushes(limit = 100) {
       }
       try {
         await redisClient.set(lockKey, "queued", { EX: 86_400 });
+        await redisClient.set(knownKey, head.sha, { EX: RECOVERY_KNOWN_TTL_S }).catch(() => {});
         await recordEvent(
           target.user_id,
           target.deployment_id,

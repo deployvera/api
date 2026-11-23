@@ -2002,7 +2002,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 // Ağır raporlar: veritabanında onlarca saniye sürüyor; 5 dk önbellek + tek uçuş (src/lib/report-cache.js).
 // ?fresh=1 elle yenileme içindir.
 });
-});
 
   try {
   } catch (error) {
@@ -4545,6 +4544,7 @@ const boundedInterval = (value, fallback, minimum) => {
 };
 const AUTO_DEPLOY_RECOVERY_INTERVAL_MS = boundedInterval(
   process.env.AUTO_DEPLOY_RECOVERY_INTERVAL_MS,
+  300_000,
   30_000,
 );
 const INFRASTRUCTURE_RECOVERY_INTERVAL_MS = boundedInterval(
@@ -4619,6 +4619,7 @@ function scheduleAutoDeployRecovery() {
     if (customerRunning) return;
     customerRunning = true;
     try {
+      await runExclusiveTick(redisClient, "github-push-recovery", AUTO_DEPLOY_RECOVERY_INTERVAL_MS, () => recoverMissedGitHubPushes());
     } catch (error) {
       console.error(`[github-recovery] müşteri turu başarısız: ${error.message}`);
     } finally {
