@@ -36,6 +36,8 @@ async function defaultDeps() {
       return { quarantined: true };
     },
     suspendAccount: async (args) => (await import("../deployment-risk-containment.js")).containDeploymentRisk(args),
+    isPayingDeployment: async (deploymentId) => (await import("../paid-risk-grace.js")).isPayingDeployment(deploymentId),
+    openPaidGrace: async (args) => (await import("../paid-risk-grace.js")).openPaidGrace(args),
     claimNotice: async (eventId) => (await sql`SELECT * FROM abuse_signal_claim_notice(${eventId}::uuid)`)[0] ?? null,
     setNoticeResult: (eventId, result) => sql`SELECT abuse_signal_set_notice_result(${eventId}::uuid, ${result})`,
     sendOwnerMail: mailer.sendOwnerSecurityNoticeMail,
@@ -55,6 +57,7 @@ async function defaultDeps() {
  */
 export function adminContainmentSummary(containment, plan) {
   if (!containment) return null;
+  if (containment.paidGrace) return containment;
   if (containment.error) return { ...(containment.account || {}), error: containment.error };
   if (containment.account) return { ...containment.account, projectQuarantined: Boolean(containment.quarantined) };
   if (plan?.quarantineProject) {
@@ -110,8 +113,14 @@ export async function handleAbuseFinding({ finding, userId, deployment, source =
     ...ctx,
   });
   out.classification = classification;
+  let plan = containmentPlan({ level, classification, allowSuspend: Boolean(deps.allowSuspend) });
+  // Ücretli müşteri: proje karantinası/hesap askıya alma yerine 24 saatlik düzeltme süresi; derleme yine engellenir.
+  const paying = level !== LEVELS.WARN && deployment?.id && deps.isPayingDeployment
+    ? await deps.isPayingDeployment(deployment.id).catch(() => false) : false;
+  if (paying) plan = { quarantineProject: false, suspendAccount: false, blockDeploy: source === "deploy", notifyOwner: false, paidGrace: true };
   out.block = plan.blockDeploy;
 
+  let action = plan.paidGrace ? "PAID_GRACE_WARNING" : plan.quarantineProject ? "PROJECT_QUARANTINED" : "WARN_ONLY";
   try {
     const rec = await deps.record({
       kind: source === "runtime" ? "RUNTIME" : "REPO", ruleCode: code, level, weight: Number(finding.weight) || 0,
@@ -124,6 +133,13 @@ export async function handleAbuseFinding({ finding, userId, deployment, source =
     logger.error(`[abuse-signals] denetim kaydı yazılamadı: ${error?.message ?? error}`);
   }
 
+  if (plan.paidGrace) {
+    try { out.containment = await deps.openPaidGrace({ deployment, finding: { ...finding, code } }); }
+    catch (error) {
+      out.containment = { paidGrace: true, error: `PAID_GRACE_FAILED: ${String(error?.message ?? error).slice(0, 60)}` };
+      logger.error(`[abuse-signals] OPS UYARISI ücretli müşteri uyarısı açılamadı: ${error?.message ?? error}`);
+    }
+  }
   if (plan.quarantineProject) {
     try { out.containment = await deps.quarantineProject({ userId, deployment }); }
     catch (error) { logger.error(`[abuse-signals] proje karantinası başarısız: ${error?.message ?? error}`); out.containment = { quarantined: false }; }

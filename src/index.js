@@ -1982,33 +1982,29 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-
-
-/**
- */
-  }
-
-});
-});
-
   try {
-    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
-  } catch (error) {
-    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
-  }
-});
-
-router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
-  try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
-    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
-      projectName: String(req.body.projectName || "").trim(),
+    res.json({
     });
-  } catch (error) {
-    }
   }
 });
+
+});
+
+  }
+
+});
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
 
 
 
@@ -4441,6 +4437,29 @@ const DEPLOYMENT_RISK_SCAN_INTERVAL_MS = Number.isFinite(deploymentRiskScanInter
 
 // Askıdaki/engellenmiş hesapların kaynakları (uygulama, Compose, veritabanı) Coolify'da çalışıyorsa durdurulur.
 const SUSPENDED_SWEEP_INTERVAL_MS = Math.max(2 * 60 * 1000, Number(process.env.SUSPENDED_RESOURCE_SWEEP_INTERVAL_MS) || 10 * 60 * 1000);
+// Ücretli müşteri uyarılarının süresi dolanlar: depo yeniden taranır, eşleşme sürüyorsa yalnız dağıtım durdurulur.
+const RISK_GRACE_TICK_MS = 15 * 60 * 1000;
+function scheduleRiskGraceEnforcement() {
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runExclusiveTick(redisClient, "risk-grace-enforcement", RISK_GRACE_TICK_MS, async () => {
+        const { enforceDueRiskWarnings } = await import("./lib/paid-risk-grace.js");
+        const result = await enforceDueRiskWarnings();
+        if (result.due) console.warn(`[risk-grace] due=${result.due} enforced=${result.enforced} fixed=${result.fixed} unavailable=${result.unavailable} failed=${result.failed}`);
+      });
+    } catch (error) {
+      console.error(`[risk-grace] tur başarısız: ${error.message}`);
+    } finally {
+      running = false;
+    }
+  };
+  void run();
+  setInterval(() => void run(), RISK_GRACE_TICK_MS).unref();
+}
+
 function scheduleSuspendedResourceSweep() {
   if (process.env.SUSPENDED_RESOURCE_SWEEP_ENABLED === "false") return;
   let running = false;
@@ -4716,6 +4735,7 @@ app.use((error, _req, res, next) => {
   scheduleDeploymentMonitor();
   scheduleDeploymentRiskMonitor();
   scheduleSuspendedResourceSweep();
+  scheduleRiskGraceEnforcement();
   scheduleDeploymentResourceReconciler();
   scheduleAutoDeployRecovery();
 });

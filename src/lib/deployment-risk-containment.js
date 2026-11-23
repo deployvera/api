@@ -48,6 +48,8 @@ async function loadDefaultDeps() {
     stopAccountDeployments: stopAllForAccount,
     stopDatabases: stopAllManagedDatabasesForService,
     sweepAccount: async (userId) => (await import("./suspended-resource-sweeper.js")).sweepSuspendedAccountResources({ userId }),
+    isPayingDeployment: async (deploymentId) => (await import("./paid-risk-grace.js")).isPayingDeployment(deploymentId),
+    openPaidGrace: async (args) => (await import("./paid-risk-grace.js")).openPaidGrace(args),
     listAccountDeployments: (userId) => sql`SELECT id, user_id, service_id FROM admin_list_account_deployments(${userId}::uuid)`,
     getDeploymentMetadata: async (userId, deploymentId) => {
       const [row] = await withUser(userId, (tx) => tx`
@@ -213,6 +215,17 @@ export function createDeploymentRiskContainment(overrides = {}) {
       }
     } catch (error) {
       logger.warn(`[deployment-risk] kullanıcı rolü doğrulanamadı (${userId}): ${error?.message ?? error}`);
+    }
+
+    // Ücretli müşteri: hesap/hizmet askıya alınmaz; 24 saatlik düzeltme süresi + sahibe uyarı (paid-risk-grace.js).
+    if (deployment?.id && deps.isPayingDeployment && await deps.isPayingDeployment(deployment.id)) {
+      summary.skippedReason = "paid-grace";
+      try { summary.paidGrace = await deps.openPaidGrace({ deployment, finding }); }
+      catch (error) {
+        summary.paidGrace = { paidGrace: true, error: String(error?.message ?? error).slice(0, 80) };
+        logger.error(`[deployment-risk] OPS UYARISI ücretli müşteri uyarısı açılamadı (${String(deployment.id).slice(0, 8)}): ${error?.message ?? error}`);
+      }
+      return summary;
     }
 
     const reasonMessage = formatContainmentError(finding);

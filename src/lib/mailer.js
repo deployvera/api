@@ -218,8 +218,6 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // assets/brand/ altında durur. Kendi sunucusunda çalışan kurulum MAIL_LOGO_URL
 // ile kendi adresini verebilir.
 
-/** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
 
@@ -1143,6 +1141,16 @@ export const sendAdminDeploymentFailureMail = (options) =>
 /** High-confidence repository abuse finding; never include source files, logs, or credentials. */
 function describeRiskContainment(containment) {
   if (!containment) return null;
+  if (containment.paidGrace) {
+    if (containment.graceExpired) {
+      return containment.deploymentStopped
+        ? "Ücretli müşteri: 24 saatlik süre doldu, sorun sürüyor; yalnız bu dağıtım durduruldu (hesap/hizmet açık)."
+        : "Ücretli müşteri: süre doldu ama dağıtım durdurulamadı; panelden hemen kontrol edin.";
+    }
+    if (containment.error) return `Ücretli müşteri uyarısı açılamadı (${String(containment.error).slice(0, 60)}); panelden hemen kontrol edin.`;
+    const deadline = containment.deadline ? new Date(containment.deadline).toISOString().slice(0, 16).replace("T", " ") : "-";
+    return `Ücretli müşteri: hesap/hizmet askıya alınmadı, yeni derleme engellendi. Sahibe ${containment.noticeSent ? "uyarı gönderildi" : "uyarı GÖNDERİLEMEDİ"}; son tarih ${deadline} UTC, sonra yalnız dağıtım durdurulur.`;
+  }
   if (containment.skippedReason === "admin-owner") {
     return "Yönetici hesabı korundu; yalnız dağıtım engellendi.";
   }
