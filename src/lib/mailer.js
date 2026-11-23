@@ -10,6 +10,8 @@ import { createGuardedSmtpSender, smtpDeliverySettings } from "./mail-delivery.j
 import emailOutbox, { maskRecipient } from "./email-outbox.js";
 import { normalizeMailLang, recipientMailLang } from "./mail-language.js";
 import { upgradeOfferCopy, upgradeOfferFollowupCopy, upgradeOfferText, offerSignatureHtml } from "./upgrade-offer-copy.js";
+import { marketingBlockReason } from "./email-quality.js";
+import sqlDefault from "../config/db.js";
 
 const publicAppOrigin = () => PANEL;
 
@@ -127,6 +129,25 @@ export async function isRecipientSuppressed(to) {
   return emailOutbox.isSuppressed(to);
 }
 
+/**
+ * Pazarlama/duyuru/upsell postası kapısı (karar 2026-11-23). Geçici alan adı, askıda/yasaklı hesap, doğrulanmamış adres,
+ * aynı /24'ten >= 3 kayıt ve toplu alan adı alıcılarına gönderilmez; SKIPPED_SUPPRESSED olarak kaydedilir.
+ * YALNIZ pazarlama türlerinde çağrılır; OTP, şifre sıfırlama, güvenlik/giriş uyarısı, fatura ve askı bildirimi bu kapıdan geçmez.
+ * `deps.db`: testlerde sahte veritabanı.
+ */
+export async function marketingMailBlocked(kind, to, meta = {}, deps = {}) {
+  const reason = await marketingBlockReason(to, { db: deps.db ?? sqlDefault });
+  if (!reason) return null;
+  emailOutbox.record({ kind, to, code: "MAIL_RECIPIENT_SUPPRESSED", ...meta });
+  return reason;
+}
+
+/** Bastırma listesi (SES/operatör) VEYA pazarlama kapısı: zamanlanmış pazarlama işleri varsayılan olarak bunu kullanır. */
+export async function isMarketingRecipientBlocked(to, deps = {}) {
+  if (await emailOutbox.isSuppressed(to)) return true;
+  return Boolean(await marketingBlockReason(to, { db: deps.db ?? sqlDefault }));
+}
+
 /** Bastırılmış alıcı için gönderilmeyen denemeyi kayda geçirir. */
 export function recordSuppressedSkip(kind, to, meta = {}) {
   emailOutbox.record({ kind, to, code: "MAIL_RECIPIENT_SUPPRESSED", ...meta });
@@ -221,11 +242,11 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // assets/brand/ altında durur. Kendi sunucusunda çalışan kurulum MAIL_LOGO_URL
 // ile kendi adresini verebilir.
 
+/** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
 
-/**
- */
   void theme;
 
   return `<!doctype html>
@@ -1019,6 +1040,7 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
 }
 
 export async function sendOnboardingNudgeMail({ userId, to, name, lang, senderName, stage = "none" }) {
+  if (await marketingMailBlocked("onboarding_nudge", to, { userId })) return { delivered: false, suppressed: true };
   if (undelivered("onboarding_nudge", to, { userId })) {
     console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
     return { delivered: false };
@@ -1309,6 +1331,10 @@ export function newsletterTemplate({ lang, subject, body, unsubscribeUrl, theme 
   return { subject, text, html };
 }
 
+export async function sendNewsletterMail({ to, lang, subject, body, unsubscribeUrl: link, oneClickUrl }) {
+  if (!isConfigured()) throw Object.assign(new Error("SMTP is not configured"), { code: "MAIL_NOT_CONFIGURED" });
+  if (!isDeliverable(to)) return { delivered: false, skipped: true };
+  if (await marketingMailBlocked("newsletter", to)) return { delivered: false, skipped: true, suppressed: true };
   const mail = newsletterTemplate({ lang, subject, body, unsubscribeUrl: link });
   return sendTracked("newsletter", {
     ...senderHeaders(),
@@ -1384,6 +1410,7 @@ export async function sendNewsletterConfirmMail({ to, link, lang, theme }) {
 
 export async function sendFreemiumUpsellMail({ userId, to, name, lang = "en", stage = "day7_custom_domain", project = "", limit = "resource", monthlyPrice = null }) {
   const mail = freemiumUpsellTemplate({ name, lang, stage, project, limit, monthlyPrice });
+  if (await marketingMailBlocked("freemium_upsell", to, { userId })) return { delivered: false, suppressed: true };
   if (undelivered("freemium_upsell", to, { userId })) return { delivered: false };
   const info = await sendTracked("freemium_upsell", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] freemium upsell (${stage}) → ${maskRecipient(to)} (${info.messageId})`);
@@ -1413,6 +1440,7 @@ export function resourceLimitTemplate({ name, lang = "en", project = "", reason 
 
 export async function sendResourceLimitMail({ userId, to, name, lang = "en", project = "", reason = "ram", current, next = null }) {
   const mail = resourceLimitTemplate({ name, lang, project, reason, current, next });
+  if (await marketingMailBlocked("resource_limit", to, { userId })) return { delivered: false, suppressed: true };
   if (undelivered("resource_limit", to, { userId })) return { delivered: false };
   const info = await sendTracked("resource_limit", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] resource limit (${mail.variant}) → ${maskRecipient(to)} (${info.messageId})`);
@@ -1439,6 +1467,7 @@ export function userMilestoneTemplate({ name, lang = "en", milestone = 100, pane
 
 export async function sendUserMilestoneMail({ userId, to, name, lang = "en", milestone = 100 }) {
   const mail = userMilestoneTemplate({ name, lang, milestone });
+  if (await marketingMailBlocked("user_milestone", to, { userId })) return { delivered: false, suppressed: true };
   if (undelivered("user_milestone", to, { userId })) return { delivered: false };
   const info = await sendTracked("user_milestone", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] user milestone (${milestone}) → ${maskRecipient(to)} (${info.messageId})`);
@@ -1568,6 +1597,7 @@ export function threadMessageId(value) {
   const kind = stage === "followup" ? "upgrade_offer_followup" : "upgrade_offer";
   const unsubscribeUrl = newsletterUnsubscribeUrl(PANEL, to, secret);
   const mail = upgradeOfferTemplate({ name, lang, project, recentBuilds, wall, starter, offer, monthlyPrice, unsubscribeUrl, stage, initialSubject });
+  if (await marketingMailBlocked(kind, to, { userId })) return { delivered: false, suppressed: true };
   if (undelivered(kind, to, { userId })) return { delivered: false };
   const { from, replyTo } = upgradeOfferSender();
   const thread = stage === "followup" ? threadMessageId(initialMessageId) : null;
@@ -1668,6 +1698,7 @@ export function firstDeployReviewTemplate({ name, lang = "en", deploymentName = 
 
 export async function sendFirstDeployReviewMail({ userId, to, name, lang = "en", deploymentName }) {
   const mail = firstDeployReviewTemplate({ name, lang, deploymentName });
+  if (await marketingMailBlocked("first_deploy_review", to, { userId })) return { delivered: false, suppressed: true };
   if (undelivered("first_deploy_review", to, { userId })) return { delivered: false };
   const info = await sendTracked("first_deploy_review", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] first deploy review → ${maskRecipient(to)} (${info.messageId})`);
@@ -1711,6 +1742,7 @@ export function referralInvitePromptTemplate({ name, lang = "en", referralCode =
 
 export async function sendReferralInvitePromptMail({ userId, to, name, lang = "en", referralCode }) {
   const mail = referralInvitePromptTemplate({ name, lang, referralCode });
+  if (await marketingMailBlocked("referral_invite_prompt", to, { userId })) return { delivered: false, suppressed: true };
   if (undelivered("referral_invite_prompt", to, { userId })) return { delivered: false };
   const info = await sendTracked("referral_invite_prompt", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] referral invite prompt → ${maskRecipient(to)} (${info.messageId})`);

@@ -5,6 +5,7 @@ import { shouldMailAdmin } from "./lib/admin-mail-policy.js";
 import { coolifyErrorResponse } from "./lib/coolify-error.js";
 import { reserveAuthMail, recordAuthMailFailure, reserveNewsletterConfirmMail } from "./lib/auth-mail-guard.js";
 import { checkEmailDomain } from "./lib/email-domain.js";
+import { isBulkSignupDomain } from "./lib/email-quality.js";
 import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
@@ -1055,6 +1056,9 @@ const newsletterSubscriptions = () => createSubscriptionService({
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ status: "Invalid email", code: "NEWSLETTER_INVALID" });
   }
+  if (isDisposableEmail(email)) {
+    return res.status(400).json({ status: "Disposable email is not allowed", code: "EMAIL_DISPOSABLE" });
+  }
   if (!process.env.SESSION_SECRET) {
     return res.status(503).json({ status: "Newsletter unavailable", code: "NEWSLETTER_NOT_CONFIGURED" });
   }
@@ -1167,6 +1171,14 @@ router.post(
   const emailDomain = await checkEmailDomain(email);
   if (!emailDomain.ok) {
     return res.status(400).json({ status: "Email domain cannot receive mail", code: "EMAIL_DOMAIN_UNREACHABLE" });
+  }
+  // Toplu kayıt: kamuya açık olmayan bir alan adından son 7 günde SIGNUP_BULK_DOMAIN_LIMIT (varsayılan 3) hesap açıldıysa
+  // yenisi açılmaz (kurumsal alan adı gerçekse destek elle açar). Veritabanı hatasında engellenmez.
+  if (!internalMode() && (await isBulkSignupDomain(email, { db: sql }))) {
+    return res.status(403).json({
+      status: "Too many accounts were created from this email domain recently. Please contact support to open your account.",
+      code: "EMAIL_DOMAIN_BULK",
+    });
   }
 
   if (typeof password !== "string" || password.length < MIN_LENGTH) {
@@ -1991,7 +2003,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-    res.json({
+  try {
     });
   }
 });
