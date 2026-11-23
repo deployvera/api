@@ -2,6 +2,7 @@ import { UPSELL_LANGS, currencyForLang, upsellCopy, upsellOrderUrl } from "./upg
 import { resourceLimitCopy } from "./resource-limit-copy.js";
 import { milestoneCopy } from "./user-milestone-copy.js";
 import { firstLiveCopy } from "./first-live-copy.js";
+import { purgeWarningCopy } from "./suspended-purge-copy.js";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 import emailFeedbackStore from "./email-feedback-store.js";
@@ -1473,6 +1474,36 @@ export async function sendFirstLiveMail({ userId, to, name, lang = "en", project
   const info = await sendTracked("first_live", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] first live → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
+}
+
+/** Askıdaki hesap: 7 gün sonra veri silme uyarısı (db/193). */
+export function suspendedPurgeWarningTemplate({ name, lang = "en", purgeAfter }) {
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const copy = purgeWarningCopy({ lang: normalizeMailLang(lang), firstName, purgeAfter });
+  const parts = [copy.lead, copy.body, copy.action];
+  const text = `${copy.greeting}\n\n${parts.join("\n\n")}\n\n${copy.sign}\n`;
+  const html = layout({
+    lang: copy.lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+      ${parts.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
+      <p class="nb-muted" style="margin:16px 0 0;font-size:14px;color:${c.muted};">${escapeHtml(copy.sign)}</p>`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+export async function sendSuspendedPurgeWarningMail({ userId, to, name, lang = "en", purgeAfter }) {
+  const mail = suspendedPurgeWarningTemplate({ name, lang, purgeAfter });
+  if (undelivered("suspended_purge_warning", to, { userId })) return { delivered: false };
+  const info = await sendTracked("suspended_purge_warning", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
+  console.log(`[mail] suspended purge warning → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId };
+}
+
+export function sendAdminSuspendedPurgeMail({ purged = [], failed = [], mode }) {
+  const subject = `Askıdaki hesap verisi ${mode === "enforce" ? "silindi" : "silinecekti (deneme)"}: ${purged.length} hesap${failed.length ? `, ${failed.length} hata` : ""}`;
+  const text = `${subject}\n\n${[...purged, ...failed].map(line).join("\n")}\n\nFaturalar ve hesap kayıtları korunur; hesaplar askıda kalır.\n`;
+  return sendAdminNotification({ subject, text, html }, "admin_suspended_purge");
 }
 
 /**

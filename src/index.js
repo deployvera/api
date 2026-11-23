@@ -30,6 +30,7 @@ import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
 import { awardUserMilestone } from "./lib/user-milestone.js";
 import { createReportCache } from "./lib/report-cache.js";
+import { scheduleSuspendedAccountPurge } from "./lib/suspended-account-purge.js";
 import { compassSession } from './lib/compass-session.js';
 import express from "express";
 import { Readable } from "node:stream";
@@ -1989,7 +1990,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-  try {
     res.json({
     });
   }
@@ -4744,6 +4744,8 @@ app.use((error, _req, res, next) => {
   scheduleDeploymentMonitor();
   scheduleDeploymentRiskMonitor();
   scheduleSuspendedResourceSweep();
+  // Askıdaki hesaplar: 23. gün uyarı, 30. gün veri silme (fatura hariç; hesap askıda kalır). db/193.
+  scheduleSuspendedAccountPurge({ runExclusive: (task) => runExclusiveTick(redisClient, "suspended-account-purge", 6 * 60 * 60_000, task) });
   scheduleRiskGraceEnforcement();
   scheduleDeploymentResourceReconciler();
   scheduleAutoDeployRecovery();
