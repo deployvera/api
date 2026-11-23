@@ -1645,6 +1645,7 @@ export async function sendOwnerSecurityNoticeMail({ to, content }) {
       <p class="nb-muted" style="margin:0 0 24px;font-size:14px;line-height:1.6;color:${c.muted};">${escapeHtml(content.appeal)}</p>
       ${cta(content.url, escapeHtml(content.buttonLabel))}`,
   });
+  const info = await sendTracked("owner_security_notice", { ...senderHeaders(), to, subject: content.subject, text, html });
   console.log(`[mail] owner security notice sent (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
