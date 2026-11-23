@@ -2022,6 +2022,7 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
 }
 
 /** Eski kayıtların Coolify-native webhook yolunu açılışta kapatır. */
+const NATIVE_AUTODEPLOY_VERIFIED_TTL_S = 6 * 3600;
 export async function disableNativeManagedAutoDeploy() {
   const targets = await sql`SELECT * FROM managed_source_native_auto_deploy_targets()`;
   const giteaOrigin = configuredRepositoryOrigin("INTERNAL_GITEA_PUBLIC_ORIGIN");
@@ -2031,9 +2032,15 @@ export async function disableNativeManagedAutoDeploy() {
     `;
     targets.push(...giteaTargets);
   }
+  const result = { checked: targets.length, disabled: 0, skipped: 0, failed: 0 };
   for (const target of targets) {
+    // Sık yeniden başlatmada (her deploy) aynı ~50 uygulamayı yeniden GET'lememek için
+    // doğrulanmış kapalı durumu 6 sa Redis'te tut; süre dolunca yeniden doğrulanır.
+    const verifiedKey = `deploy:native-autodeploy-off:${target.coolify_app_uuid}`;
+    if (await redisClient.get(verifiedKey).catch(() => null)) { result.skipped += 1; continue; }
     try {
       await coolify.setApplicationAutoDeploy(target.coolify_app_uuid, false);
+      await redisClient.set(verifiedKey, "1", { EX: NATIVE_AUTODEPLOY_VERIFIED_TTL_S }).catch(() => {});
       result.disabled += 1;
     } catch (error) {
       result.failed += 1;

@@ -51,4 +51,7 @@ assert.ok(fn.indexOf("recovery-known") < fn.indexOf("listApplicationDeployments"
 assert.match(fn, /coolify\.listApplications\(\)/);
 assert.doesNotMatch(fn, /getApplication\(/);
 assert.match(fn, /github:deploy-reconcile:/, "Redis kuyruk kilidi korunur");
+const disable = dep.slice(dep.indexOf("export async function disableNativeManagedAutoDeploy"), dep.indexOf("export async function reauthorizeLegacyGitHubDeployments"));
+assert.match(disable, /deploy:native-autodeploy-off:/, "açılışta doğrulanmış uygulamalar Redis'ten atlanır");
+assert.ok(disable.indexOf("redisClient.get(verifiedKey)") < disable.indexOf("setApplicationAutoDeploy"));
 console.log("push-recovery-load smoke ok");
