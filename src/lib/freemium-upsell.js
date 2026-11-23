@@ -30,6 +30,52 @@ export async function loadUpsellContext(db, userId, lang) {
     const [row] = await db`SELECT ${db(col)} AS price FROM plans WHERE id = ${UPGRADE_PLAN_ID}`;
 }
 
+/**
+ * RAM sınırına dayanan ücretsiz uygulama için tek seferlik uyarı (db/187). Host bekçisi
+ * (scripts/ops/memory-pressure-guard.sh) 10 dk süren baskıda scripts/ops/memory-pressure-ingest.mjs ile çağırır.
+ * Mevcut upsell e-postasının `limit_pressure` aşamasını kullanır (5 dil, Starter önerisi). Yeniden başlatma yok.
+ */
+export async function deliverMemoryLimitPressure({
+  serviceId,
+  appUuid,
+  db = sql,
+  send = sendFreemiumUpsellMail,
+  checkDomain = checkEmailDomain,
+  logger = console,
+} = {}) {
+  const [recipient] = await db`SELECT * FROM claim_memory_limit_pressure(${serviceId}::uuid, ${appUuid})`;
+  if (!recipient) return { claimed: false, outcome: "SKIPPED" };
+  let outcome = "FAILED";
+  try {
+    const domain = await checkDomain(recipient.recipient_email);
+    if (!domain.ok) {
+      recordFailedAttempt("freemium_upsell", recipient.recipient_email, "EMAIL_DOMAIN_UNREACHABLE", { userId: recipient.recipient_id });
+    } else if (await isSuppressed(recipient.recipient_email)) {
+      recordSuppressedSkip("freemium_upsell", recipient.recipient_email, { userId: recipient.recipient_id });
+      outcome = "SKIPPED_SUPPRESSED";
+    } else {
+      const lang = recipient.recipient_language || "en";
+      const context = await loadUpsellContext(db, recipient.recipient_id, lang);
+      const res = await send({
+        ...context,
+        project: recipient.deployment_name || context.project,
+        userId: recipient.recipient_id,
+        to: recipient.recipient_email,
+        name: recipient.recipient_name,
+        lang,
+        stage: "limit_pressure",
+        limit: "resource",
+      });
+      if (res?.delivered) outcome = "SENT";
+    }
+  } catch (error) {
+    logger.warn(`[memory-limit-pressure] gönderilemedi: ${error.message}`);
+  }
+  await db`SELECT record_freemium_upsell_result(${recipient.recipient_id}, ${"limit_pressure"}, ${outcome})`
+    .catch((error) => logger.warn(`[memory-limit-pressure] sonuç kaydedilemedi: ${error.message}`));
+  return { claimed: true, outcome };
+}
+
 export async function deliverFreemiumUpsells({
   db = sql,
   send = sendFreemiumUpsellMail,
