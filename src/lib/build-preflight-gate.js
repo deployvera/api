@@ -48,9 +48,30 @@ function envFacts(envs) {
   const port = /^\d{1,5}$/.test(String(raw ?? "").trim()) ? Number(String(raw).trim()) : null;
 }
 
+const CONNECTION_KEY = /^(?:DATABASE|DB|POSTGRES(?:QL)?|PG|MYSQL|MARIADB|MONGO(?:DB)?|REDIS|VALKEY|AMQP|RABBITMQ|CACHE|BROKER)_?(?:URL|URI|HOST|ADDRESS)$/i;
+const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?)$/i;
+
+/** Yalnız bağlantı değişkenlerinin ana bilgisayarına bakılır (bellekte); dönen değer yalnız ADLARDIR. */
+export function loopbackConnectionKeys(envs) {
+  const keys = [];
+  for (const env of envs) {
+    if (!CONNECTION_KEY.test(env.key) || typeof env.value !== "string") continue;
+    const value = env.value.trim();
+    let host = null;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) { try { host = new URL(value).hostname; } catch { host = null; } }
+    else if (/HOST$/i.test(env.key)) host = value.split(":")[0];
+    if (host && LOOPBACK.test(host)) keys.push(env.key);
+  }
+  return [...new Set(keys)];
+}
+
   const coolify = await import("./coolify.js");
   const { collectPreflightInputs } = await import("./repository-inspection.js");
+  const { runInBackground } = await import("./github-budget.js");
   return {
+    // GitHub okumaları arka plan payından (github-budget backgroundShare) düşer: kota dolarsa ön kontrol atlanır,
+    // risk kapısı ve panelin etkileşimli istekleri için ayrılan pay tüketilmez.
+    collect: (...args) => runInBackground(() => collectPreflightInputs(...args)),
     listEnvs: coolify.listEnvs,
     applicationSettings: coolify.applicationBuildSettings,
     patchApplication: coolify.patchApplicationFields,
@@ -70,6 +91,7 @@ const FIX_BODY = {
   port: (to) => ({ ports_exposes: String(to) }),
   buildPack: (to) => ({ build_pack: to }),
   startCommand: (to) => ({ start_command: to }),
+  publishDirectory: (to) => ({ publish_directory: to }),
 };
 
 /**

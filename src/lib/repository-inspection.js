@@ -83,4 +83,15 @@ export async function collectPreflightInputs(userId, { repoUrl, source = "public
   const readText = async (name, maxEncoded) => decodeContentPayload(await readFile(name), maxEncoded);
   const inputs = await gatherDetectionInputs({ entries, readText });
   const detection = detectDeployment({ entries, manifest, ...inputs });
+  // .dockerignore: yalnız Dockerfile varsa ve <=8KB normal dosyaysa okunur (COPY dışlama denetimi için).
+  const ignoreEntry = Array.isArray(entries) ? entries.find((entry) => entry?.name === ".dockerignore" && (entry.type ?? "file") === "file") : null;
+  const dockerignoreText = inputs.dockerfileText && ignoreEntry && (ignoreEntry.size == null || ignoreEntry.size <= 8_192)
+    ? await readText(".dockerignore", 11_000).catch(() => null)
+    : null;
+  return {
+    manifest: manifest && typeof manifest === "object" && !Array.isArray(manifest) ? manifest : null,
+    detection,
+    dockerfileText: inputs.dockerfileText,
+    dockerignoreText: typeof dockerignoreText === "string" && Buffer.byteLength(dockerignoreText) <= 8_192 ? dockerignoreText : null,
+  };
 }

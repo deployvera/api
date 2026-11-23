@@ -124,6 +124,8 @@ function nodeEngine(manifest) {
  * @param {object} input.settings         { buildPack, port, isStatic, baseDirectory, dockerfileLocation, startCommand }
  * @param {string[]} [input.envKeys]      Uygulamada tanımlı ortam değişkeni ADLARI
  * @param {number|null} [input.envPort]   Uygulamada tanımlı PORT değişkeninin sayısal değeri
+ * @param {string|null} [input.dockerignoreText] Kök .dockerignore (<=8KB) — yalnız bellekte işlenir
+ * @param {string[]} [input.loopbackEnvKeys] Değeri localhost/127.0.0.1'e işaret eden bağlantı değişkenlerinin ADLARI
  * @returns {{ findings: object[], blocked: boolean }}
  */
   const findings = [];
@@ -265,6 +267,155 @@ function nodeEngine(manifest) {
   }
 
   return { findings, blocked: findings.some((item) => item.severity === "block") };
+}
+
+/** .dockerignore satırını basit glob'a çevirir (*, ?, ** ve kök "/" öneki). Olumsuzlama (!) çağıran tarafta. */
+function dockerignoreMatcher(pattern) {
+  const clean = pattern.replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!clean) return null;
+  const segment = (part) => part.split("**").map((piece) => piece.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")).join(".*");
+  // "**/" sıfır veya daha fazla dizin demektir (Docker/Go filepath.Match genişletmesi).
+  const regex = clean.split("**/").map(segment).join("(?:.*/)?");
+  return new RegExp(`^${regex}$`);
+}
+
+/** Bir kök dosyayı .dockerignore dışarıda bırakıyor mu (son eşleşen kural kazanır, ! geri alır). */
+export function dockerignoreExcludes(text, name) {
+  if (typeof text !== "string") return false;
+  let excluded = false;
+  for (const raw of text.split(/\r?\n/).slice(0, 500)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const negated = line.startsWith("!");
+    const matcher = dockerignoreMatcher(negated ? line.slice(1).trim() : line);
+    if (matcher?.test(name)) excluded = !negated;
+  }
+  return excluded;
+}
+
+const RUN_LINES = (text) => dockerInstructions(text).filter((line) => /^RUN\s/i.test(line)).map((line) => line.replace(/--mount=\S+\s*/g, ""));
+
+/** Gerçek başarısız derlemelerden çıkan ek erken uyarılar (docs/kb/deployvera-build-hatalari.json sınıfları). */
+  const deps = new Set([
+    ...Object.keys(isObject(manifest?.dependencies) ? manifest.dependencies : {}),
+    ...Object.keys(isObject(manifest?.devDependencies) ? manifest.devDependencies : {}),
+  ]);
+  const scripts = isObject(manifest?.scripts) ? manifest.scripts : {};
+
+  if (dockerfileInUse && typeof dockerfileText === "string") {
+    const runs = RUN_LINES(dockerfileText);
+    // .dockerignore, Dockerfile'ın kopyaladığı dosyayı dışarıda bırakıyor ("excluded by .dockerignore").
+    if (listingComplete && typeof dockerignoreText === "string") {
+      const excluded = dockerfileRootCopySources(dockerfileText).filter((name) => has(name) && dockerignoreExcludes(dockerignoreText, name));
+      if (excluded.length) {
+        findings.push(finding("block", "dockerignore_excludes_copy", {
+          tr: `Dockerfile ${excluded.slice(0, MAX_LISTED).join(", ")} dosyasını kopyalıyor ama .dockerignore bu dosyayı derlemeye almıyor. .dockerignore'dan ilgili satırı çıkarın.`,
+          en: `The Dockerfile copies ${excluded.slice(0, MAX_LISTED).join(", ")}, but .dockerignore excludes it from the build. Remove that line from .dockerignore.`,
+        }, { files: excluded.slice(0, MAX_LISTED), kb: "configuration" }));
+      }
+    }
+    // npm ci / frozen lockfile ama kilit dosyası yok.
+    const lockNeeds = [
+      [/\bnpm\s+ci\b/, ["package-lock.json", "npm-shrinkwrap.json"], "npm ci"],
+      [/\byarn\s+install\b[^&|;]*--(?:frozen-lockfile|immutable)/, ["yarn.lock"], "yarn --frozen-lockfile"],
+      [/\bpnpm\s+(?:install|i)\b[^&|;]*--frozen-lockfile/, ["pnpm-lock.yaml"], "pnpm --frozen-lockfile"],
+    ];
+    if (listingComplete) {
+      for (const [pattern, locks, label] of lockNeeds) {
+        if (runs.some((line) => pattern.test(line)) && !locks.some(has)) {
+          findings.push(finding("warn", "lockfile_missing_for_install", {
+            tr: `Dockerfile "${label}" çalıştırıyor ama depo kökünde ${locks.join(" / ")} yok; bu komut kilit dosyası olmadan durur. Kilit dosyasını commit edin ya da komutu "npm install" yapın.`,
+            en: `The Dockerfile runs "${label}" but ${locks.join(" / ")} is not in the repository root; the command stops without a lockfile. Commit the lockfile or use "npm install".`,
+          }, { kb: "dependencies" }));
+          break;
+        }
+      }
+    }
+    // apt-get install, aynı RUN içinde apt-get update olmadan ("Unable to locate package").
+    if (runs.some((line) => /\bapt-get\s+install\b/.test(line) && !/\bapt-get\s+update\b/.test(line))) {
+      findings.push(finding("warn", "apt_install_without_update", {
+        tr: "Dockerfile'da apt-get install, aynı RUN satırında apt-get update olmadan çalışıyor; paket listesi boş olduğu için \"Unable to locate package\" hatası alınabilir. İkisini aynı RUN'da birleştirin: apt-get update && apt-get install -y ...",
+        en: "The Dockerfile runs apt-get install without apt-get update in the same RUN, which can fail with \"Unable to locate package\". Combine them: apt-get update && apt-get install -y ...",
+      }, { kb: "native_dependency" }));
+    }
+    // Sabit sistem yolu / mimari üçlüsü denetimi: Debian sürümü veya mimari değişince kırılır.
+    if (runs.some((line) => /\btest\s+-[efdsx]\s+\/usr\/(?:lib|share|local\/lib)\//.test(line) || /\/usr\/lib\/(?:x86_64|aarch64)-linux-gnu\//.test(line))) {
+      findings.push(finding("warn", "dockerfile_fixed_system_path", {
+        tr: "Dockerfile bir RUN satırında sabit bir sistem yolunu denetliyor ya da kullanıyor (ör. test -f /usr/lib/x86_64-linux-gnu/... veya /usr/share/...). Paketler Debian sürümüne ve mimariye göre farklı dizine kurulabilir; bu denetim paket kurulmuş olsa bile derlemeyi durdurur. Yolu \"dpkg -L <paket>\" ile doğrulayın ya da denetimi kaldırın.",
+        en: "A RUN line in the Dockerfile checks or uses a fixed system path (e.g. test -f /usr/lib/x86_64-linux-gnu/... or /usr/share/...). Packages may install to a different directory depending on the Debian release and architecture, so this check can stop the build even when the package is installed. Verify the path with \"dpkg -L <package>\" or drop the check.",
+      }, { kb: "native_dependency" }));
+    }
+    // Dockerfile EXPOSE yok, PORT ortam değişkeni de yok: panel portu doğrulanamıyor.
+    if (detection.portSource !== "dockerfile" && !envKeys.includes("PORT")) {
+      findings.push(finding("warn", "port_unverified", {
+        tr: `Dockerfile'da EXPOSE satırı ve projede PORT değişkeni yok; panelde port ${settings.port}. Uygulamanız başka bir portu dinliyorsa konteyner "sağlıksız" görünür. Port alanını uygulamanın dinlediği portla eşleştirin (0.0.0.0 üzerinde).`,
+        en: `The Dockerfile has no EXPOSE line and the project has no PORT variable; the panel port is ${settings.port}. If your app listens on another port the container will look unhealthy. Match the Port field to the port your app listens on (on 0.0.0.0).`,
+      }, { kb: "port" }));
+    }
+  }
+
+  // Derleme sırasında veritabanı göçü: derleme ortamı iç veritabanına erişemez (KB database_unreachable).
+  const buildScripts = [scripts.build, scripts.prebuild, scripts.postinstall, scripts.postbuild].filter((value) => typeof value === "string").join(" && ");
+  const buildRuns = dockerfileInUse && typeof dockerfileText === "string" ? RUN_LINES(dockerfileText).join(" && ") : "";
+  if (/\bprisma\s+(?:migrate\s+(?:deploy|dev|reset)|db\s+(?:push|seed))\b|\b(?:knex|sequelize(?:-cli)?|typeorm|drizzle-kit)\s+(?:migrate|migration:run|db:migrate|push)\b|manage\.py\s+migrate\b/.test(`${buildScripts} && ${buildRuns}`)) {
+    findings.push(finding("warn", "migration_during_build", {
+      tr: "Veritabanı göçü (ör. prisma migrate deploy) derleme adımında çalışıyor. Derleme ortamı projenin veritabanına bağlanamaz; göçü start komutuna taşıyın (ör. \"prisma migrate deploy && node server.js\").",
+      en: "A database migration (e.g. prisma migrate deploy) runs during the build. The build environment cannot reach the project's database; move it to the start command (e.g. \"prisma migrate deploy && node server.js\").",
+    }, { kb: "database_unreachable" }));
+  }
+
+  // Bağlantı değişkeni localhost'a işaret ediyor: konteynerde localhost uygulamanın kendisidir.
+  if (loopbackEnvKeys.length) {
+    findings.push(finding("warn", "database_url_localhost", {
+      tr: `${loopbackEnvKeys.slice(0, MAX_LISTED).join(", ")} localhost/127.0.0.1'e işaret ediyor. Konteynerde localhost uygulamanın kendisidir; Veritabanları ekranındaki iç bağlantı adresini kullanın.`,
+      en: `${loopbackEnvKeys.slice(0, MAX_LISTED).join(", ")} points to localhost/127.0.0.1. Inside the container localhost is the app itself; use the internal connection URL from Databases.`,
+    }, { names: loopbackEnvKeys.slice(0, MAX_LISTED), kb: "database_unreachable" }));
+  }
+
+  // Prisma var ama DATABASE_URL tanımlı değil (env dosyası uyarısından bağımsız: çoğu depoda .env.example yok).
+  if ((deps.has("prisma") || deps.has("@prisma/client")) && !envKeys.includes("DATABASE_URL") && !(detection.envNames || []).includes("DATABASE_URL")) {
+    findings.push(finding("warn", "database_url_missing", {
+      tr: "Proje Prisma kullanıyor ama DATABASE_URL tanımlı değil. Veritabanı oluşturup bağlantı adresini Ortam değişkenleri bölümüne ekleyin.",
+      en: "The project uses Prisma but DATABASE_URL is not set. Create a database and add its connection URL under Environment variables.",
+    }, { kb: "configuration" }));
+  }
+
+  // Statik site modu açık ama proje bir sunucu çatısı kullanıyor.
+  const serverFramework = ["next", "nuxt", "express", "fastify", "@nestjs/core", "koa", "hono", "@sveltejs/kit", "@remix-run/node", "@react-router/node"].find((name) => deps.has(name));
+  if (isStatic && nodeOnly && serverFramework && !detection.staticSite) {
+    findings.push(finding("warn", "static_mode_server_app", {
+      tr: `Statik site modu açık ama proje bir sunucu çatısı kullanıyor (${serverFramework}). Statik modda yalnız derleme çıktısı Nginx ile sunulur; sunucu kodu çalışmaz. Gerekirse Derleme ayarlarından statik modu kapatın.`,
+      en: `Static site mode is on but the project uses a server framework (${serverFramework}). In static mode only the build output is served by Nginx; server code does not run. Turn static mode off in Build settings if needed.`,
+    }, { kb: "missing_start" }));
+  }
+
+  // Statik site: yayın dizini, aracın bilinen çıktı dizinine uymuyor (ör. Create React App -> /build).
+  if (isStatic && detection.publishDirectoryHint && settings.publishDirectory && detection.publishDirectoryHint !== settings.publishDirectory) {
+    findings.push(finding("fix", "publish_directory_mismatch", {
+      tr: `Yayın dizini ${settings.publishDirectory}, ama derleme aracı çıktıyı ${detection.publishDirectoryHint} dizinine yazıyor. Yayın dizini ${detection.publishDirectoryHint} olarak düzeltildi.`,
+      en: `The publish directory is ${settings.publishDirectory}, but the build tool writes to ${detection.publishDirectoryHint}. The publish directory was changed to ${detection.publishDirectoryHint}.`,
+    }, { fix: { field: "publishDirectory", from: settings.publishDirectory, to: detection.publishDirectoryHint }, kb: "configuration" }));
+  }
+
+  // Node 22'nin belirli bir alt sürümü isteniyor (ör. >=22.12): otomatik derleme bunu garanti etmez.
+  if (buildPack === "nixpacks" && nodeOnly && !dockerfileInUse) {
+    const engine = nodeEngine(manifest);
+    if (engine && SUPPORTED_NODE_MAJORS.has(engine.major) && engine.minor > 0) {
+      findings.push(finding("warn", "node_engine_minor", {
+        tr: `package.json engines.node "${engine.range}" belirli bir alt sürüm istiyor. Otomatik derleme Node ${engine.major} verir ama alt sürümü garanti etmez; "Unsupported engine" hatası alırsanız aralığı ">=${engine.major}" yapın ya da Dockerfile'da node:${engine.major} imajını kullanın.`,
+        en: `package.json engines.node "${engine.range}" requires a specific minor version. Automatic builds provide Node ${engine.major} but not a specific minor; if you get "Unsupported engine", widen it to ">=${engine.major}" or use the node:${engine.major} image in a Dockerfile.`,
+      }, { kb: "node_version" }));
+    }
+  }
+
+  // Python (Nixpacks): başlatma yolu yok.
+  if (buildPack === "nixpacks" && !isStatic && detection.python && !detection.packageJson && !startCommand && listingComplete
+    && !START_OVERRIDE_FILES.some(has) && !has("main.py") && !has("manage.py")) {
+    findings.push(finding("warn", "python_start_missing", {
+      tr: "Python projesinde Procfile, main.py veya başlatma komutu yok; otomatik derleme uygulamayı nasıl başlatacağını bilemeyebilir. Derleme ayarlarında başlatma komutu girin (ör. \"gunicorn app:app --bind 0.0.0.0:$PORT\").",
+      en: "The Python project has no Procfile, main.py or start command, so the automatic build may not know how to start it. Set a start command in Build settings (e.g. \"gunicorn app:app --bind 0.0.0.0:$PORT\").",
+    }, { kb: "missing_start" }));
+  }
 }
 
 /** Panel/API'ye dönen güvenli özet (mesaj + kod + düzeltme). */
