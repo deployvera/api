@@ -29,6 +29,7 @@ import {makeClientIpMode} from "./lib/client-ip-mode.js";
 import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
 import { awardUserMilestone } from "./lib/user-milestone.js";
+import { createReportCache } from "./lib/report-cache.js";
 import { compassSession } from './lib/compass-session.js';
 import express from "express";
 import { Readable } from "node:stream";
@@ -1998,6 +1999,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
   }
 
+// Ağır raporlar: veritabanında onlarca saniye sürüyor; 5 dk önbellek + tek uçuş (src/lib/report-cache.js).
+// ?fresh=1 elle yenileme içindir.
 });
 });
 
