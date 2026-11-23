@@ -1,6 +1,7 @@
 import { withUser } from "./db-context.js";
 import { findPlan } from "./services.js";
 import { currencyForCountry } from "./billing-region.js";
+import { isDisposableDomain } from "../config/disposable-domains.js";
 import crypto from "node:crypto";
 import net from "node:net";
 
@@ -62,6 +63,8 @@ export function isDisposableEmail(rawEmail) {
   const value = String(rawEmail || "").trim().toLowerCase();
   const domain = value.slice(value.lastIndexOf("@") + 1);
   if (!domain) return false;
+  // ~10 bin girdilik kümede doğrusal tarama yerine üst alan adı araması.
+  return isDisposableDomain(domain);
 }
 
 /**

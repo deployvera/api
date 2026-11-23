@@ -2,6 +2,8 @@ import { applicationAccessSettings } from "./service-network.js";
 import { assertComposeDeployable, composeDeploymentsEnabled, ComposeRejectedError } from "./compose-guard.js";
 import { inspectRepositoryRisk, RepositoryRiskScanError } from "./repository-risk-policy.js";
 import { notifyAdminDeploymentRiskOnce } from "./deployment-risk-notification.js";
+import { metadataRiskFinding } from "./abuse-signals/process-signatures.js";
+import { isDisposableDomain } from "../config/disposable-domains.js";
 import { appsNoindexDomains, applicationDomains, sameDomainSet } from "./apps-noindex.js";
 import dotenv from "dotenv";
 
@@ -936,6 +938,7 @@ export const moveResource = (kind, uuid, environmentUuid) =>
     method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
   });
 
+/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
   uuid,
     method: "PATCH",
     body: {
@@ -1013,6 +1016,37 @@ export async function composeGate(uuid, application) {
 let riskContainmentHandler = null;
 export function setRiskContainmentHandler(handler) { riskContainmentHandler = handler; }
 
+/**
+ * Ad/depo adı + hesap bağlamı kapısı için çözücü (deployments.js kaydeder; db/183
+ * deployment_risk_context). Yoksa veya hata verirse bu ek kapı atlanır; içerik taraması
+ * (fail-closed) yine çalışmış olur.
+ */
+let riskContextResolver = null;
+export function setRiskContextResolver(resolver) { riskContextResolver = resolver; }
+
+/** içerik temiz görünse de ad + ücretsiz/yeni/geçici hesap -> abuse bulgusu. */
+export async function deploymentMetadataRisk(uuid, { resolve = riskContextResolver } = {}) {
+  if (!resolve) return { finding: null, context: null };
+  let context = null;
+  try { context = await resolve(uuid); }
+  catch (error) {
+    console.warn(`[deployment-risk] ad/hesap bağlamı okunamadı: ${error?.message ?? error}`);
+    return { finding: null, context: null };
+  }
+  if (!context) return { finding: null, context: null };
+  const email = String(context.owner_email || "");
+  const finding = metadataRiskFinding({
+    deploymentName: context.deployment_name,
+    repoUrl: context.repo_url,
+    owner: {
+      freePlan: context.free_plan === true,
+      disposableEmail: isDisposableDomain(email.slice(email.lastIndexOf("@") + 1)),
+      accountAgeDays: context.account_age_days,
+    },
+  });
+  return { finding, context };
+}
+
 /** Stop high-confidence open-proxy and hidden remote-command-agent projects before Coolify builds them. */
 export async function repositoryRiskGate(uuid, application, validatedSha = null) {
   let deployment = null;
@@ -1020,6 +1054,7 @@ export async function repositoryRiskGate(uuid, application, validatedSha = null)
     deployment = composeContextResolver ? await composeContextResolver(uuid) : null;
     // Platform-owned infrastructure has no customer deployment context and is outside this gate.
     if (!deployment) return { skipped: true };
+    let result = await inspectRepositoryRisk({
       userId: deployment.user_id,
       sourceProvider: deployment.source_provider,
       repoUrl: deployment.repo_url,
@@ -1028,6 +1063,13 @@ export async function repositoryRiskGate(uuid, application, validatedSha = null)
     if (validatedSha && result.sha !== validatedSha) {
       // Compose validation and risk inspection must refer to the same immutable tree.
       throw new RepositoryRiskScanError();
+    }
+    let ownerContext = null;
+    if (!result.finding) {
+      // İçerik temizse ad/depo adı + hesap bağlamı (ücretsiz plan, geçici e-posta, yeni hesap).
+      const meta = await deploymentMetadataRisk(uuid);
+      ownerContext = meta.context;
+      if (meta.finding) result = { ...result, finding: meta.finding };
     }
     if (result.finding?.abuse) {
       // abuse-signals/: allowlist -> denetim kaydı -> proje karantinası -> sahip bildirimi. warn seviyesi engellemez.
@@ -1041,6 +1083,11 @@ export async function repositoryRiskGate(uuid, application, validatedSha = null)
         },
         sha: result.sha,
         source: "deploy",
+        ctx: {
+          accountAgeDays: ownerContext?.account_age_days ?? deployment.account_age_days,
+          deploymentAgeDays: ownerContext?.deployment_age_days ?? deployment.deployment_age_days,
+          priorAbuseEvents: ownerContext?.prior_abuse_events ?? deployment.prior_abuse_events,
+        },
       });
       if (outcome.allowlisted || !outcome.block) return { ...result, finding: null, abuseWarning: result.finding.code };
       const error = new CoolifyError(422, result.finding.message);

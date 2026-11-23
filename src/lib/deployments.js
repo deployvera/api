@@ -158,6 +158,10 @@ coolify.setComposeContextResolver(async (appUuid) => {
   const [row] = await sql`SELECT * FROM compose_deployment_context(${appUuid})`;
   return row ? { id: row.deployment_id, user_id: row.user_id, source_provider: row.source_provider, repo_url: row.repo_url, branch: row.branch } : null;
 });
+coolify.setRiskContextResolver(async (appUuid) => {
+  const [row] = await sql`SELECT * FROM deployment_risk_context(${appUuid})`;
+  return row ?? null;
+});
 
   if (!BUILD_PACKS.has(value)) {
     throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Seçilen derleme yöntemi desteklenmiyor; başka bir yönteme otomatik çevrilmedi");
@@ -493,6 +497,7 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
+async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -1511,6 +1516,9 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
     if (isNoopStatusChange(peek, status, extra, { transitional: TRANSITIONAL })) return null;
 
     const [before] = await tx`
+             u.status AS user_status,
+             EXISTS (SELECT 1 FROM services s JOIN plans p ON p.id = s.plan_id WHERE s.id = d.service_id
+                       AND (s.is_trial OR p.monthly_price = 0)) AS free_plan
       FROM deployments d JOIN users u ON u.id = d.user_id
       WHERE d.id = ${deploymentId}
       FOR UPDATE OF d
@@ -1533,6 +1541,7 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
         email: before.email,
         name: before.name,
         notifyCustomer: before.build_failure_notifications === true,
+        abuseFlagged: abuseFlaggedForAdminMail(before),
         failureKind: extra.lastError === "runtime_crash_loop" ? "runtime" : extra.lastError === "runtime_unhealthy" ? "health" : "build",
       }
       : null;
@@ -1559,6 +1568,14 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
   if (notify && notifyAllowed) {
     const errorCode = notify.failureKind === "runtime" ? "RUNTIME_CRASH_LOOP"
       : notify.failureKind === "health" ? "RUNTIME_HEALTHCHECK_FAILED" : "BUILD_FAILED";
+    // Kötüye kullanım işaretli hesapların (askıda, karantinada veya ücretsiz planda proxy adı taşıyan)
+    // derleme hataları admin kutusunu doldurmasın: risk bildirimi ve /tiramisu kötüye kullanım sayfası yeterli.
+    if (notify.abuseFlagged) {
+      console.warn(`[mail] yönetici build hata bildirimi bastırıldı: deployment=${String(deploymentId).slice(0, 8)} reason=${notify.abuseFlagged}`);
+    } else {
+      void sendAdminDeploymentFailureMail({ deployment, customerEmail: notify.email })
+        .catch((error) => console.warn(`[mail] yönetici build hata bildirimi gönderilemedi: ${error.message}`));
+    }
     if (notify.notifyCustomer) {
       void sendDeploymentFailureMail({ to: notify.email, deployment })
         .catch((error) => console.warn(`[mail] müşteri build hata bildirimi gönderilemedi: ${error.message}`));
@@ -2853,7 +2870,6 @@ export async function syncStatus(userId, deploymentId) {
   const evidence = releaseEvidence(list);
   // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
   if (!isService) void captureTerminalBuilds(deployment, list);
-  if (!isService && latest) await withUser(userId, tx => tx`
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
   `);
