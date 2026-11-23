@@ -1,5 +1,6 @@
 import { UPSELL_LANGS, currencyForLang, upsellCopy, upsellOrderUrl } from "./upgrade-upsell-copy.js";
 import { resourceLimitCopy } from "./resource-limit-copy.js";
+import { milestoneCopy } from "./user-milestone-copy.js";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 import emailFeedbackStore from "./email-feedback-store.js";
@@ -1411,6 +1412,37 @@ export async function sendResourceLimitMail({ userId, to, name, lang = "en", pro
   const info = await sendTracked("resource_limit", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] resource limit (${mail.variant}) → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
+}
+
+/** 100. aktif kullanıcı kutlaması (db/190): ömür boyu %50 hediyesi. */
+export function userMilestoneTemplate({ name, lang = "en", milestone = 100, panel = PANEL }) {
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const copy = milestoneCopy({ lang: normalizeMailLang(lang), firstName, milestone });
+  const href = `${panel}/clientarea/order?category=container`;
+  const parts = [copy.lead, copy.gift, copy.help];
+  const text = `${copy.greeting}\n\n${parts.join("\n\n")}\n\n${href}\n\n${copy.sign}\n`;
+  const html = layout({
+    lang: copy.lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+      ${parts.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
+      ${cta(href, escapeHtml(copy.cta))}
+      <p class="nb-muted" style="margin:16px 0 0;font-size:14px;color:${c.muted};">${escapeHtml(copy.sign)}</p>`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+export async function sendUserMilestoneMail({ userId, to, name, lang = "en", milestone = 100 }) {
+  const mail = userMilestoneTemplate({ name, lang, milestone });
+  if (undelivered("user_milestone", to, { userId })) return { delivered: false };
+  const info = await sendTracked("user_milestone", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
+  console.log(`[mail] user milestone (${milestone}) → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId };
+}
+
+export function sendAdminUserMilestoneMail({ milestone, activeUsers, email, delivered }) {
+  const text = `${milestone}. aktif doğrulanmış kullanıcıya ulaşıldı (aktif sayı: ${activeUsers}).\nHediye: ömür boyu %50 indirim, tüm paketler (users.founder_discount_percent = 50, kurucu kontenjanından düşmez).\nKullanıcıya kutlama e-postası: ${delivered ? "gönderildi" : "GÖNDERİLEMEDİ"}.\n`;
+  return sendAdminNotification({ subject, text, html }, "admin_user_milestone");
 }
 
 /**

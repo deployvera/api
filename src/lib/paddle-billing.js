@@ -273,6 +273,11 @@ export async function preparePaddleCheckout(
       const founderOffer = await getPaddleFounderOffer({ env, db });
       if (founderOffer?.active && founderOffer.discountId) {
         discountId = founderOffer.discountId;
+      } else {
+        // 100. kullanıcı ödülü (db/190): kurucu kontenjanı dolsa da aynı ömür boyu %50 indirim uygulanır
+        // (Paddle'daki kullanım sınırı yine geçerli).
+        const [award] = await db`SELECT user_has_milestone_award(${userId}::uuid) AS awarded`.catch(() => [null]);
+        if (award?.awarded) discountId = await resolveFounderDiscountId({ env, db }).catch(() => null);
       }
     }
   }

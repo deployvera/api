@@ -28,6 +28,7 @@ import {makePublicPorts} from "./lib/public-ports.js";
 import {makeClientIpMode} from "./lib/client-ip-mode.js";
 import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
+import { awardUserMilestone } from "./lib/user-milestone.js";
 import { compassSession } from './lib/compass-session.js';
 import express from "express";
 import { Readable } from "node:stream";
@@ -1379,6 +1380,11 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
     // Posta sahibi OTP ile kanıtlandı: kayıt formundaki bülten izni ACTIVE olur.
     void activateRegistrationSubscriber(sql, user.email).catch((error) => {
       console.warn(`[newsletter] kayıt aboneliği onaylanamadı: ${error.message}`);
+    });
+
+    // 100. aktif doğrulanmış kullanıcıya ömür boyu %50 hediyesi (db/190); eşik dışında hiçbir şey yapmaz.
+    void awardUserMilestone(user.id).catch((error) => {
+      console.warn(`[user-milestone] kontrol edilemedi: ${error.message}`);
     });
 
     void recordMarketingEvent(user.id, "signup_completed");
