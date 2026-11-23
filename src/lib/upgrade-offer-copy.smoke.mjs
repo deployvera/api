@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { upgradeOfferCopy, upgradeOfferFollowupCopy, followupSubject, upgradeOfferText, OFFER_LANGS, OFFER_SIGNATURE, offerSignatureText } from "./upgrade-offer-copy.js";
 
 const offer = { active: true, code: "TM40HZD7AM", percent: 50 };
 const starter = { memoryMb: 2048, cpu: 1, apps: 3 };
@@ -82,3 +83,79 @@ assert.equal(upgradeOfferSender({ UPGRADE_OFFER_FROM_EMAIL: "Me@DeployVera.com" 
 // Farklı alan adı SES kimliğiyle hizalı değil -> MAIL_FROM'a düşer; bozuk adres de aynı
 assert.equal(upgradeOfferSender({ UPGRADE_OFFER_FROM_EMAIL: "alex@gmail.com" }, "hello@deployvera.com").from.address, "hello@deployvera.com");
 assert.equal(upgradeOfferSender({ UPGRADE_OFFER_FROM_EMAIL: "bad address" }, "hello@deployvera.com").aligned, false);
+
+// --- Ek posta (stage "followup") ---------------------------------------------------------------
+const inactive = { active: false, code: null, percent: 50 };
+let followups = 0;
+for (const lang of OFFER_LANGS) {
+  for (const firstName of ["Ayşe", ""]) {
+    for (const project of ["my-shop", ""]) {
+      for (const [variant, o] of [["offer", offer], ["used_up", inactive]]) {
+        for (const initialSubject of ["", upgradeOfferCopy({ lang, project, offer, panel }).subject]) {
+          const copy = upgradeOfferFollowupCopy({ lang, firstName, project, initialSubject, offer: o, panel });
+          const text = upgradeOfferText(copy);
+          const all = `${copy.subject}\n${text}`;
+          const tag = `${lang}/${firstName}/${project}/${variant}`;
+          assert.doesNotMatch(all, /undefined|null|NaN|\[object/, tag);
+          assert.equal(copy.variant, variant);
+          assert.match(copy.subject, /^Re: /, `Re: konu ${tag}`);
+          assert.doesNotMatch(copy.subject, /^Re: Re: /i);
+          assert.equal(copy.subject, `Re: ${upgradeOfferCopy({ lang, project, offer, panel }).subject}`, "ilk konuyla aynı (saklı ya da yeniden hesaplanan)");
+          assert.equal(text.includes(firstName || "\u0000"), Boolean(firstName), "ad varsa selamlamada");
+          assert.equal(text.includes("my-shop"), project !== "", "proje adı yalnız varsa");
+          assert.ok(text.includes("\n\nAlex\n\nAlex Founder\n"), "aynı kapanış + imza");
+          assert.ok(text.trimEnd().endsWith(offerSignatureText()), "aynı imza sabiti");
+          if (variant === "offer") {
+            assert.ok(text.includes("discount=TM40HZD7AM"), "bağlantı kodu taşır");
+            assert.equal(text.split("discount=").length - 1, 1, "tek bağlantı");
+            assert.ok(text.includes("10"), "ilk 10 sınırı");
+            assert.equal(copy.url.startsWith(panel), true);
+          } else {
+            assert.doesNotMatch(text, /TM40HZD7AM|discount=|https?:\/\//, "kullanıldı sürümünde kod ve bağlantı yok");
+            assert.equal(copy.url, "");
+            assert.doesNotMatch(text, /10 (müşteri|customers|Kunden|clients|位)/, "ilk 10 vaadi yok");
+          }
+          followups += 1;
+        }
+      }
+    }
+  }
+}
+assert.equal(followups, 5 * 2 * 2 * 2 * 2);
+// Saklı konu kullanılır; çift "Re:" olmaz; satır sonu temizlenir
+assert.equal(followupSubject({ lang: "en", project: "x", initialSubject: "Custom subject\r\nBcc: a@b.c" }), "Re: Custom subject Bcc: a@b.c");
+assert.equal(followupSubject({ lang: "en", initialSubject: "Re: Already" }), "Re: Already");
+assert.equal(followupSubject({ lang: "tr", project: "x" }), "Re: x için DeployVera'dan küçük bir teşekkür");
+assert.equal(followupSubject({ lang: "en" }), "Re: A thank-you from Alex at DeployVera");
+const fuEn = upgradeOfferText(upgradeOfferFollowupCopy({ lang: "en", firstName: "Sam", project: "my-shop", offer, panel }));
+assert.match(fuEn, /put my-shop on your own domain, and every git push deploys it automatically/);
+assert.match(fuEn, /This is the last email you'll get from me about this offer\./);
+const usedEn = upgradeOfferText(upgradeOfferFollowupCopy({ lang: "en", firstName: "Sam", project: "my-shop", offer: inactive, panel }));
+assert.match(usedEn, /The launch discount has been claimed, but my other offer still stands/);
+assert.match(usedEn, /reply and I'll set it up with you in 15 minutes\./);
+assert.doesNotMatch(usedEn, /last email/);
+// offer.active=true ama kod yok -> kullanıldı sürümü (bozuk bağlantı gitmez)
+assert.equal(upgradeOfferFollowupCopy({ lang: "en", offer: { active: true, code: null, percent: 50 }, panel }).variant, "used_up");
+// Mailer şablonu: Re: konu, HTML'de bağlantı yalnız etkin sürümde; kullanıldı sürümünde sipariş bağlantısı yok
+const { upgradeOfferTemplate: tpl, threadMessageId } = await import("./mailer.js");
+for (const lang of OFFER_LANGS) {
+  const on = tpl({ name: "Ayşe Y", lang, project: "my-shop", offer, stage: "followup", initialSubject: "", unsubscribeUrl: "https://deployvera.com/unsubscribe?e=a&t=b" });
+  const off = tpl({ name: "Ayşe Y", lang, project: "my-shop", offer: inactive, stage: "followup", initialSubject: "", unsubscribeUrl: "https://deployvera.com/unsubscribe?e=a&t=b" });
+  for (const mail of [on, off]) {
+    assert.match(mail.subject, /^Re: /);
+    assert.doesNotMatch(mail.html + mail.text, /undefined|null|<img|<h1|button/i);
+    assert.match(mail.text, /unsubscribe\?e=a/, "aynı abonelik altbilgisi");
+    assert.match(mail.html, /<a href="https:\/\/deployvera\.com\/unsubscribe/);
+    assert.ok(mail.text.includes(offerSignatureText()));
+  }
+  assert.equal((on.html.match(/<a /g) || []).length, 4);
+  assert.equal((off.html.match(/<a /g) || []).length, 3, "kullanıldı: bağlantısız (e-posta + site + abonelik)");
+  assert.doesNotMatch(off.html, /discount=/);
+}
+// Başlangıç (initial) şablonu aynı kalır
+assert.match(tpl({ name: "A", lang: "en", project: "p", offer, unsubscribeUrl: "https://x.test/u" }).subject, /^p on DeployVera/);
+// Message-ID doğrulaması: açılı parantez eklenir, CR/LF/boşluk/ikili parantez reddedilir
+assert.equal(threadMessageId("<abc@email.amazonses.com>"), "<abc@email.amazonses.com>");
+assert.equal(threadMessageId("abc@host"), "<abc@host>");
+for (const bad of [null, undefined, "", "abc", "<a b@c>", "<a@b>\r\nBcc: x@y.z", "a@b\nc", "<<a@b>>", "x".repeat(300) + "@h"]) assert.equal(threadMessageId(bad), null, String(bad));
+console.log("✓ upgrade-offer-copy: 5 dil x ad/proje/duvar/build yedekleri, konu satırı, tek bağlantı, kod, fiyat, ek posta (iki sürüm, Re: konu, Message-ID)");

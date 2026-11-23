@@ -14,6 +14,7 @@ const calls = [];
 const offerMails = [];
 let offerFailUser = null;
 let offerRejectAll = false;
+let offerOutcome = null; // sonraki gönderimlerin sonucu ("suppressed" vb.); null = "sent"
 let failNext = false;
 const actions = {
   redeploy: async (userId, id) => { calls.push(["redeploy", userId, id]); if (failNext) { failNext = false; throw new Error("boom"); } return { status: "QUEUED" }; },
@@ -24,6 +25,8 @@ const actions = {
     offerMails.push(args);
     if (args.userId === offerFailUser) return Promise.reject(new Error("smtp boom to someone@example.test"));
     if (offerRejectAll) return "rejected";
+    if (offerOutcome) return offerOutcome;
+    return { outcome: "sent", messageId: `<${args.userId}@mail.test>`, subject: `S-${args.lang}-${args.project}` };
   },
   buildStatus: async (_app, buildId) => (buildId === "bld-running" ? "in_progress" : buildId === "bld-done" ? "finished" : null),
 };
@@ -214,6 +217,10 @@ try {
   assert.equal(offerMails[0].to, ok1.email);
   assert.equal(offerMails[0].wall, "apps", "1/1 uygulama kotası dolu");
   assert.equal((await owner`SELECT count(*)::int AS n FROM upgrade_offer_sends WHERE user_id = ANY(${ids})`)[0].n, 2);
+  // İlk postanın Message-ID'si ve konusu, yanıt zinciri için saklanır
+  const [stored1] = await owner`SELECT message_id, subject, followup_sent_at FROM upgrade_offer_sends WHERE user_id = ${ok1.id}`;
+  assert.deepEqual([stored1.message_id, stored1.subject, stored1.followup_sent_at], [`<${ok1.id}@mail.test>`, "S-tr-proj-ok1", null]);
+  assert.equal(offerMails[0].stage ?? "initial", "initial");
   const [offerAudit] = await owner`SELECT * FROM admin_audit WHERE action = 'UPGRADE_OFFER_SEND' AND detail->>'approval_id' = ${o1.approval_id}`;
   assert.equal(offerAudit.target_type, "upgrade_offer");
   assert.deepEqual([offerAudit.detail.sent, offerAudit.detail.failed, offerAudit.detail.requested], [1, 0, ids.length]);
@@ -245,6 +252,151 @@ try {
   process.env.UPGRADE_DISCOUNT_ACTIVE = "false";
   assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [ok1.id] })), "ACTION_NOT_POSSIBLE");
   delete process.env.UPGRADE_DISCOUNT_ACTIVE;
+
+  // 12) send_upgrade_offer stage "followup": uygunluk, kupon sürümü, zincirleme, tek seferlik ayırma, geri alma
+  await owner`UPDATE admin_mcp_approvals SET status = 'denied' WHERE status = 'pending'`;
+  const seed = (u, { hoursAgo = 80, messageId = `<first-${u.id}@mail.test>`, subject = `First subject ${u.id.slice(0, 4)}`, done = false } = {}) => owner`
+    INSERT INTO upgrade_offer_sends (user_id, code, sent_at, message_id, subject, followup_sent_at)
+    VALUES (${u.id}, 'TM40HZD7AM', now() - make_interval(hours => ${hoursAgo}), ${messageId}, ${subject}, ${done ? new Date() : null})`;
+  const fu1 = await mkc("fu1"); await seed(fu1);
+  const f2 = await mkc("f2", { country: "Germany" }); await seed(f2, { messageId: null, subject: null });
+  const noInit = await mkc("noinit");
+  const soon = await mkc("soon"); await seed(soon, { hoursAgo: 10 });
+  const fPaid = await mkc("fpaid", { plan: "container-basic" }); await seed(fPaid);
+  const fOrdered = await mkc("fordered", { plan: "container-basic", serviceStatus: "PENDING" }); await seed(fOrdered);
+  const fSusp = await mkc("fsusp", { serviceStatus: "SUSPENDED" }); await seed(fSusp);
+  const fDone = await mkc("fdone"); await seed(fDone, { done: true });
+  const fOpt = await mkc("fopt"); await seed(fOpt);
+  await owner`INSERT INTO newsletter_opt_outs (email) VALUES (${fOpt.email.toLowerCase()})`;
+  const fids = [fu1, f2, noInit, soon, fPaid, fOrdered, fSusp, fDone, fOpt].map((u) => u.id);
+
+  // initial aşaması, ilk postası gitmiş kişiler için hâlâ "already_sent" der (davranış değişmedi)
+  assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [fu1.id, soon.id] })), "ACTION_NOT_POSSIBLE");
+
+  const w1 = await data.send_upgrade_offer({ user_ids: fids, stage: "followup" });
+  assert.equal(w1.status, "approval_required");
+  assert.match(w1.summary, /^Send the follow-up of the lifetime Starter offer to 2 customers \(7 skipped: /);
+  for (const part of ["1 no initial", "1 too soon", "2 ordered or paid", "1 suspended", "1 already followed up", "1 opted out"]) assert.ok(w1.summary.includes(part), `${part} :: ${w1.summary}`);
+  assert.ok(!JSON.stringify(w1).includes("@"), "adres yok");
+  const [fShown] = await sqlApp`SELECT * FROM admin_mcp_approval_get(${w1.approval_id}, ${adminId})`;
+  assert.equal(fShown.payload.stage, "followup");
+  assert.match((await row(w1.approval_id)).target_id, /^upgrade-followup:[0-9a-f]{16}$/);
+  const fd = fShown.payload.display;
+  assert.equal(fd.variant, "offer");
+  assert.equal(fd.recipients.length, 2);
+  assert.deepEqual([fd.skipped.no_initial, fd.skipped.too_soon, fd.skipped.paid, fd.skipped.suspended, fd.skipped.already_followed_up, fd.skipped.opted_out], [1, 1, 2, 1, 1, 1]);
+  assert.match(fd.preview.en.subject, /^Re: \[project\] on DeployVera: a thank-you from Alex$/);
+  assert.match(fd.preview.tr.subject, /^Re: /);
+  assert.match(fd.preview.en.text, /last email you'll get from me about this offer/);
+  assert.match(fd.preview.en.text, /discount=TM40HZD7AM/);
+  assert.equal(fd.sender.reply_to, fd.sender.from);
+
+  // Onay ile gönderim arasında: soon 72 saati doldurur (uygun olur), f2 askıya alınır (atlanır): gönderim anında yeniden denetlenir
+  assert.equal(await approve(w1.approval_id, adminId), "approved");
+  await owner`UPDATE upgrade_offer_sends SET sent_at = now() - interval '73 hours' WHERE user_id = ${soon.id}`;
+  await owner`UPDATE services SET status = 'SUSPENDED' WHERE id = ${f2.serviceId}`;
+  const mailsBefore = offerMails.length;
+  const wRes = await data.send_upgrade_offer({ user_ids: fids, stage: "followup", approval_id: w1.approval_id });
+  assert.equal(wRes.status, "executed");
+  assert.deepEqual([wRes.sent, wRes.failed], [2, 0], JSON.stringify(wRes));
+  assert.deepEqual([wRes.skipped.no_initial, wRes.skipped.paid, wRes.skipped.suspended, wRes.skipped.already_followed_up, wRes.skipped.opted_out, wRes.skipped.too_soon], [1, 2, 2, 1, 1, undefined]);
+  assert.ok(!JSON.stringify(wRes).includes("@"));
+  const sentNow = offerMails.slice(mailsBefore);
+  assert.deepEqual(sentNow.map((m) => m.userId).sort(), [fu1.id, soon.id].sort());
+  const m1 = sentNow.find((m) => m.userId === fu1.id);
+  // zincirleme: gönderene saklı Message-ID ve konu verilir (mailer In-Reply-To/References ve "Re: " ekler)
+  assert.deepEqual([m1.stage, m1.initialMessageId, m1.initialSubject], ["followup", `<first-${fu1.id}@mail.test>`, `First subject ${fu1.id.slice(0, 4)}`]);
+  assert.equal(m1.offer.active, true);
+  const fRows = await owner`SELECT user_id, followup_sent_at, followup_approval_id, message_id FROM upgrade_offer_sends WHERE user_id = ANY(${[fu1.id, soon.id, f2.id]})`;
+  const byId = Object.fromEntries(fRows.map((r) => [r.user_id, r]));
+  assert.ok(byId[fu1.id].followup_sent_at && byId[soon.id].followup_sent_at);
+  assert.equal(byId[fu1.id].followup_approval_id, w1.approval_id);
+  assert.equal(byId[f2.id].followup_sent_at, null, "askıya alınan kişi için ayırma yapılmadı");
+  const [fAudit] = await owner`SELECT * FROM admin_audit WHERE action = 'UPGRADE_OFFER_SEND' AND detail->>'approval_id' = ${w1.approval_id}`;
+  assert.deepEqual([fAudit.detail.stage, fAudit.detail.sent, fAudit.detail.requested], ["followup", 2, fids.length]);
+  assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: fids, stage: "followup", approval_id: w1.approval_id })), "ACTION_NOT_POSSIBLE", "kimse uygun kalmadı: ikinci ek posta yok, onay da yeniden kullanılamaz");
+
+  // İkinci ek posta yok: aynı kişiler yeniden istenirse "already_followed_up", uygun kimse kalmaz
+  assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [fu1.id, soon.id], stage: "followup" })), "ACTION_NOT_POSSIBLE");
+  // Eşzamanlı iki ayrı onay aynı kişiye: yalnız biri gönderir (koşullu UPDATE ... RETURNING)
+  const rc = await mkc("race"); await seed(rc);
+  const rx1 = await mkc("rx1"); await seed(rx1);
+  const rx2 = await mkc("rx2"); await seed(rx2);
+  const wa = await data.send_upgrade_offer({ user_ids: [rc.id, rx1.id], stage: "followup" });
+  const wb = await data.send_upgrade_offer({ user_ids: [rc.id, rx2.id], stage: "followup" });
+  assert.notEqual(wa.approval_id, wb.approval_id);
+  await approve(wa.approval_id, adminId); await approve(wb.approval_id, adminId);
+  const before2 = offerMails.length;
+  const both = await Promise.all([
+    data.send_upgrade_offer({ user_ids: [rc.id, rx1.id], stage: "followup", approval_id: wa.approval_id }),
+    data.send_upgrade_offer({ user_ids: [rc.id, rx2.id], stage: "followup", approval_id: wb.approval_id }),
+  ]);
+  assert.equal(offerMails.slice(before2).filter((m) => m.userId === rc.id).length, 1, "yarışta aynı kişiye tek ek posta");
+  assert.equal(offerMails.length - before2, 3);
+  assert.equal(both[0].sent + both[1].sent, 3);
+
+  // Kupon kapalı: ek posta reddedilmez, "kullanıldı" sürümü önizlenir ve gönderilir
+  const cu1 = await mkc("coff1"); await seed(cu1);
+  const cu2 = await mkc("coff2"); await seed(cu2);
+  process.env.UPGRADE_DISCOUNT_ACTIVE = "false";
+  assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [cu1.id] })), "ACTION_NOT_POSSIBLE", "initial hâlâ reddedilir");
+  const cof = await data.send_upgrade_offer({ user_ids: [cu1.id, cu2.id], stage: "followup" });
+  assert.equal(cof.status, "approval_required");
+  assert.match(cof.summary, /coupon used up/);
+  const [coShown] = await sqlApp`SELECT * FROM admin_mcp_approval_get(${cof.approval_id}, ${adminId})`;
+  assert.equal(coShown.payload.code, "");
+  assert.equal(coShown.payload.display.variant, "used_up");
+  assert.doesNotMatch(coShown.payload.display.preview.en.text, /discount=|TM40HZD7AM|https:\/\/deployvera\.com\/clientarea\/order/);
+  assert.match(coShown.payload.display.preview.en.text, /The launch discount has been claimed/);
+  assert.match(coShown.payload.display.preview.tr.subject, /^Re: /);
+  await approve(cof.approval_id, adminId);
+  const before3 = offerMails.length;
+  const coRes = await data.send_upgrade_offer({ user_ids: [cu1.id, cu2.id], stage: "followup", approval_id: cof.approval_id });
+  assert.deepEqual([coRes.sent, coRes.failed], [2, 0]);
+  assert.ok(offerMails.slice(before3).every((m) => m.stage === "followup" && m.offer.active === false), "kullanıldı sürümü: kupon etkin değil");
+  // Kupon açıkken alınan onay, kupon kapandıktan sonra kullanılamaz (onaylanan metin ile giden metin aynı olmalı)
+  delete process.env.UPGRADE_DISCOUNT_ACTIVE;
+  const cu3 = await mkc("coff3"); await seed(cu3);
+  const onReq = await data.send_upgrade_offer({ user_ids: [cu3.id], stage: "followup" });
+  assert.equal((await sqlApp`SELECT * FROM admin_mcp_approval_get(${onReq.approval_id}, ${adminId})`)[0].payload.display.variant, "offer");
+  await approve(onReq.approval_id, adminId);
+  process.env.UPGRADE_DISCOUNT_ACTIVE = "false";
+  assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [cu3.id], stage: "followup", approval_id: onReq.approval_id })), "APPROVAL_MISMATCH");
+  delete process.env.UPGRADE_DISCOUNT_ACTIVE;
+  assert.equal((await owner`SELECT followup_sent_at FROM upgrade_offer_sends WHERE user_id = ${cu3.id}`)[0].followup_sent_at, null);
+
+  // Kesin gönderilmeyenler: ayırma geri alınır (bastırılmış), sonra yeniden denenebilir
+  const s1 = await mkc("fsup"); await seed(s1);
+  offerOutcome = "suppressed";
+  const fsw = await data.send_upgrade_offer({ user_ids: [s1.id], stage: "followup" });
+  await approve(fsw.approval_id, adminId);
+  const fswRes = await data.send_upgrade_offer({ user_ids: [s1.id], stage: "followup", approval_id: fsw.approval_id });
+  offerOutcome = null;
+  assert.deepEqual([fswRes.sent, fswRes.failed, fswRes.skipped.suspended, fswRes.skipped.suppressed], [0, 0, undefined, 1]);
+  assert.deepEqual(Object.values((await owner`SELECT followup_sent_at, followup_approval_id FROM upgrade_offer_sends WHERE user_id = ${s1.id}`)[0]), [null, null]);
+  // SMTP reddi: ilk alıcıda durulur, kayıtlar geri alınır, kalanlar denenmez
+  const frj1 = await mkc("frej1"), frj2 = await mkc("frej2"); await seed(frj1); await seed(frj2);
+  offerRejectAll = true;
+  const before4 = offerMails.length;
+  const frw = await data.send_upgrade_offer({ user_ids: [frj1.id, frj2.id], stage: "followup" });
+  await approve(frw.approval_id, adminId);
+  const frwRes = await data.send_upgrade_offer({ user_ids: [frj1.id, frj2.id], stage: "followup", approval_id: frw.approval_id });
+  offerRejectAll = false;
+  assert.deepEqual([frwRes.sent, frwRes.failed, frwRes.skipped.rejected, frwRes.skipped.not_attempted], [0, 0, 1, 1]);
+  assert.equal(offerMails.length - before4, 1);
+  assert.equal((await owner`SELECT count(*)::int AS n FROM upgrade_offer_sends WHERE user_id = ANY(${[frj1.id, frj2.id]}) AND followup_sent_at IS NOT NULL`)[0].n, 0);
+  // Belirsiz hata (posta çıkmış olabilir): ayırma KALIR, ikinci ek posta gitmez
+  const ffl = await mkc("fflaky"); await seed(ffl);
+  offerFailUser = ffl.id;
+  const ffw = await data.send_upgrade_offer({ user_ids: [ffl.id], stage: "followup" });
+  await approve(ffw.approval_id, adminId);
+  const ffwRes = await data.send_upgrade_offer({ user_ids: [ffl.id], stage: "followup", approval_id: ffw.approval_id });
+  offerFailUser = null;
+  assert.deepEqual([ffwRes.sent, ffwRes.failed], [0, 1]);
+  assert.ok((await owner`SELECT followup_sent_at FROM upgrade_offer_sends WHERE user_id = ${ffl.id}`)[0].followup_sent_at);
+  assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [ffl.id], stage: "followup" })), "ACTION_NOT_POSSIBLE");
+  await owner`DELETE FROM newsletter_opt_outs WHERE email LIKE 'offer-fopt-%'`;
+
   // Sabit CHECK listesi yeni eylemi kabul eder, bilinmeyeni etmez
   await assert.rejects(() => owner`INSERT INTO admin_mcp_approvals (id, action, target_id, payload_hash, summary, expires_at)
     VALUES (${`apr_admin_${"x".repeat(24)}`}, 'drop_db', 't', ${"0".repeat(64)}, 's', now())`, /admin_mcp_approvals_action_check/);

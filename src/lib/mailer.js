@@ -4,6 +4,7 @@ import emailFeedbackStore from "./email-feedback-store.js";
 import { createGuardedSmtpSender, smtpDeliverySettings } from "./mail-delivery.js";
 import emailOutbox, { maskRecipient } from "./email-outbox.js";
 import { normalizeMailLang, recipientMailLang } from "./mail-language.js";
+import { upgradeOfferCopy, upgradeOfferFollowupCopy, upgradeOfferText, offerSignatureHtml } from "./upgrade-offer-copy.js";
 
 const publicAppOrigin = () => PANEL;
 
@@ -1392,10 +1393,14 @@ export function upgradeOfferSender(env = process.env, defaultFrom = FROM) {
  */
   const normalizedLang = UPSELL_LANGS.includes(String(lang || "").trim().toLowerCase()) ? String(lang).trim().toLowerCase() : "en";
   const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const copy = stage === "followup"
+    ? upgradeOfferFollowupCopy({ lang: normalizedLang, firstName, project, initialSubject, offer, panel })
+    : upgradeOfferCopy({ lang: normalizedLang, firstName, project, recentBuilds, wall, starter, offer, monthlyPrice, panel });
   const footer = NEWSLETTER_FOOTER[normalizedLang] || NEWSLETTER_FOOTER.en;
   const text = `${upgradeOfferText(copy)}\n\n--\n${footer.unsubscribe}${unsubscribeUrl ? `: ${unsubscribeUrl}` : ""}\n`;
   const link = (url) => `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`;
   const para = (block) => {
+    const html = copy.url ? escapeHtml(block).split(escapeHtml(copy.url)).join(link(copy.url)) : escapeHtml(block);
     return `<p style="margin:0 0 14px;">${html.replace(/\n/g, "<br>")}</p>`;
   };
   const html = `<!DOCTYPE html>
@@ -1410,14 +1415,34 @@ ${offerSignatureHtml(escapeHtml)}
   return { subject: copy.subject, text, html };
 }
 
+/** Yanıt zinciri için Message-ID: açılı parantezli, boşluk/CR/LF/'<>' içermeyen tek değer; aksi hâlde null. */
+export function threadMessageId(value) {
+  const raw = String(value ?? "").trim();
+  const inner = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
+  return /^[^\s<>\r\n]{1,250}$/.test(inner) && inner.includes("@") ? `<${inner}>` : null;
+}
+
+/**
+ * Önce bastırma ve alan adı kontrolü çağırandadır; burada yalnız gönderim ve email_outbox kaydı vardır.
+ * stage "followup": tür `upgrade_offer_followup`, konu "Re: <ilk konu>", In-Reply-To/References = ilk postanın Message-ID'si.
+ * Dönüş: { delivered, messageId, subject } (messageId/subject ilk gönderimde upgrade_offer_sends'e yazılır).
+ */
   const secret = process.env.SESSION_SECRET;
   if (!secret) throw Object.assign(new Error("unsubscribe secret missing"), { code: "UNSUBSCRIBE_NOT_CONFIGURED" });
+  const kind = stage === "followup" ? "upgrade_offer_followup" : "upgrade_offer";
   const unsubscribeUrl = newsletterUnsubscribeUrl(PANEL, to, secret);
+  const mail = upgradeOfferTemplate({ name, lang, project, recentBuilds, wall, starter, offer, monthlyPrice, unsubscribeUrl, stage, initialSubject });
+  if (undelivered(kind, to, { userId })) return { delivered: false };
   const { from, replyTo } = upgradeOfferSender();
+  const thread = stage === "followup" ? threadMessageId(initialMessageId) : null;
+  const info = await sendTracked(kind, {
     from, replyTo,
     to, subject: mail.subject, text: mail.text, html: mail.html,
     headers: { "List-Unsubscribe": `<${unsubscribeUrl}>` },
+    ...(thread ? { inReplyTo: thread, references: thread } : {}),
   }, { userId });
+  console.log(`[mail] ${kind.replace(/_/g, " ")} → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId, subject: mail.subject };
 }
 
 export function runtimeProcessSuspicionTemplate({ name, lang = "en", deploymentName, rule }) {

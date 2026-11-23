@@ -141,3 +141,60 @@ export function upgradeOfferCopy({ lang, firstName = "", project = "", recentBui
 export function upgradeOfferText(copy) {
   return `${[copy.greeting, ...copy.blocks].join("\n\n")}\n\n${offerSignatureText()}`;
 }
+
+/** Ek postanın "Re: " konusu. Saklı ilk konu varsa o (çift "Re:" olmaz), yoksa ilk postanın konusu yeniden hesaplanır. */
+export function followupSubject({ lang, project = "", initialSubject = "" }) {
+  const base = String(initialSubject ?? "").replace(/[\r\n]+/g, " ").trim()
+    || upgradeOfferCopy({ lang, project, offer: { active: false, code: null, percent: 50 }, panel: "https://deployvera.com" }).subject;
+  return /^re:\s/i.test(base) ? base : `Re: ${base}`;
+}
+
+/**
+ * Ek posta (stage "followup"): ilk postaya yanıt zinciri. Kısa, yeni bir somut bilgi (kendi alan adı + otomatik dağıtım),
+ * "bu tekliften son e-posta" sözü. Kupon etkinse indirim bağlantılı sürüm, değilse ("kullanıldı") bağlantısız sürüm.
+ * @returns {{lang:string, subject:string, greeting:string, blocks:string[], url:string, variant:"offer"|"used_up"}}
+ */
+export function upgradeOfferFollowupCopy({ lang, firstName = "", project = "", initialSubject = "", offer, panel }) {
+  const L = UPSELL_LANGS.includes(lang) ? lang : "en";
+  const proj = cleanProject(project);
+  const active = Boolean(offer?.active && offer?.code);
+  const pct = offer?.percent ?? 50;
+  const N = OFFER_REDEMPTION_LIMIT;
+  const url = active ? upsellOrderUrl({ panel, offer, lang: L }) : "";
+
+  const T = {
+    tr: {
+      greeting: firstName ? `Merhaba ${firstName},` : "Merhaba,",
+      offer: `Ömür boyu %${pct} indirim kodu ilk ${N} müşteriyle sınırlı ve hâlâ geçerli:`,
+    },
+    en: {
+      greeting: firstName ? `Hi ${firstName},` : "Hi,",
+      tipUsed: `If you want ${proj || "your app"} on your own domain with auto-deploy, reply and I'll set it up with you in 15 minutes.`,
+      closing: "If now isn't the right time, no problem at all. This is the last email you'll get from me about this offer. And if something about DeployVera is getting in your way, a one-line reply tells me what to fix.",
+      closingUsed: "And if something about DeployVera is getting in your way, a one-line reply tells me what to fix.",
+    },
+    de: {
+      greeting: firstName ? `Hallo ${firstName},` : "Hallo,",
+    },
+    fr: {
+      greeting: firstName ? `Bonjour ${firstName},` : "Bonjour,",
+      tipUsed: `Si vous souhaitez ${proj || "votre app"} sur votre propre domaine avec déploiement automatique, répondez et nous le configurerons ensemble en 15 minutes.`,
+    },
+    zh: {
+      greeting: firstName ? `${firstName}，你好：` : "你好：",
+      tipUsed: `如果你想让${proj || "你的应用"}使用自己的域名并自动部署，直接回复，我们用 15 分钟一起配置。`,
+      offer: `终身 ${pct}% 折扣码在名额用完之前仍然有效（仅限前 ${N} 位客户）：`,
+    },
+  }[L];
+
+  return {
+    lang: L,
+    subject: followupSubject({ lang: L, project, initialSubject }),
+    greeting: T.greeting,
+    blocks: active
+      ? [T.lead, T.tip, `${T.offer}\n${url}`, T.closing, "Alex"]
+      : [T.leadUsed, T.tipUsed, T.closingUsed, "Alex"],
+    url,
+    variant: active ? "offer" : "used_up",
+  };
+}
