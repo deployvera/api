@@ -25,15 +25,19 @@ assert.equal(dump.subarray(0, 5).toString(), "PGDMP");
 
 await restorePostgresFromStream(`${base}/dst`, Readable.from([dump]));
 const count = (db) => execFileSync("psql", [`${base}/${db}`, "-tAc", "select count(*) from t"]).toString().trim();
+assert.equal(count("dst"), count("src"));
 
 // Geri yükleme üzerine yazar (clean) ve tekrar çalışabilir
 await restorePostgresFromStream(`${base}/dst`, Readable.from([dump]));
+assert.equal(count("dst"), count("src"));
 
 // Bozuk veri: tek işlem olduğu için mevcut veri korunur
 await assert.rejects(restorePostgresFromStream(`${base}/dst`, Readable.from([Buffer.from("PGDMPgarbage-not-a-dump")])), { code: "RESTORE_FAILED" });
+assert.equal(count("dst"), count("src"));
 
 // Düz SQL
 execFileSync("psql", [`${base}/dst`, "-qc", "drop table t"]);
+await restorePostgresFromStream(`${base}/dst`, Readable.from([Buffer.from("SET transaction_timeout = 0;\ncreate table t(id int); insert into t values (1),(2);")]));
 assert.equal(count("dst"), "2");
 
 // Boyut sınırı
