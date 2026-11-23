@@ -13,6 +13,7 @@ const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_
 const calls = [];
 const offerMails = [];
 let offerFailUser = null;
+let offerRejectAll = false;
 let failNext = false;
 const actions = {
   redeploy: async (userId, id) => { calls.push(["redeploy", userId, id]); if (failNext) { failNext = false; throw new Error("boom"); } return { status: "QUEUED" }; },
@@ -22,6 +23,7 @@ const actions = {
   sendUpgradeOfferMail: async (args) => {
     offerMails.push(args);
     if (args.userId === offerFailUser) return Promise.reject(new Error("smtp boom to someone@example.test"));
+    if (offerRejectAll) return "rejected";
   },
   buildStatus: async (_app, buildId) => (buildId === "bld-running" ? "in_progress" : buildId === "bld-done" ? "finished" : null),
 };
@@ -228,6 +230,17 @@ try {
   assert.deepEqual([failRes.sent, failRes.failed], [0, 1]);
   assert.ok(!JSON.stringify(failRes).includes("someone@"));
   assert.equal((await owner`SELECT count(*)::int AS n FROM upgrade_offer_sends WHERE user_id = ${flaky.id}`)[0].n, 1);
+  // Sunucu reddi (ör. gönderen izni): ilk alıcıda durulur, kayıtlar silinir, kalanlar denenmez
+  const rj1 = await mkc("rej1"), rj2 = await mkc("rej2");
+  offerRejectAll = true;
+  const before = offerMails.length;
+  const o3 = await data.send_upgrade_offer({ user_ids: [rj1.id, rj2.id] });
+  await approve(o3.approval_id, adminId);
+  const rejRes = await data.send_upgrade_offer({ user_ids: [rj1.id, rj2.id], approval_id: o3.approval_id });
+  offerRejectAll = false;
+  assert.deepEqual([rejRes.sent, rejRes.failed, rejRes.skipped.rejected, rejRes.skipped.not_attempted], [0, 0, 1, 1]);
+  assert.equal(offerMails.length - before, 1, "ilk retten sonra durulur");
+  assert.equal((await owner`SELECT count(*)::int AS n FROM upgrade_offer_sends WHERE user_id = ANY(${[rj1.id, rj2.id]})`)[0].n, 0);
   // Kupon kapalıysa onay bile açılmaz
   process.env.UPGRADE_DISCOUNT_ACTIVE = "false";
   assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [ok1.id] })), "ACTION_NOT_POSSIBLE");
