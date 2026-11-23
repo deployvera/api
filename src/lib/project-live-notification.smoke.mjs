@@ -33,6 +33,8 @@ const quiet = { warn: () => {} };
 const sent = [];
 const send = async (options) => { sent.push(options); return { delivered: true }; };
 const now = () => new Date("2026-11-18T10:14:20Z");
+const userNotified = [];
+const run = (fake, id, extra = {}) => notifyProjectLive(id, { db: fake.db, send, env: {}, logger: quiet, now, buildDurationMs: 95000, notifyUser: async (d) => { userNotified.push(d); }, ...extra });
 
 // 1) Kullanıcının ilk yayını: "ilk projesini yayınladı"
 {
@@ -129,3 +131,42 @@ assert.equal(releaseEvidence([{ status: "finished", started_at: "2026-11-18T10:0
 const deployments = readFileSync(new URL("./deployments.js", import.meta.url), "utf8");
 assert.match(deployments, /if \(becameLive\) \{[\s\S]*?void notifyProjectLive\(deploymentId/);
 console.log("PASS: ilk yayın, yeni proje, yeniden dağıtımda sessizlik, dedupe, hata yalıtımı, anahtar");
+
+// ---- Kullanıcıya "ilk projen yayında" tebriği ----
+{
+  const { notifyUserFirstLive, firstLiveUserMailEnabled } = await import("./project-live-notification.js");
+  const { firstLiveCopy, FIRST_LIVE_LANGS } = await import("./first-live-copy.js");
+  const { firstLiveTemplate } = await import("./mailer.js");
+  userNotified.length = 0;
+  const f1 = fakeDb(); f1.add("a1", "u9", "Blog"); f1.add("a2", "u9", "Api");
+  await run(f1, "a1"); await run(f1, "a2"); await run(f1, "a1");
+  assert.deepEqual(userNotified, ["a1"], "only the user's first live project congratulates the user, once");
+  userNotified.length = 0;
+  const f2 = fakeDb(); f2.add("b1", "u8", "Shop");
+  await run(f2, "b1", { env: { USER_NOTIFY_FIRST_LIVE: "false" } });
+  assert.equal(userNotified.length, 0, "USER_NOTIFY_FIRST_LIVE=false disables it");
+  assert.equal(firstLiveUserMailEnabled({}), true);
+
+  const recipient = { user_id: "u1", recipient_email: "a@example.test", recipient_name: "Ada Lovelace", recipient_language: "tr", deployment_id: "d1", project_name: "blog", domain: "https://blog-1a2b3c.apps.deployvera.com", custom_domain: null, exposure: "PUBLIC" };
+  const mails = [];
+  const okDb = async () => [recipient];
+  let r = await notifyUserFirstLive("d1", { db: okDb, send: async (m) => { mails.push(m); return { delivered: true }; }, isSuppressed: async () => false, logger: quiet });
+  assert.deepEqual(r, { sent: true }); assert.equal(mails[0].lang, "tr"); assert.equal(mails[0].project, "blog");
+  r = await notifyUserFirstLive("d1", { db: okDb, send: async () => ({ delivered: true }), isSuppressed: async () => true, logger: quiet });
+  assert.equal(r.reason, "suppressed");
+  r = await notifyUserFirstLive("d1", { db: async () => [], send: async () => ({ delivered: true }), isSuppressed: async () => false, logger: quiet });
+  assert.equal(r.reason, "no-recipient");
+  r = await notifyUserFirstLive("d1", { db: async () => { throw Error("db"); }, logger: quiet });
+  assert.equal(r.reason, "error");
+
+  for (const lang of FIRST_LIVE_LANGS) for (const hasUrl of [true, false]) {
+    const c = firstLiveCopy({ lang, firstName: "Ada", project: "blog", hasUrl });
+    for (const k of ["subject", "greeting", "lead", "where", "next", "cta", "sign"]) assert.ok(c[k] && !/undefined/.test(c[k]), `${lang}/${k}`);
+  }
+  const pub = firstLiveTemplate({ name: "Ada", lang: "tr", project: "blog", domain: "https://blog-1a2b3c.apps.deployvera.com", customDomain: "blog.example.com", exposure: "PUBLIC", panel: "https://deployvera.com" });
+  assert.match(pub.text, /https:\/\/blog\.example\.com/, "custom domain preferred");
+  const priv = firstLiveTemplate({ name: "Ada", lang: "en", project: "worker", domain: "https://w.apps.deployvera.com", exposure: "PRIVATE", deploymentId: "d7", panel: "https://deployvera.com" });
+  assert.doesNotMatch(priv.text, /apps\.deployvera\.com/, "private apps do not expose an address");
+  assert.match(priv.text, /clientarea\/deployments\/d7/);
+  console.log("✓ ilk proje tebriği: yalnız ilk canlı projede, bir kez; bastırma, özel ağ, 5 dil");
+}

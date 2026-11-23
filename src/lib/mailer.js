@@ -1,6 +1,7 @@
 import { UPSELL_LANGS, currencyForLang, upsellCopy, upsellOrderUrl } from "./upgrade-upsell-copy.js";
 import { resourceLimitCopy } from "./resource-limit-copy.js";
 import { milestoneCopy } from "./user-milestone-copy.js";
+import { firstLiveCopy } from "./first-live-copy.js";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 import emailFeedbackStore from "./email-feedback-store.js";
@@ -1443,6 +1444,35 @@ export async function sendUserMilestoneMail({ userId, to, name, lang = "en", mil
 export function sendAdminUserMilestoneMail({ milestone, activeUsers, email, delivered }) {
   const text = `${milestone}. aktif doğrulanmış kullanıcıya ulaşıldı (aktif sayı: ${activeUsers}).\nHediye: ömür boyu %50 indirim, tüm paketler (users.founder_discount_percent = 50, kurucu kontenjanından düşmez).\nKullanıcıya kutlama e-postası: ${delivered ? "gönderildi" : "GÖNDERİLEMEDİ"}.\n`;
   return sendAdminNotification({ subject, text, html }, "admin_user_milestone");
+}
+
+/** Kullanıcının ilk canlı projesi için tebrik (db/153 FIRST_LIVE, db/191 alıcı). */
+export function firstLiveTemplate({ name, lang = "en", project = "", domain = null, customDomain = null, exposure = "PUBLIC", deploymentId = "", panel = PANEL }) {
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const host = String(exposure || "PUBLIC").toUpperCase() === "PUBLIC" ? (customDomain || domain) : null;
+  const url = host ? liveUrlFor({ custom_domain: customDomain, domain }) : null;
+  const copy = firstLiveCopy({ lang: normalizeMailLang(lang), firstName, project, hasUrl: Boolean(url) });
+  const href = url || `${panel}/clientarea/deployments${deploymentId ? `/${encodeURIComponent(deploymentId)}` : ""}`;
+  const text = `${copy.greeting}\n\n${copy.lead}\n\n${copy.where}${url ? `\n${url}` : ""}\n\n${copy.next}\n\n${url ? "" : `${href}\n\n`}${copy.sign}\n`;
+  const html = layout({
+    lang: copy.lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.where)}${url ? `<br><a href="${escapeHtml(url)}" style="color:${c.text};">${escapeHtml(url)}</a>` : ""}</p>
+      ${cta(href, escapeHtml(copy.cta))}
+      <p class="nb-muted" style="margin:16px 0;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.next)}</p>
+      <p class="nb-muted" style="margin:16px 0 0;font-size:14px;color:${c.muted};">${escapeHtml(copy.sign)}</p>`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+export async function sendFirstLiveMail({ userId, to, name, lang = "en", project = "", domain = null, customDomain = null, exposure = "PUBLIC", deploymentId = "" }) {
+  const mail = firstLiveTemplate({ name, lang, project, domain, customDomain, exposure, deploymentId });
+  if (undelivered("first_live", to, { userId })) return { delivered: false };
+  const info = await sendTracked("first_live", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
+  console.log(`[mail] first live → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId };
 }
 
 /**
