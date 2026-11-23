@@ -89,6 +89,9 @@ async function run(id) {
     if (state.duplicate) continue;
     const copy = copyFor(person.language, campaign.subjects, campaign.bodies);
     try {
+      const result = await sendNewsletterMail({ to: person.email, lang: copy.lang, subject: copy.subject, body: copy.body, ...links(person.email) });
+      // Geçici/işaretli alıcıya posta gitmedi (mailer kapısı): "SENT" yazılmaz.
+      if (result?.suppressed) continue;
       await sql`
         INSERT INTO newsletter_deliveries (campaign_id, email, language, source, status)
         VALUES (${id}, ${person.email}, ${copy.lang}, ${person.source}, 'SENT')

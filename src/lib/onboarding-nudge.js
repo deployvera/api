@@ -1,4 +1,5 @@
 import sql from "../config/db.js";
+import { isConfigured, isMarketingRecipientBlocked, recordSuppressedSkip, sendOnboardingNudgeMail } from "./mailer.js";
 import { checkEmailDomain } from "./email-domain.js";
 
 const DEFAULT_SENDER_NAME = "Alex Founder";
@@ -38,6 +39,7 @@ export async function deliverOnboardingNudges({
   send = sendOnboardingNudgeMail,
   config = onboardingNudgeConfig(),
   checkDomain = checkEmailDomain,
+  isSuppressed = isMarketingRecipientBlocked,
 } = {}) {
   const recipients = await db`SELECT * FROM claim_onboarding_nudges(${config.delayMinutes})`;
   let sent = 0;

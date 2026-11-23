@@ -3,6 +3,7 @@ import { UPGRADE_PLAN_ID } from "./upgrade-discount.js";
 import { currencyForLang } from "./upgrade-upsell-copy.js";
 import { checkEmailDomain } from "./email-domain.js";
 import {
+  isMarketingRecipientBlocked,
   recordFailedAttempt,
   recordSuppressedSkip,
   sendFirstDeployReviewMail,
@@ -27,8 +28,7 @@ export async function loadUpsellContext(db, userId, lang) {
     const [row] = await db`SELECT project_name FROM freemium_upsell_context(${userId})`;
     out.project = row?.project_name ? String(row.project_name) : "";
   } catch { /* bağlam yoksa genel metin kullanılır */ }
-  try {
-    const [row] = await db`SELECT ${db(col)} AS price FROM plans WHERE id = ${UPGRADE_PLAN_ID}`;
+  return out;
 }
 
 /**
@@ -42,6 +42,7 @@ export async function deliverMemoryLimitPressure({
   db = sql,
   send = sendFreemiumUpsellMail,
   checkDomain = checkEmailDomain,
+  isSuppressed = isMarketingRecipientBlocked,
   logger = console,
 } = {}) {
   const [recipient] = await db`SELECT * FROM claim_memory_limit_pressure(${serviceId}::uuid, ${appUuid})`;
@@ -90,6 +91,7 @@ export async function deliverResourceLimitNotice({
   send = sendFreemiumUpsellMail,
   sendPaid = sendResourceLimitMail,
   checkDomain = checkEmailDomain,
+  isSuppressed = isMarketingRecipientBlocked,
   logger = console,
 } = {}) {
   const free = await deliverMemoryLimitPressure({ serviceId, appUuid, db, send, checkDomain, isSuppressed, logger });
@@ -138,6 +140,7 @@ export async function deliverFreemiumUpsells({
   send = sendFreemiumUpsellMail,
   config = freemiumUpsellConfig(),
   checkDomain = checkEmailDomain,
+  isSuppressed = isMarketingRecipientBlocked,
   sendFirstDeployReview = sendFirstDeployReviewMail,
   sendReferralInvitePrompt = sendReferralInvitePromptMail,
   logger = console,
