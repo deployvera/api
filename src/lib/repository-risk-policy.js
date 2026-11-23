@@ -8,6 +8,8 @@ export class RepositoryRiskScanError extends Error {
 
 }
 
+}
+
 async function providerReader(context) {
   const providerName = String(context.sourceProvider || "PUBLIC").toUpperCase();
   const host = new URL(context.repoUrl).hostname.toLowerCase();
