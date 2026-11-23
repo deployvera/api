@@ -55,6 +55,7 @@ const skip = derivePhases({ status: "finished", started_at: B, finished_at: T(B,
 assert.equal(skip.reused, true);
 assert.equal(skip.phases.find((p) => p.id === "build").state, "skipped");
 assert.ok(!skip.phases.some((p) => p.id === "image"));
+assert.equal(skip.phases.find((p) => p.id === "source").seconds, 5);
 
 // Failure during the build keeps the failing phase marked, later ones pending/absent.
 const fail = derivePhases({ status: "failed", started_at: B, finished_at: T(B, 60) }, BUILD_RUN.slice(0, 7));

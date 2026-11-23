@@ -61,6 +61,7 @@ export function derivePhases(raw, entries = []) {
   const starts = new Map(); // phase -> ms (or null when the entry had no usable timestamp)
   let maxIndex = -1;
   let reused = false;
+  let reuseAt = null;
   let sawFailure = false;
   let lastStamp = null;
   let output = "";
@@ -71,6 +72,7 @@ export function derivePhases(raw, entries = []) {
     const stamp = toMs(entry.timestamp);
     if (stamp !== null) lastStamp = stamp;
     output += `${text}\n`;
+    if (REUSE_MARKER.test(text) && !reused) { reused = true; reuseAt = stamp; }
     if (FAIL_MARKER.test(text)) sawFailure = true;
     for (const { phase, re } of PHASE_MARKERS) {
       const index = PHASE_ORDER.indexOf(phase);
@@ -108,6 +110,7 @@ export function derivePhases(raw, entries = []) {
 
   const stampOf = (phase) => {
     if (phase === "queued") return createdMs;
+    if (phase === "build" && reused && !starts.has("build")) return reuseAt ?? starts.get("source") ?? startedMs;
     return starts.get(phase) ?? null;
   };
   // Current phase = the last one that started (reused deployments jump past build).
