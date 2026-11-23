@@ -37,6 +37,7 @@ import { createReportCache } from "./lib/report-cache.js";
 import { scheduleSuspendedAccountPurge } from "./lib/suspended-account-purge.js";
 import { compassSession } from './lib/compass-session.js';
 import express from "express";
+import { installGracefulShutdown } from "./lib/graceful-shutdown.js";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { cloneOperation } from "./lib/gitea-clone-auth.js";
@@ -4774,6 +4775,7 @@ app.use((error, _req, res, next) => {
 
 // Tüm arayüzlerde dinliyoruz ki panele başka bir cihazdan (Tailscale, yerel
 // ağ) bakılabilsin. Dışarı açılma kararı ağ katmanının işi, uygulamanın değil.
+const httpServer = app.listen(port, "0.0.0.0", () => {
   console.log(`Server is running on port ${port}`);
   // Açılışta bir kez sınanıyor; başarısızlık sunucuyu düşürmüyor ama
   // üretimde kaydın çalışmayacağı yüksek sesle söyleniyor.

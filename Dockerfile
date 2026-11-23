@@ -17,3 +17,6 @@ USER node
 # veritabanında rol/DB'yi de kendisi hazırlıyor), sonra sunucu. İkisi de
 # idempotent; her yeniden başlatmada güvenle tekrar çalışır.
 # Sahip (DDL) kimlik bilgileri yalnız migration sürecinde gerekir; API sürecine geçmez.
+# Fast start probe, slow steady probe: Docker checks every second during the start period (healthy ~1 s after
+# the server listens), then once a minute. Coolify's own healthcheck is off for this app so this one is used.
+  CMD curl -fsS http://localhost:8000/api/health >/dev/null || exit 1
