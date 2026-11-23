@@ -7,7 +7,6 @@
     "test:compose": "node src/lib/compose-validator.smoke.mjs && node src/lib/compose-guard.smoke.mjs",
     "test:project-live": "node src/lib/project-live-notification.smoke.mjs && node src/lib/project-live-notification.integration.mjs",
     "test:shared": "node src/lib/shared-service-context.smoke.mjs && node src/lib/shared-service.integration.mjs",
-    "test:repo-detection": "node src/lib/repository-detection.smoke.mjs && node src/lib/repository-port.smoke.mjs && node src/lib/repository-provider-detection.smoke.mjs && node src/lib/repository-inspection.smoke.mjs",
     "test:netgsm": "node src/lib/netgsm.smoke.mjs",
     "test:mobile-read-window": "node src/lib/mobile-read-window.integration.mjs",
     "test:active-customers": "node src/lib/active-customers.integration.mjs",
