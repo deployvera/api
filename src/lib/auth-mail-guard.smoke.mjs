@@ -15,9 +15,11 @@ await guard.failed('user@example.com',{command:'RCPT TO',responseCode:550});asse
 // A blocked resend must not invalidate an already delivered code or reset link.
 const issue=source.match(/const issueOtp = (async[\s\S]*?)\n};/)[1];
 let mutations=0,sends=0;
+const fn=runInNewContext(`(${issue}\n})`,{isRecipientSuppressed:async()=>false,otpDestination:()=>({channel:'EMAIL',target:'user@example.com'}),checkEmailDomain:async()=>({ok:true}),console:{warn(){}},reserveAuthMail:async()=>({allowed:false}),maskTarget:()=> 'u***@example.com',OTP_TTL_SECONDS:600,generateOtp:()=>{mutations++;},redisClient:{set:()=>{mutations++;},del:()=>{mutations++;}},sendOtpMail:()=>{sends++;}});
 assert.equal((await fn({email:'user@example.com'},'REGISTER',{ip:'1.2.3.4'})).otpDelivered,false);assert.equal(mutations,0);assert.equal(sends,0);
 // An unreachable mail domain (no MX/A) stops the code before the budget, Redis and SMTP.
 let deadMutations=0,deadSends=0,deadBudget=0;
+const dead=runInNewContext(`(${issue}\n})`,{isRecipientSuppressed:async()=>false,otpDestination:()=>({channel:'EMAIL',target:'user@nomail.example'}),checkEmailDomain:async()=>({ok:false,reason:'EMAIL_DOMAIN_UNREACHABLE'}),console:{warn(){}},reserveAuthMail:async()=>{deadBudget++;return{allowed:true}},maskTarget:()=>'u***@nomail.example',OTP_TTL_SECONDS:600,generateOtp:()=>{deadMutations++;return '123456'},redisClient:{set:()=>{deadMutations++;},del:()=>{deadMutations++;}},sendOtpMail:async()=>{deadSends++;return{delivered:true}}});
 assert.equal((await dead({email:'user@nomail.example'},'REGISTER',{ip:'1.2.3.4'})).otpDelivered,false);assert.deepEqual([deadMutations,deadSends,deadBudget],[0,0,0]);
 const reset=fs.readFileSync(new URL('./password-reset.js',import.meta.url),'utf8');assert.ok(reset.indexOf('reserveAuthMail(user.email, ip)')<reset.indexOf('SELECT auth_reset_invalidate'));
 console.log('PASS shared auth-mail budgets, normalized private keys, fail-closed storage, recipient-only rejection backoff, and blocked resend preserves valid OTP/reset tokens');
