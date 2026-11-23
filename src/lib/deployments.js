@@ -1,3 +1,4 @@
+import { derivePhases } from "./deploy-phases.js";
 import { cachedCommitStatus } from "./commit-status-cache.js";
 import { snapshotLinkedResourceMoves, moveLinkedResources, linkedResourceMovesVerified } from "./linked-resource-move.js";
 import { environmentScope, validateDatabaseProtocol } from "./environment-scope.js";
@@ -499,7 +500,6 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
-async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -3265,6 +3265,8 @@ function toBuild(raw, { withLog = false, source } = {}) {
     /** Elle mi tetiklendi yoksa git push mu — panelde ayırt edilebilsin. */
     trigger: buildTrigger(raw, source),
     forceRebuild: Boolean(raw.force_rebuild),
+    /** Phase timeline (queued, source, build, image, start, health, switch, live); see deploy-phases.js. */
+    phases: derivePhases(raw, logEntries),
     ...(withLog ? { log: cleanBuildLog(raw.logs) } : {}),
   };
 }
