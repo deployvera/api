@@ -80,6 +80,14 @@ export const FAILURE_REASONS = {
       "Push and run deploy.",
     ],
   },
+  startup_error: {
+    cause: "The build succeeded but the app crashed on start: the container logs show an uncaught error or stack trace (for example a missing environment variable or a failing database connection).",
+    fix: [
+      "Read the container logs in the build log (get_build_logs) and fix the error shown right after the app starts.",
+      "Check that every required environment variable is set (list_env_vars) and that database or service connections are reachable.",
+      "Push and run deploy.",
+    ],
+  },
   node_version: {
     cause: "The Node.js version used for the build does not satisfy a dependency or the project's engines requirement.",
     fix: [

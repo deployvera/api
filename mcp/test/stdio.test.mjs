@@ -13,6 +13,7 @@ test("stdio smoke: initialize + tools/list exposes the 22 tools", async () => {
   await client.connect(transport);
   try {
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
+    assert.deepEqual(names, ["cancel_build", "check_approval", "check_domain", "create_project", "delete_env_var", "deploy", "explain_build_failure", "get_build", "get_build_logs", "get_database_logs", "get_project", "list_databases", "list_env_vars", "list_projects", "list_repositories", "list_services", "remove_domain", "report_to_deployvera", "rollback", "set_domain", "set_env_vars", "start_domain_verification"]);
     const r = await client.callTool({ name: "list_projects", arguments: {} });
     assert.ok(r.isError);
     assert.ok(!JSON.stringify(r).includes(TOKEN));
