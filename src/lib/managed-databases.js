@@ -553,3 +553,39 @@ const BACKUP_CODES = ["DATABASE_NOT_FOUND", "DATABASE_CONNECTION_PENDING", "BACK
 }
 
 }));
+
+// ── İsteğe bağlı indirme / geri yükleme (yalnız PostgreSQL) ──
+import { streamPostgresDump, restorePostgresFromStream } from "./database-dump.js";
+
+const DUMP_CODES = new Set(["DUMP_ENGINE_UNSUPPORTED", "DUMP_CONNECTION_INVALID", "DUMP_TIMEOUT", "DUMP_TOO_LARGE", "DUMP_FAILED",
+  "RESTORE_TIMEOUT", "RESTORE_TOO_LARGE", "RESTORE_FAILED", "RESTORE_EMPTY", "RESTORE_CONFIRMATION_REQUIRED"]);
+
+async function postgresTarget(userId, id) {
+  const row = await findOwn(userId, id);
+  if (!row) throw new ManagedDatabaseError("DATABASE_NOT_FOUND", "Veritabanı bulunamadı");
+  if (row.engine !== "POSTGRESQL") throw new ManagedDatabaseError("DUMP_ENGINE_UNSUPPORTED", "Yalnız PostgreSQL için kullanılabilir");
+  const { uri } = await managedDatabaseConnection(userId, id);
+  return { row, uri };
+}
+
+function dumpError(error, id) {
+  if (error instanceof ManagedDatabaseError) return error;
+  if (DUMP_CODES.has(error.code)) return new ManagedDatabaseError(error.code, error.message);
+  console.warn(`[database] dump/restore unavailable (${id}): ${error.message}`);
+  return new ManagedDatabaseError("DATABASE_BACKEND_UNAVAILABLE", "Database operation unavailable");
+}
+
+export async function dumpManagedDatabase(userId, id, res) {
+  try { const { uri } = await postgresTarget(userId, id); return await streamPostgresDump(uri, res); }
+  catch (error) { throw dumpError(error, id); }
+}
+
+export async function restoreManagedDatabase(userId, id, input, confirmation) {
+  try {
+    const { row, uri } = await postgresTarget(userId, id);
+    if (!confirmation || ![row.name, row.database_name].filter(Boolean).includes(String(confirmation))) {
+      throw new ManagedDatabaseError("RESTORE_CONFIRMATION_REQUIRED", "Type the database name to confirm");
+    }
+    return await restorePostgresFromStream(uri, input);
+  } catch (error) { throw dumpError(error, id); }
+}

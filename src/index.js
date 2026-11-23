@@ -235,6 +235,8 @@ import {
   managedDatabaseBackups,
   enableManagedDatabaseBackup,
   requestManagedDatabaseRestore,
+  dumpManagedDatabase,
+  restoreManagedDatabase,
 } from "./lib/managed-databases.js";
 import { databaseSessionTool } from "./lib/managed-database.js";
 
@@ -2048,7 +2050,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-  try {
     res.json({
     });
   }
@@ -2069,8 +2070,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
   }
 });
-
-
 
 
 
@@ -2879,6 +2878,23 @@ router.post("/managed-databases/:id/backups", requireAuth, requirePrivilegedAcco
     catch (error) { managedDatabaseErrorResponse(res, error); }
   });
 
+router.get("/managed-databases/:id/dump", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth,
+  rateLimit({ name: "database-dump", max: 6, windowSeconds: 3600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    req.setTimeout?.(0);
+    res.set("Content-Disposition", `attachment; filename="database-${String(req.params.id).replace(/[^A-Za-z0-9-]/g, "").slice(0, 40)}.dump"`);
+    try { await dumpManagedDatabase(resourceUserId(req), req.params.id, res); }
+    catch (error) { if (res.headersSent) return res.destroy(); res.removeHeader("Content-Disposition"); managedDatabaseErrorResponse(res, error); }
+  });
+
+router.post("/managed-databases/:id/restore", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth,
+  rateLimit({ name: "database-restore", max: 3, windowSeconds: 3600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    req.setTimeout?.(0);
+    try {
+      const result = await restoreManagedDatabase(resourceUserId(req), req.params.id, req, req.get("x-confirm-database"));
+      res.json({ status: "ok", bytes: result.bytes });
+    } catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+
 router.post("/managed-databases/:id/restore-request", requireAuth, requirePrivilegedAccountUnlock,
   rateLimit({ name: "database-restore-request", max: 5, windowSeconds: 3600, keyFrom: (req) => req.user.id }), async (req, res) => {
     try { await requestManagedDatabaseRestore(resourceUserId(req), req.params.id, req.body); res.status(202).json({ status: "ok" }); }
@@ -3156,6 +3172,8 @@ function captureDeployError(error) {
 
 function managedDatabaseErrorResponse(res, error) {
   if (error instanceof ManagedDatabaseError) {
+    const status = error.code === "DUMP_TOO_LARGE" || error.code === "RESTORE_TOO_LARGE"
+      ? 413
       ? 404
         ? 409
         : error.code === "SERVICE_INACTIVE"
