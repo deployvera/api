@@ -1334,8 +1334,10 @@ export async function triggerDeploy(uuid, { force = false, source = "MANUAL", br
   // Compose validation and risk screening run against a commit pinned before Coolify starts.
   application ??= await getApplication(uuid);
   const composeResult = await composeGate(uuid, application);
+  const riskResult = await repositoryRiskGate(uuid, application, composeResult?.sha ?? null);
   // Derleme öncesi ön kontrol: kesin başarısız olacak yapılandırmayı düzeltir ya da (elle başlatılan
   // derlemede) Coolify'a göndermeden durdurur. Okunamazsa derleme engellenmez (build-preflight-gate.js).
+  await buildPreflightGate(uuid, application, source, riskResult?.sha ?? null);
   // Coolify owns per-application ordering. Forward a second request so a new
   // commit can wait in its queue instead of returning a panel-side conflict.
   // Temporary platform policy: managed builds always retain reusable layers.

@@ -167,6 +167,18 @@ function nodeEngine(manifest) {
         en: `The Dockerfile copies a file that is not in the repository: ${missing.slice(0, MAX_LISTED).join(", ")}. Commit the file or fix the COPY line.`,
       }, { files: missing.slice(0, MAX_LISTED), kb: "configuration" }));
     }
+    // 2b) CMD/ENTRYPOINT "[" ile başlıyor ama geçerli JSON dizi değil: Docker bunu kabuk komutu sayar,
+    // konteyner "/bin/sh: [sh,: not found" ile 127 koduyla döner (2026-11 gerçek hata).
+    const brokenExec = dockerInstructions(dockerfileText)
+      .map((line) => /^(CMD|ENTRYPOINT)\s+(\[.*)$/i.exec(line))
+      .filter(Boolean)
+      .find((match) => { try { const value = JSON.parse(match[2]); return !Array.isArray(value) || !value.every((item) => typeof item === "string"); } catch { return true; } });
+    if (brokenExec) {
+      findings.push(finding("block", "dockerfile_cmd_invalid_json", {
+        tr: `Dockerfile'daki ${brokenExec[1].toUpperCase()} satırı köşeli parantezle başlıyor ama geçerli bir JSON dizi değil (her öğe çift tırnak içinde olmalı). Docker bunu kabuk komutu sayar ve konteyner "not found" hatasıyla açılmaz. Örnek: ${brokenExec[1].toUpperCase()} ["sh", "-c", "node server.js"]`,
+        en: `The ${brokenExec[1].toUpperCase()} line in the Dockerfile starts with a bracket but is not a valid JSON array (every item needs double quotes). Docker treats it as a shell command and the container fails with "not found". Example: ${brokenExec[1].toUpperCase()} ["sh", "-c", "node server.js"]`,
+      }, { kb: "missing_start" }));
+    }
     // 3) Son aşamada CMD/ENTRYPOINT yok ve temel imajın varsayılanı bir REPL: konteyner hemen çıkar.
     const start = dockerfileStartInfo(dockerfileText);
     if (start && !start.hasStart && REPL_BASE_IMAGES.test(start.baseImage)) {
@@ -428,4 +440,63 @@ export function preflightSummary(result, { applied = [], mode = "enforce", check
     ...(item.suggest ? { suggest: item.suggest } : {}),
   }));
   return { checkedAt, mode, blocked: Boolean(result?.blocked) && mode === "enforce", findings };
+}
+
+// Başlangıçta eksik olduğu bildirilen ortam değişkeni adları (log yalnız bellekte işlenir; dönen yalnız ADLAR).
+const MISSING_ENV_PATTERNS = [
+  /\b([A-Z][A-Z0-9_]{2,63}): (?:Invalid input: expected string, received undefined|Required)\b/g,
+  /\b([A-Z][A-Z0-9_]{2,63}) (?:tan[ıi]ml[ıi] de[ğg]il|is not (?:set|defined)|is required|must be (?:set|defined|provided))\b/g,
+  /Missing (?:required )?env(?:ironment)?(?: var(?:iable)?)?s?:?\s+([A-Z][A-Z0-9_]{2,63})\b/gi,
+  /Eksik ortam de\S*kenleri:\s*([A-Z0-9_, ]{3,400})/g,
+];
+export function missingEnvNamesFromLog(text) {
+  const names = new Set();
+  for (const pattern of MISSING_ENV_PATTERNS) {
+    for (const match of source.matchAll(pattern)) {
+    }
+  }
+  return [...names].slice(0, MAX_LISTED);
+}
+
+// Değişiklik yapılmadan tekrarlanırsa aynı sonucu verecek (geçici olmayan) hata sınıfları.
+const REPEATABLE = new Set(["compile", "missing_start", "missing_module", "startup_error", "configuration", "node_version", "dependencies"]);
+const CLASS_LABEL = {
+  compile: { tr: "kod/derleme hatası", en: "a code/compile error" },
+  missing_start: { tr: "başlatma komutu sorunu", en: "a start command problem" },
+  missing_module: { tr: "eksik dosya veya bağımlılık", en: "a missing file or dependency" },
+  startup_error: { tr: "uygulamanın açılışta hata vermesi", en: "the app throwing an error on start" },
+  configuration: { tr: "eksik veya hatalı yapılandırma", en: "missing or invalid configuration" },
+  node_version: { tr: "Node sürümü uyumsuzluğu", en: "a Node version mismatch" },
+  dependencies: { tr: "bağımlılık/kilit dosyası sorunu", en: "a dependency/lockfile problem" },
+};
+
+/**
+ * Son derleme başarısızsa ve hiçbir şey değişmediyse aynı hatayı önceden söyler.
+ * @param {object} input
+ * @param {{status:string, commit?:string}|null} input.latest   Coolify'daki son biten derleme
+ * @param {string} input.diagnosisCode   buildFailureDiagnosis(son derleme logu).code
+ * @param {string[]} input.missingEnv    O logda eksik denilen değişken ADLARI
+ * @param {string|null} input.currentSha Şimdi derlenecek commit (risk kapısından)
+ * @param {string[]} input.envKeys       Şu an tanımlı değişken adları
+ * @param {boolean} input.unchanged      Ayarlar ve değişken değerleri, o derlemedeki ön kontrolden beri aynı mı
+ */
+export function evaluateRepeatFailure({ latest, diagnosisCode, missingEnv = [], currentSha = null, envKeys = [], unchanged = false } = {}) {
+  if (!latest || !["failed", "error"].includes(String(latest.status).toLowerCase())) return [];
+  const commit = String(latest.commit || "");
+  const sameCommit = Boolean(currentSha && commit && commit !== "HEAD" && (currentSha.startsWith(commit) || commit.startsWith(currentSha)));
+  const stillMissing = missingEnv.filter((name) => !envKeys.includes(name));
+  if (stillMissing.length) {
+    return [finding(sameCommit ? "block" : "warn", "repeat_missing_env", {
+      tr: `Son derleme, uygulama ${stillMissing.join(", ")} değişkenini bulamadığı için başarısız oldu ve bu değişken hâlâ tanımlı değil. Ortam değişkenleri bölümünden ekleyip yeniden dağıtın.`,
+      en: `The last build failed because the app could not find ${stillMissing.join(", ")}, and it is still not set. Add it under Environment variables and redeploy.`,
+    }, { names: stillMissing, kb: "configuration" })];
+  }
+  // Logda adı geçen eksik değişkenlerin hepsi artık tanımlı: neden giderilmiş sayılır.
+  if (missingEnv.length) return [];
+  if (!REPEATABLE.has(diagnosisCode) || !sameCommit) return [];
+  const label = CLASS_LABEL[diagnosisCode];
+  return [finding(unchanged ? "block" : "warn", "repeat_failure", {
+    tr: `Bu commit son derlemede ${label.tr} nedeniyle başarısız oldu${unchanged ? " ve o zamandan beri ayarlar ile ortam değişkenleri değişmedi" : ""}. Değişiklik yapmadan tekrar denemek aynı sonucu verir; derleme günlüğündeki ilk hatayı düzeltip yeni commit gönderin veya ayarı değiştirin.`,
+    en: `This commit failed in the last build because of ${label.en}${unchanged ? ", and the settings and environment variables have not changed since" : ""}. Retrying without changes gives the same result; fix the first error in the build log and push a new commit, or change the setting.`,
+  }, { kb: diagnosisCode })];
 }

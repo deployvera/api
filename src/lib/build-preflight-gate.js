@@ -11,6 +11,7 @@
 // Dockerfile/env içeriği yalnız bellekte işlenir. Saklanan ve dönen özet yalnız kod, mesaj,
 // dosya/değişken ADI ve port sayısı içerir. Ön kontrol okunamazsa derleme engellenmez (fail-open).
 
+import { createHash } from "node:crypto";
 
 const STORE_TTL_SECONDS = 14 * 24 * 60 * 60;
 const COLLECT_TIMEOUT_MS = 8_000;
@@ -48,6 +49,31 @@ function envFacts(envs) {
   const port = /^\d{1,5}$/.test(String(raw ?? "").trim()) ? Number(String(raw).trim()) : null;
 }
 
+/** Ayarlar + değişken adları ve değer özetleri: yalnız SHA-256 özeti döner/saklanır, değerler asla. */
+export function configurationFingerprint(settings, envs) {
+  const hash = (value) => createHash("sha256").update(String(value)).digest("hex");
+  const list = (Array.isArray(envs) ? envs : []).filter((env) => env && !env.is_preview && typeof env.key === "string")
+    .map((env) => [env.key, hash(env.value ?? "")]).sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+const REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** Önceki başarısız derlemeyi okuyup "değişiklik yoksa aynı hata" bulgularını üretir; okunamazsa boş döner. */
+  if (!io.latestBuild) return [];
+  try {
+    const latest = await io.latestBuild(uuid);
+    if (!latest || !["failed", "error"].includes(String(latest.status).toLowerCase())) return [];
+    if (Date.now() - Date.parse(latest.created_at || 0) > REPEAT_WINDOW_MS) return [];
+    const logs = await io.buildLogs(latest.deployment_uuid);
+    let entries = logs;
+    if (typeof logs === "string") { try { entries = JSON.parse(logs); } catch { /* düz metin */ } }
+    const text = Array.isArray(entries) ? entries.map((entry) => entry?.output || "").join("\n") : String(logs || "");
+    const unchanged = Boolean(previous?.fingerprint && previous.fingerprint === fingerprint
+      && Date.parse(previous.checkedAt || 0) <= Date.parse(latest.created_at || 0) + 60_000);
+      latest, diagnosisCode: await io.diagnose(logs), missingEnv: missingEnvNamesFromLog(text), currentSha, envKeys, unchanged,
+  } catch { return []; }
+}
+
 const CONNECTION_KEY = /^(?:DATABASE|DB|POSTGRES(?:QL)?|PG|MYSQL|MARIADB|MONGO(?:DB)?|REDIS|VALKEY|AMQP|RABBITMQ|CACHE|BROKER)_?(?:URL|URI|HOST|ADDRESS)$/i;
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?)$/i;
 
@@ -73,11 +99,24 @@ export function loopbackConnectionKeys(envs) {
     // risk kapısı ve panelin etkileşimli istekleri için ayrılan pay tüketilmez.
     collect: (...args) => runInBackground(() => collectPreflightInputs(...args)),
     listEnvs: coolify.listEnvs,
+    // Son derlemeler (iç Coolify API'si, GitHub kotası kullanmaz) ve son başarısız derlemenin logu (yalnız bellekte).
+    latestBuild: async (uuid) => {
+      const raw = await coolify.listApplicationDeployments(uuid, { skip: 0, take: 5 });
+      const list = (Array.isArray(raw) ? raw : raw?.deployments ?? []).filter((build) => !["queued", "in_progress", "running"].includes(String(build.status).toLowerCase()));
+      return list.sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0))[0] ?? null;
+    },
+    buildLogs: async (buildUuid) => (await coolify.getDeployment(buildUuid))?.logs,
+    diagnose: async (logs) => (await import("./build-failure-diagnosis.js")).buildFailureDiagnosis(logs).code,
     applicationSettings: coolify.applicationBuildSettings,
     patchApplication: coolify.patchApplicationFields,
     recordPort: async (userId, deploymentId, port) => {
       const { withUser } = await import("./db-context.js");
       await withUser(userId, (tx) => tx`UPDATE deployments SET port = ${port}, updated_at = NOW() WHERE id = ${deploymentId}`);
+    },
+    readPrevious: async (key) => {
+      const { default: redisClient } = await import("../config/redis.js");
+      const raw = await redisClient.get(key);
+      return raw ? JSON.parse(raw) : null;
     },
     store: async (key, value) => {
       const { default: redisClient } = await import("../config/redis.js");
@@ -103,19 +142,28 @@ const FIX_BODY = {
  * @returns {Promise<object|null>} saklanan özet; ön kontrol çalışmadıysa null
  * @throws {BuildPreflightBlockedError} yalnız enforce modunda ve elle başlatılan derlemede
  */
+export async function runBuildPreflight({ uuid, application, deployment, source = "MANUAL", currentSha = null, env = process.env, deps = null }) {
   const mode = preflightMode(env);
   if (mode === "off" || !deployment?.id || !application) return null;
   const io = deps ?? await defaultDeps();
   const short = String(deployment.id).slice(0, 8);
   let summary = null;
   try {
+    let repoSkipped = null;
     const [inputs, envs] = await withTimeout(Promise.all([
+      // Depo okunamazsa (GitHub kotası, ağ) depo kuralları atlanır; geçmişe dayalı tekrar kuralı yine çalışır.
       io.collect(deployment.user_id, {
         repoUrl: deployment.repo_url,
         source: String(deployment.source_provider || "PUBLIC").toLowerCase(),
         branch: application.git_branch || deployment.branch,
+      }).catch((error) => { repoSkipped = String(error?.code || error?.name || "ERROR").replace(/[^A-Z0-9_]/gi, "").slice(0, 60); return null; }),
       io.listEnvs(uuid),
     ]), COLLECT_TIMEOUT_MS);
+    const facts = envFacts(envs);
+    if (!inputs?.detection) io.logger.warn(`[build-preflight] depo kuralları atlandı: deployment=${short} reason=${repoSkipped || "NO_INPUTS"}`);
+    const fingerprint = configurationFingerprint(settings, envs);
+    const previous = io.readPrevious ? await io.readPrevious(preflightStoreKey(deployment.id)).catch(() => null) : null;
+    result.blocked = result.findings.some((item) => item.severity === "block");
 
     const applied = [];
     if (preflightAutofixEnabled(env)) {
@@ -135,6 +183,8 @@ const FIX_BODY = {
     // Push ile gelen derleme kimse ekranda değilken başlar: engellemek sessiz kalır, bu yüzden yalnız uyarılır.
     if (summary.blocked && source !== "MANUAL") summary.blocked = false;
     summary.source = source;
+    summary.fingerprint = fingerprint;
+    if (currentSha) summary.commit = String(currentSha).slice(0, 40);
     if (result.findings.length) {
       io.logger.log(`[build-preflight] deployment=${short} source=${source} codes=${result.findings.map((item) => `${item.code}:${item.severity}`).join(",")} applied=${applied.join(",") || "-"} blocked=${summary.blocked}`);
     }
