@@ -193,6 +193,9 @@ try {
   assert.equal(offerShown.payload.display.skipped.suspended, 5, "askıdaki hizmet/kullanıcı, açık kötüye kullanım sinyali, karantina, güvenlik bildirimi");
   assert.deepEqual([offerShown.payload.display.skipped.paid, offerShown.payload.display.skipped.opted_out, offerShown.payload.display.skipped.not_verified, offerShown.payload.display.skipped.already_sent], [1, 1, 1, 1]);
   assert.match(offerShown.payload.display.preview.en.text, /Alex/);
+  assert.match(offerShown.payload.display.preview.en.text, /Kurucu · Founder, DeployVera/);
+  assert.equal(offerShown.payload.display.sender.from_name, "Alex Founder");
+  assert.equal(offerShown.payload.display.sender.reply_to, offerShown.payload.display.sender.from);
   assert.match(offerShown.payload.display.preview.tr.subject, /teşekkür/);
 
   // Onay ile gönderim arasında ok2 askıya alınır: gönderim anında yeniden denetlenir

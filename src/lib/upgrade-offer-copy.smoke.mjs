@@ -24,6 +24,11 @@ for (const lang of OFFER_LANGS) {
           assert.equal(copy.subject.includes("my-shop"), project !== "", "konuda proje adı yalnız varsa");
           assert.equal(text.includes(firstName || "\u0000"), Boolean(firstName), "ad varsa selamlamada");
           assert.ok(text.includes("Alex"), "kurucu imzası");
+          assert.equal(copy.blocks.filter((b) => b.includes("discount=")).length, 1, "tek sipariş bağlantısı");
+          assert.equal(text.split("discount=").length - 1, 1);
+          assert.ok(text.trimEnd().endsWith(offerSignatureText()), `imza ${lang}`);
+          assert.ok(text.includes("\n\nAlex\n\nAlex Founder\n"), "gövde kapanışı yalnız Alex, tam ad imzada");
+          assert.equal(text.split("Alex Founder").length - 1, 1, "tam ad bir kez");
           // build cümlesi yalnız >= 5 build iken
           assert.equal(text.includes("12"), recentBuilds === 12, `build sayısı ${lang}`);
           rendered += 1;
@@ -54,3 +59,26 @@ assert.doesNotMatch(bare, /GB RAM|\d+ apps|undefined|null/);
 assert.match(bare, /your own domain and automatic deploys on every git push/);
 // Bilinmeyen dil -> en; proje adındaki işaretler temizlenir
 assert.doesNotMatch(upgradeOfferCopy({ lang: "xx", project: "<b>a</b>", offer, panel }).subject, /[<>]/);
+assert.equal(offerSignatureText(), "Alex Founder\nKurucu · Founder, DeployVera\nfounder@deployvera.com\ndeployvera.com\nUygulamanı Git’ten sabit fiyatla yayınla · Deploy from Git at a flat price.");
+assert.equal(OFFER_SIGNATURE.accent, "#C6F35C");
+
+// Mailer: düz kişisel HTML, markasız; gönderen kimliği; abonelik altbilgisi
+const { upgradeOfferTemplate, upgradeOfferSender } = await import("./mailer.js");
+for (const lang of OFFER_LANGS) {
+  const mail = upgradeOfferTemplate({ name: "Ayşe Y", lang, project: "my-shop", recentBuilds: 12, wall: "apps", starter, monthlyPrice: 7, unsubscribeUrl: "https://deployvera.com/unsubscribe?e=a&t=b" });
+  assert.doesNotMatch(mail.html, /<img|<h1|background:#06|nb-text|button/i, "marka şablonu/logo/düğme yok");
+  assert.doesNotMatch(mail.html + mail.text, /undefined|null/);
+  assert.ok(mail.text.includes(offerSignatureText()));
+  assert.match(mail.html, /border-left:3px solid #C6F35C;padding:0 0 0 14px/);
+  assert.match(mail.html, /<a href="mailto:founder@deployvera\.com"/);
+  assert.match(mail.html, /<a href="https:\/\/deployvera\.com" style="color:#3b82f6/);
+  assert.ok(mail.html.includes("Git’ten"), "gerçek kesme işareti");
+  assert.match(mail.text, /unsubscribe\?e=a/, "düz metin abonelik satırı");
+  assert.match(mail.html, /<a href="[^"]*\/clientarea\/order\?[^"]*discount=TM40HZD7AM"/);
+  assert.equal((mail.html.match(/<a /g) || []).length, 4, "sipariş + e-posta + site + abonelik");
+}
+assert.deepEqual(upgradeOfferSender({}, "hello@deployvera.com"), { from: { name: "Alex Founder", address: "founder@deployvera.com" }, replyTo: "founder@deployvera.com", aligned: true });
+assert.equal(upgradeOfferSender({ UPGRADE_OFFER_FROM_EMAIL: "Me@DeployVera.com" }, "hello@deployvera.com").from.address, "me@deployvera.com");
+// Farklı alan adı SES kimliğiyle hizalı değil -> MAIL_FROM'a düşer; bozuk adres de aynı
+assert.equal(upgradeOfferSender({ UPGRADE_OFFER_FROM_EMAIL: "alex@gmail.com" }, "hello@deployvera.com").from.address, "hello@deployvera.com");
+assert.equal(upgradeOfferSender({ UPGRADE_OFFER_FROM_EMAIL: "bad address" }, "hello@deployvera.com").aligned, false);

@@ -10,6 +10,31 @@ export { UPSELL_LANGS as OFFER_LANGS };
 export const OFFER_REDEMPTION_LIMIT = 10;
 /** Projeye özel build sayısı cümlesi için alt sınır (az sayıyla övünülmez). */
 export const MIN_BUILDS_MENTION = 5;
+/**
+ * Kurucunun gerçek imzası: TEK yerde (metin + HTML), 5 dilde aynı (iki dilli TR · EN). Logo/görsel yok.
+ * Marka yeşili: BRAND.md "Lime" #C6F35C. Gövdedeki kapanış yalnızca "Alex"; tam ad yalnız imzada.
+ */
+export const OFFER_SIGNATURE = {
+  name: "Alex Founder",
+  role: "Kurucu · Founder, DeployVera",
+  email: "founder@deployvera.com",
+  domain: "deployvera.com",
+  url: "https://deployvera.com",
+  tagline: "Uygulamanı Git’ten sabit fiyatla yayınla · Deploy from Git at a flat price.",
+  accent: "#C6F35C",
+};
+  return [g.name, g.role, g.email, g.domain, g.tagline].join("\n");
+};
+  const f = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:20px 0 0;"><tr>`
+    + `<td style="border-left:3px solid ${g.accent};padding:0 0 0 14px;font-family:${f};">`
+    + `<div style="font-size:16px;font-weight:700;line-height:1.4;color:#111111;">${esc(g.name)}</div>`
+    + `<div style="font-size:14px;line-height:1.5;color:#6b7280;">${esc(g.role)}</div>`
+    + `<div style="font-size:14px;line-height:1.5;"><a href="mailto:${esc(g.email)}" style="color:inherit;text-decoration:none;">${esc(g.email)}</a></div>`
+    + `<div style="font-size:14px;line-height:1.5;"><a href="${esc(g.url)}" style="color:#3b82f6;text-decoration:none;">${esc(g.domain)}</a></div>`
+    + `<div style="font-size:13px;line-height:1.5;color:#6b7280;">${esc(g.tagline)}</div>`
+    + `</td></tr></table>`;
+};
 export const OFFER_WALLS = ["apps", "resources", "none"];
 
 const LOCALE = { tr: "tr-TR", en: "en-US", de: "de-DE", fr: "fr-FR", zh: "zh-CN" };
@@ -42,6 +67,7 @@ function starterItems(L, starter) {
  * @param {{lang:string, firstName?:string, project?:string, recentBuilds?:number|null, wall?:"apps"|"resources"|"none",
  *   starter?:{memoryMb?:number,cpu?:number,apps?:number}|null,
  *   offer:{active:boolean,code:string|null,percent:number}, monthlyPrice?:number|null, panel:string}} p
+ * @returns {{lang:string, subject:string, greeting:string, blocks:string[], url:string}} (son blok "Alex" kapanışıdır; imza ayrıdır)
  */
 export function upgradeOfferCopy({ lang, firstName = "", project = "", recentBuilds = null, wall = "none", starter = null, offer, monthlyPrice = null, panel }) {
   const L = UPSELL_LANGS.includes(lang) ? lang : "en";
@@ -105,6 +131,7 @@ export function upgradeOfferCopy({ lang, firstName = "", project = "", recentBui
       T.offer,
       `${T.linkLead}\n${url}${code ? `\n${T.codeLine}` : ""}`,
       T.help,
+      "Alex",
     ],
     url,
   };
@@ -112,4 +139,5 @@ export function upgradeOfferCopy({ lang, firstName = "", project = "", recentBui
 
 /** Düz metin gövdesi (abonelik altbilgisini mailer ekler). */
 export function upgradeOfferText(copy) {
+  return `${[copy.greeting, ...copy.blocks].join("\n\n")}\n\n${offerSignatureText()}`;
 }
