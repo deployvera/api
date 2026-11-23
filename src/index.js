@@ -5,6 +5,7 @@ import { shouldMailAdmin } from "./lib/admin-mail-policy.js";
 import { coolifyErrorResponse } from "./lib/coolify-error.js";
 import { reserveAuthMail, recordAuthMailFailure, reserveNewsletterConfirmMail } from "./lib/auth-mail-guard.js";
 import { checkEmailDomain } from "./lib/email-domain.js";
+import { requireTurnstile } from "./lib/turnstile.js";
 import { isBulkSignupDomain } from "./lib/email-quality.js";
 import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
@@ -644,6 +645,12 @@ const issueOtp = async (user, purpose = "REGISTER", { ip } = {}) => {
       };
     }
   }
+  if (channel === "EMAIL" && await isRecipientSuppressed(user.email)) {
+    return {
+      otpSentTo: maskTarget(target, channel), otpChannel: channel,
+      otpExpiresInSeconds: OTP_TTL_SECONDS, otpDelivered: false,
+    };
+  }
   const gate = await reserveAuthMail(user.email, ip);
   if (!gate.allowed) return {
     otpSentTo: maskTarget(target, channel), otpChannel: channel,
@@ -1022,6 +1029,10 @@ const authMailIpLimiter = rateLimit({ name: "auth-mail-request-ip", max: 6, wind
 const authMailDailyIpLimiter = rateLimit({ name: "auth-mail-request-ip-day", max: 15, windowSeconds: 86400, keyFrom: clientIp });
 const registerIpLimiter = rateLimit({ name: "register-ip", max: 3, windowSeconds: 3600, keyFrom: clientIp });
 const registerAccountLimiter = rateLimit({ name: "register-account", max: 2, windowSeconds: 3600, keyFrom: normalizedEmail });
+// Aynı /24'ten saatte en fazla SIGNUP_IP24_HOURLY_LIMIT (varsayılan 10) kayıt: bot çiftlikleri tek IP'yi aşar.
+const registerIpPrefixLimiter = rateLimit({ name: "register-ip24", max: () => signupIpPrefixLimit(), windowSeconds: 3600, keyFrom: (req) => ipPrefix(clientIp(req)) });
+let otpThrottleInstance;
+const otpThrottle = () => (otpThrottleInstance ??= createOtpThrottle(redisClient));
 const publicContactLimiter = rateLimit({
   name: "public-contact", max: 5, windowSeconds: 3600, keyFrom: clientIp,
 });
@@ -1172,6 +1183,10 @@ router.post(
   if (!emailDomain.ok) {
     return res.status(400).json({ status: "Email domain cannot receive mail", code: "EMAIL_DOMAIN_UNREACHABLE" });
   }
+  // SES hard-bounce/şikâyet listesindeki adrese hesap açılmaz ve OTP gitmez; kullanıcı adresi düzeltebilir.
+  if (await isRecipientSuppressed(email)) {
+    return res.status(400).json({ status: "Emails to this address bounce", code: "EMAIL_UNDELIVERABLE" });
+  }
   // Toplu kayıt: kamuya açık olmayan bir alan adından son 7 günde SIGNUP_BULK_DOMAIN_LIMIT (varsayılan 3) hesap açıldıysa
   // yenisi açılmaz (kurumsal alan adı gerçekse destek elle açar). Veritabanı hatasında engellenmez.
   if (!internalMode() && (await isBulkSignupDomain(email, { db: sql }))) {
@@ -1212,6 +1227,10 @@ router.post(
         code: "IDENTITY_TAKEN",
       });
     }
+
+    // Adres başına OTP kısıtı: hesap açılmadan, posta üretmeden önce.
+    const throttle = await otpThrottle().reserve(email);
+    if (!throttle.allowed) return sendThrottled(res, throttle.retryAfterSeconds);
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
@@ -1440,10 +1459,22 @@ const resendIpLimiter = rateLimit({ name: "resend-ip", max: 5, windowSeconds: 36
 // IP + e-posta anahtarı: anonim bir istek sahibin sayacını tüketemez (denetim: recipient-budget-unauthenticated-exhaustion).
 const resendAccountLimiter = rateLimit({ name: "resend-account", max: 2, windowSeconds: 3600, keyFrom: ipAndEmail });
 
+router.post("/resend-otp", authMailIpLimiter, authMailDailyIpLimiter, resendIpLimiter, resendAccountLimiter, reqBody(["email"]), turnstileGate, async (req, res) => {
   const { email } = req.body;
   const purpose = "REGISTER";
 
   try {
+    // Hesap varlığından bağımsız: bastırılmış adrese kod gönderilmez, kullanıcı adresi düzeltebilir.
+    const address = normalizeEmailAddress(email);
+    if (address && await isRecipientSuppressed(address)) {
+      return res.status(400).json({ status: "Emails to this address bounce", code: "EMAIL_UNDELIVERABLE" });
+    }
+    // Adres başına 60 sn / 24 saat kısıtı; hesap varlığına bakmaz, yanıt hesabı sızdırmaz.
+    if (address) {
+      const throttle = await otpThrottle().reserve(address);
+      if (!throttle.allowed) return sendThrottled(res, throttle.retryAfterSeconds);
+    }
+
     const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
 
     // Kullanıcının varlığı ve doğrulama durumu dışarı sızmamalı. Var olmayan,
@@ -2004,6 +2035,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    res.json({
     });
   }
 });
