@@ -93,6 +93,7 @@ export const FAILURE_REASONS = {
     fix: [
       "Reduce build memory: disable source maps in production, lower build concurrency, split very large bundles, avoid running type checks and tests inside the build.",
       "Set NODE_OPTIONS=--max-old-space-size=<MB> (as a build variable) to a value below the plan's memory limit.",
+      "Free-plan builds are limited to 2 GB RAM and 1 CPU core; paid plans (Starter and above) build with up to 8 GB. If it still fails on the free plan, upgrade to Starter.",
     ],
   },
   source_access: {

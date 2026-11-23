@@ -1,3 +1,18 @@
+/**
+ * Derleme (build) sınırları: ücretsiz pakette bir derleme en çok 2 GB RAM ve 1 CPU çekirdeği kullanır;
+ * Değerler uygulamanın DEPLOYVERA_BUILD_MEMORY / DEPLOYVERA_BUILD_CPUS değişkenlerine yazılır
+ * (scripts/ops/fix-coolify-build-memory.py okur; yama yalnızca AŞAĞI çekebilir, 8g üstü kırpılır).
+ */
+export const FREE_PLAN_ID = "container-free";
+export const BUILD_LIMIT_ENV_KEYS = Object.freeze(["DEPLOYVERA_BUILD_MEMORY", "DEPLOYVERA_BUILD_CPUS"]);
+const BUILD_LIMIT_VALUE = { memory: /^[1-9][0-9]{0,5}[mg]$/i, cpus: /^[0-9]{1,2}(?:\.[0-9]{1,2})?$/ };
+
+export function buildLimitsForService(service, env = process.env) {
+  const memory = BUILD_LIMIT_VALUE.memory.test(env.FREE_BUILD_MEMORY || "") ? env.FREE_BUILD_MEMORY : "2g";
+  const cpus = BUILD_LIMIT_VALUE.cpus.test(env.FREE_BUILD_CPUS || "") && Number(env.FREE_BUILD_CPUS) > 0 ? env.FREE_BUILD_CPUS : "1";
+  return { memory, cpus };
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function serviceCgroupParent(serviceId) {
@@ -76,12 +91,14 @@ export function deploymentResourceShare(
     throw new Error("SERVICE_DISK_ALLOCATION_TOO_SMALL");
   }
 
+  const buildLimits = buildLimitsForService(service);
   return {
     cpus,
     memoryMb,
     diskGb,
     resourcePool: attachParent,
     diskPool: diskPooled,
+    ...(buildLimits ? { buildLimits } : {}),
     ...(attachParent ? { serviceId: service.id, cgroupParent: serviceCgroupParent(service.id) } : {}),
   };
 }

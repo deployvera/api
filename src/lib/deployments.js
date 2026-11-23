@@ -47,6 +47,7 @@ import { recordServerJourney } from "./product-journey.js";
 import { lifecycleTargets } from "./deployment-lifecycle.js";
 import { deploymentHistoryContainsCommit } from "./github-deploy-webhook.js";
 import {
+  BUILD_LIMIT_ENV_KEYS,
   deploymentResourceShare,
   serviceCgroupParent,
   serviceResourcePoolActive,
@@ -498,6 +499,7 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
+async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -881,6 +883,11 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
     if (initialPreviewAuth) {
       try { await coolify.setApplicationPreviewAuth(appUuid, initialPreviewAuth); }
       catch { throw new DeployError("PREVIEW_AUTH_UNAVAILABLE", "Proje şifre koruması kurulamadı; dağıtım başlatılmadı"); }
+    }
+    // Ücretsiz pakette derleme sınırı ilk build'den önce yazılır (ücretlide değişken hiç yok, silinecek bir şey yok).
+    if (resourceShare.buildLimits) {
+      try { await coolify.syncBuildLimitEnvs(appUuid, resourceShare.buildLimits); }
+      catch { throw new DeployError("BUILD_LIMITS_UNAVAILABLE", "Derleme sınırları kurulamadı; dağıtım başlatılmadı"); }
     }
     // Gitea push'ları yalnız imzalı, allowlist denetimli kendi webhook
     // yolumuzdan geçer. Coolify'ın public-repo native tetikleyicisi bu
@@ -2912,7 +2919,6 @@ export async function syncStatus(userId, deploymentId) {
   const evidence = releaseEvidence(list);
   // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
   if (!isService) void captureTerminalBuilds(deployment, list);
-  if (!isService && latest) await withUser(userId, tx => tx`
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
   `);
@@ -3694,6 +3700,9 @@ export async function getBuild(userId, deploymentId, buildId) {
 /** Değişken adı kabuk ortamına gireceği için biçimi sınırlı. */
 const ENV_KEY = /^[A-Z_][A-Z0-9_]*$/i;
 
+/** Derleme sınırı değişkenlerini yalnız plan senkronu yazar; müşteri görmez, yazamaz, silemez (yükseltmeden kaçınma önlemi). */
+const isBuildLimitKey = (key) => BUILD_LIMIT_ENV_KEYS.includes(String(key ?? "").trim().toUpperCase());
+
 export async function listEnv(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -3708,6 +3717,7 @@ export async function listEnv(userId, deploymentId) {
   // (pull request) ortamı için. Panelde önizleme kavramı yok, tekrar
   // göstermek kafa karıştırır.
   return all
+    .filter((env) => !env.is_preview && !isBuildLimitKey(env.key))
     .map(({ uuid, key, value, is_literal, is_multiline, is_buildtime }) => ({
       uuid,
       key,
@@ -3726,6 +3736,7 @@ export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
     );
   }
 
+  if (isBuildLimitKey(key)) throw new DeployError("ENV_KEY_RESERVED", "Bu değişken adı platform tarafından yönetilir");
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
@@ -3747,6 +3758,8 @@ export async function removeEnvVar(userId, deploymentId, envUuid) {
     const envs = await coolify.listResourceEnvs(
       deployment.coolify_resource_kind, deployment.coolify_app_uuid,
     );
+    // Derleme sınırı değişkeni müşteriye görünmez: varlığı sızdırılmaz, silinemez.
+    if (!Array.isArray(envs) || !envs.some((env) => env.uuid === envUuid && !isBuildLimitKey(env.key))) {
       throw new DeployError("ENV_NOT_FOUND", "Ortam değişkeni bulunamadı");
     }
     return await coolify.deleteResourceEnv(
@@ -3795,6 +3808,10 @@ export async function setEnvBulk(userId, deploymentId, vars) {
     const key = String(entry?.key ?? "").trim();
     if (!ENV_KEY.test(key)) {
       skipped.push({ key: key.slice(0, 64), reason: "INVALID_KEY" });
+      continue;
+    }
+    if (isBuildLimitKey(key)) {
+      skipped.push({ key, reason: "RESERVED_KEY" });
       continue;
     }
 

@@ -964,11 +964,56 @@ export const moveResource = (kind, uuid, environmentUuid) =>
     method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
   });
 
+/** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
+export async function setApplicationResourceLimits(
   uuid,
+  { cpus, memoryMb, diskGb, resourcePool = false, cgroupParent, buildLimits = null },
+) {
+  const result = await request(`/applications/${uuid}`, {
     method: "PATCH",
     body: {
     },
   });
+  // Derleme sınırı plana bağlıdır: ücretsizde yazılır, yükseltmede/ücretlide silinir. Çalışma sınırları az önce
+  // uygulandı; burada başarısızlık planı geri almaz, yeniden denenebilir (backfill-build-limits.mjs aynı işi yapar).
+  try { await syncBuildLimitEnvs(uuid, buildLimits); }
+  catch (error) { console.warn(`[coolify] derleme sınırı eşitlenemedi (${uuid}): ${error.message}`); }
+  return result;
+}
+
+/**
+ * Uygulamanın DEPLOYVERA_BUILD_MEMORY / DEPLOYVERA_BUILD_CPUS değişkenlerini plana göre eşitler (idempotent).
+ * `buildLimits` {memory, cpus} ise yazar; null ise (ücretli) varsa siler. Değişkenler derlemeye/çalışma
+ * ortamına girmez (is_buildtime=false, is_runtime=false): yalnız Coolify yamasının okuduğu bir işarettir.
+ */
+export async function syncBuildLimitEnvs(uuid, buildLimits, { dryRun = false } = {}) {
+  const wanted = {
+    DEPLOYVERA_BUILD_MEMORY: buildLimits?.memory,
+    DEPLOYVERA_BUILD_CPUS: buildLimits?.cpus,
+  };
+  const envs = await listEnvs(uuid);
+  if (!Array.isArray(envs)) throw new CoolifyError(502, "Ortam değişkenleri okunamadı");
+  const changes = [];
+  for (const [key, value] of Object.entries(wanted)) {
+    const existing = envs.filter((env) => env.key === key);
+    if (value) {
+      const current = existing.find((env) => !env.is_preview);
+      if (current && String(current.value) === String(value) && !current.is_buildtime && !current.is_runtime) continue;
+      if (!dryRun) {
+        await setResourceEnv("APPLICATION", uuid, key, String(value), {
+          is_buildtime: false, is_runtime: false, is_literal: true, is_multiline: false,
+        });
+      }
+      changes.push(key);
+    } else {
+      for (const env of existing) {
+        if (!dryRun) await deleteResourceEnv("APPLICATION", uuid, env.uuid);
+        changes.push(key);
+      }
+    }
+  }
+  return [...new Set(changes)];
+}
 /** Birincil ve alternatif alan adlarını Coolify/Traefik yapılandırmasına yazar. */
 export const setApplicationDomains = (uuid, domains) =>
   request(`/applications/${uuid}`, {
