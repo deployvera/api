@@ -216,7 +216,6 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // ile kendi adresini verebilir.
 
 /** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
 
@@ -1009,6 +1008,7 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
 }
 
 /**
+ */
 
 
 }
@@ -1369,6 +1369,24 @@ export async function sendFreemiumUpsellMail({ userId, to, name, lang = "en", st
   const info = await sendTracked("freemium_upsell", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] freemium upsell (${stage}) → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
+}
+
+/**
+ */
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const html = layout({
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+  });
+  return { subject: copy.subject, text, html };
+}
+
+  const secret = process.env.SESSION_SECRET;
+  if (!secret) throw Object.assign(new Error("unsubscribe secret missing"), { code: "UNSUBSCRIBE_NOT_CONFIGURED" });
+  const unsubscribeUrl = newsletterUnsubscribeUrl(PANEL, to, secret);
+    to, subject: mail.subject, text: mail.text, html: mail.html,
+    headers: { "List-Unsubscribe": `<${unsubscribeUrl}>` },
+  }, { userId });
 }
 
 export function runtimeProcessSuspicionTemplate({ name, lang = "en", deploymentName, rule }) {
