@@ -1,4 +1,10 @@
+import { requiresFullSuspension } from "./risk-severity.js";
+
 const ACTIVE_BUILD_STATUSES = new Set(["queued", "in_progress", "running", "pending"]);
+
+function safeRuleCode(code) {
+  return /^[A-Z0-9_]{1,80}$/.test(String(code || "")) ? String(code) : "DEPLOYMENT_POLICY_BLOCKED";
+}
 
 function formatContainmentError(finding) {
   const code = String(finding?.code || "DEPLOYMENT_POLICY_BLOCKED").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
@@ -48,6 +54,14 @@ async function loadDefaultDeps() {
     stopAccountDeployments: stopAllForAccount,
     stopDatabases: stopAllManagedDatabasesForService,
     sweepAccount: async (userId) => (await import("./suspended-resource-sweeper.js")).sweepSuspendedAccountResources({ userId }),
+    isTrustedAccount: async (userId) => (await import("./account-trust.js")).isTrustedAccount(userId),
+    softPriorCount: async (userId) => {
+      const [row] = await sql`SELECT soft_containment_prior_count(${userId}::uuid, 30) AS n`;
+      return Number(row?.n ?? 0);
+    },
+    recordSoftContainment: async (userId, deploymentId, rule) => {
+      await sql`SELECT soft_containment_record(${userId}::uuid, ${deploymentId}::uuid, ${rule})`;
+    },
     isPayingDeployment: async (deploymentId) => (await import("./paid-risk-grace.js")).isPayingDeployment(deploymentId),
     openPaidGrace: async (args) => (await import("./paid-risk-grace.js")).openPaidGrace(args),
     listAccountDeployments: (userId) => sql`SELECT id, user_id, service_id FROM admin_list_account_deployments(${userId}::uuid)`,
@@ -102,6 +116,8 @@ async function loadDefaultDeps() {
  * - Aktif Coolify build'leri iptal edilir, auto_deploy kapatılır, genel alan adı/port/erişim
  *   PRIVATE yapılarak kaldırılır ve konteyner/kaynak durdurulur (kendi kendine başlamaz).
  * - Sahip olunan aktif hizmetler SUSPENDED yapılır; diğer dağıtım ve veritabanları durdurulur.
+ * tetikleyen dağıtımı durdurur; hesap ACTIVE kalır, oturumlar korunur, sahibe bildirim düşer. Güven kontrolü
+ * hata verirse, ikinci bulguda ya da dağıtım durdurulamazsa tam askıya düşülür (fail closed).
  */
 export function createDeploymentRiskContainment(overrides = {}) {
   let resolved = null;
@@ -190,6 +206,40 @@ export function createDeploymentRiskContainment(overrides = {}) {
     };
   }
 
+  async function trySoftContainment({ userId, deployment, finding, reasonMessage, deps, summary, logger, source }) {
+    let eligible = false;
+    try {
+      eligible = Boolean(deps.isTrustedAccount) && (await deps.isTrustedAccount(userId)) === true
+        && Number(await deps.softPriorCount(userId)) === 0;
+    } catch (error) {
+      logger.warn(`[deployment-risk] güven kontrolü başarısız, tam askıya geçiliyor (${String(userId).slice(0, 8)}): ${error?.message ?? error}`);
+      return null;
+    }
+    if (!eligible) return null;
+
+    const target = {
+      id: deployment.id,
+      user_id: deployment.user_id || userId,
+      coolify_app_uuid: deployment.coolify_app_uuid || null,
+      coolify_resource_kind: deployment.coolify_resource_kind || "APPLICATION",
+    };
+    const outcome = await quarantineTarget(target, reasonMessage, deps);
+    if (!outcome.uuid || !outcome.stopSucceeded) {
+      logger.error(`[deployment-risk] güvenilir hesapta proje durdurulamadı, tam askıya geçiliyor (${String(deployment.id).slice(0, 8)})`);
+      return null;
+    }
+    summary.stoppedDeployments.push(outcome.targetId);
+    summary.contained = true;
+    summary.softStop = true;
+    try { await deps.recordSoftContainment(userId, deployment.id, safeRuleCode(finding?.code)); }
+    catch (error) {
+      summary.noticeError = String(error?.message ?? error).slice(0, 80);
+      logger.error(`[deployment-risk] OPS UYARISI proje durduruldu ama sahip bildirimi yazılamadı (${String(deployment.id).slice(0, 8)}): ${error?.message ?? error}`);
+    }
+    logger.error(`[deployment-risk] kademeli müdahale (yalnız proje) source=${source} user=${String(userId).slice(0, 8)} rule=${finding?.code || "UNKNOWN"}`);
+    return summary;
+  }
+
   return async function containDeploymentRisk({ userId, deployment, finding, source = "periodic" } = {}) {
     const deps = await getDeps();
     const logger = deps.logger ?? console;
@@ -229,6 +279,12 @@ export function createDeploymentRiskContainment(overrides = {}) {
     }
 
     const reasonMessage = formatContainmentError(finding);
+
+    if (!requiresFullSuspension(finding?.code) && deployment?.id) {
+      const soft = await trySoftContainment({ userId, deployment, finding, reasonMessage, deps, summary, logger, source });
+      if (soft) return soft;
+    }
+
     let accountDeployments = [];
     try {
       accountDeployments = await deps.listAccountDeployments(userId);

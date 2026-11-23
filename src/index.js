@@ -1,3 +1,4 @@
+import { plainRuleName } from "./lib/risk-severity.js";
 import { normalizeMailLang } from "./lib/mail-language.js";
 import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
 import { shouldMailAdmin } from "./lib/admin-mail-policy.js";
