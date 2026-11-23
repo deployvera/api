@@ -25,9 +25,17 @@ export function buildFailureDiagnosis(raw) {
     ["source_access", /Authentication failed|Permission denied \(publickey\)|Repository not found|could not read Username|fatal:.*(?:unable to access|could not read)/i],
     ["dependencies", /npm (?:ERR!|error) code (?:ERESOLVE|ETARGET|EINTEGRITY|ELOCKVERIFY)|npm ci.*(?:only install|in sync)|ERR_PNPM_OUTDATED_LOCKFILE|frozen.lockfile.*(?:fail|outdated)/i],
     ["configuration", /(?:Missing|required|not set).*environment variable|environment variable.*(?:missing|required|not set)|Invalid environment variables|Missing required env\b|Eksik ortam de\S*kenleri|Remote branch .* not found in upstream|cat: can't open .*No such file or directory|COPY failed: file not found|failed to compute cache key:.*not found/i],
+    // Başlangıçta zorunlu ortam değişkeni yok (zod/envalid/elle yazılmış denetimler; 2026-11 gerçek loglar).
+    ["configuration", /expected string, received undefined|Ge[çc]ersiz ortam yap[ıi]land[ıi]rmas[ıi]|\b[A-Z][A-Z0-9_]{2,} (?:tan[ıi]ml[ıi] de[ğg]il|is not (?:set|defined)|is required|must be (?:set|defined|provided))\b/],
+    // Dockerfile CMD/ENTRYPOINT geçersiz JSON dizi: kabuk "[sh," gibi bir komut arar (exit 127).
+    ["missing_start", /\/bin\/(?:ba)?sh: (?:\d+: )?\[[^\s\]]*: not found/],
+    ["missing_module", /Cannot find module|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ModuleNotFoundError: No module named|\bCLI not found\b|: command not found\b/i],
+    ["compile", /\b(?:IndentationError|TabError): /],
     ["compile", /Type error:|error TS\d+|Failed to compile|Module not found:|Could not resolve|SyntaxError:|Build failed with \d+ error/i],
     // Sarmalayıcı satırlar: kök neden bulunamazsa kullanılır.
     ["database_schema", /^(?=[\s\S]*prisma migrate)/i],
+    // Konteyner açılışta hata fırlattı: port değil, uygulama kodu (Traceback / yakalanmamış hata / panic).
+    ["startup_error", /Container logs:[\s\S]*?(?:Traceback \(most recent call last\)|^\s*(?:Uncaught )?(?:[A-Z][A-Za-z]*)?Error(?: \[[A-Z_]+\])?: |^panic: |Unhandled(?:PromiseRejection| exception)|^\s*throw (?:new )?\w)/m],
     ["port", /New container is not healthy, rolling back to the old container/i],
     ["missing_start", /New container exited or is restart-looping[^\n]*exit code=0/i],
     ["native_dependency", /process "[^"\n]*apt-get install[^"\n]*" did not complete successfully|E: Unable to locate package/],

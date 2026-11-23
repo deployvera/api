@@ -18,6 +18,7 @@ class CoolifyError extends Error { constructor(status, message) { super(message)
 for (const status of ['queued', 'in_progress', 'running']) {
   let requests = 0;
   const trigger = runInNewContext(`(${triggerSource})`, {
+    CoolifyError, composeGate: async () => {}, repositoryRiskGate: async () => {}, buildPreflightGate: async () => null,
     getApplication: async () => ({ build_pack: 'nixpacks' }),
     listApplicationDeployments: async () => ({ deployments: [{ status }] }),
     request: async (path,options) => { if(path === "/deploy"){requests++;assert.equal(options.query.force,false);}else assert.equal(options.body.disable_build_cache,false); },
@@ -28,6 +29,7 @@ for (const status of ['queued', 'in_progress', 'running']) {
 for (const source of ['MANUAL', 'PUSH']) {
   let requests = 0;
   const trigger = runInNewContext(`(${triggerSource})`, {
+    CoolifyError, composeGate: async () => {}, repositoryRiskGate: async () => {}, buildPreflightGate: async () => null,
     listApplicationDeployments: async () => [{ status: 'finished' }],
     getApplication: async () => ({git_branch:'main'}),
     request: async (path,options) => { if(path === '/deploy'){requests++;assert.equal(options.query.force,false);}else assert.equal(options.body.disable_build_cache,false); return { deployments: [{ deployment_uuid: 'phantom', message: 'Deployment already queued for this commit.' }] }; },

@@ -5,6 +5,7 @@ for(const incoming of ['dev','Main','refs/heads/main','refs/tags/main',undefined
  const result=await trigger('app',{source:'PUSH',branch:incoming});assert.equal(writes,0);assert.equal(result.ignored,true);
 }
 for(const branch of ['main','feature/login']){
+ let writes=0;const trigger=runInNewContext(`(${source})`,{composeGate:async()=>{},repositoryRiskGate:async()=>{},buildPreflightGate:async()=>null,getApplication:async()=>({git_branch:branch}),request:async(path,options)=>{if(path==="/deploy"){writes++;assert.equal(options.query.force,false);}else assert.equal(options.body.disable_build_cache,false);return{deployments:[]}},console:{warn(){}}});
  await trigger('app',{source:'PUSH',branch});assert.equal(writes,1);
 }
 for(const line of (deployments+'\n'+index).split('\n').filter(l=>/triggerDeploy|triggerCoolifyDeploy/.test(l)&&/source: "PUSH"/.test(l)))assert.match(line,/branch/,'Every webhook/recovery path must pass the exact branch');

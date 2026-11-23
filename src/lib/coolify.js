@@ -1013,6 +1013,26 @@ export async function composeGate(uuid, application) {
   });
 }
 
+/** Platform altyapısı (müşteri bağlamı olmayan uygulama) ve Compose ön kontrol dışındadır. */
+  if (!composeContextResolver || application?.build_pack === "dockercompose") return null;
+  let deployment = null;
+  try { deployment = await composeContextResolver(uuid); }
+  catch (error) { console.warn(`[build-preflight] bağlam okunamadı: ${error?.message ?? error}`); return null; }
+  if (!deployment) return null;
+  const { runBuildPreflight, BuildPreflightBlockedError } = await import("./build-preflight-gate.js");
+  try {
+  } catch (error) {
+    if (!(error instanceof BuildPreflightBlockedError)) throw error;
+    const blocked = new CoolifyError(422, error.message);
+    blocked.code = error.code;
+    blocked.findings = error.findings;
+    throw blocked;
+  }
+}
+
+/** Ön kontrolün güvenli otomatik düzeltmeleri için dar PATCH (yalnız verilen alanlar). */
+export const patchApplicationFields = (uuid, body) => request(`/applications/${uuid}`, { method: "PATCH", body });
+
 let riskContainmentHandler = null;
 export function setRiskContainmentHandler(handler) { riskContainmentHandler = handler; }
 
@@ -1314,6 +1334,10 @@ export async function triggerDeploy(uuid, { force = false, source = "MANUAL", br
   // Compose validation and risk screening run against a commit pinned before Coolify starts.
   application ??= await getApplication(uuid);
   const composeResult = await composeGate(uuid, application);
+  const riskResult = await repositoryRiskGate(uuid, application, composeResult?.sha ?? null);
+  // Derleme öncesi ön kontrol: kesin başarısız olacak yapılandırmayı düzeltir ya da (elle başlatılan
+  // derlemede) Coolify'a göndermeden durdurur. Okunamazsa derleme engellenmez (build-preflight-gate.js).
+  await buildPreflightGate(uuid, application, source, riskResult?.sha ?? null);
   // Coolify owns per-application ordering. Forward a second request so a new
   // commit can wait in its queue instead of returning a panel-side conflict.
   // Temporary platform policy: managed builds always retain reusable layers.

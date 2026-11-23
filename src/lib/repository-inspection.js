@@ -48,12 +48,50 @@ export async function detectRepositoryDeployment(provider, userId, url, ref, pub
   } catch { return null; }
 }
 
+async function providerFor(url, source) {
+  const host = url.hostname.toLowerCase();
+  if (source === "github" || (source === "public" && host === "github.com")) return { provider: await import("./github.js"), publicRepository: source === "public" };
+  if (source === "gitlab" || (source === "public" && host === "gitlab.com")) return { provider: await import("./gitlab.js"), publicRepository: source === "public" };
+  if (source === "gitea") return { provider: await import("./gitea-oauth.js"), publicRepository: false };
+  return null;
+}
+
 /** Inspect a bounded package.json (plus root-level deployment hints) only after provider-level repository authorization. */
 export async function inspectRepository(userId, { repoUrl, source = "public", branch = "main" }) {
   let url;
   try { url = new URL(String(repoUrl || "")); } catch { return { ...UNAVAILABLE }; }
   const ref = String(branch || "main").trim().slice(0, 200);
-  }
+  const resolved = await providerFor(url, source);
+  if (!resolved) return { ...UNAVAILABLE };
+  const { provider, publicRepository } = resolved;
   const detection = await detectRepositoryDeployment(provider, userId, url.toString(), ref, publicRepository, manifest);
   return { ...startupAdvice(manifest), detection };
+}
+
+/**
+ * Build preflight inputs: the same bounded reads as inspectRepository, plus the Dockerfile text
+ * (kept in memory only, never returned to clients). Errors propagate; the caller fails open.
+ */
+export async function collectPreflightInputs(userId, { repoUrl, source = "public", branch = "main" }) {
+  const url = new URL(String(repoUrl || ""));
+  const ref = String(branch || "main").trim().slice(0, 200);
+  const resolved = await providerFor(url, source);
+  if (!resolved) return null;
+  const { provider, publicRepository } = resolved;
+  const manifest = await provider.readPackageManifest(userId, url.toString(), ref, publicRepository);
+  const { entries, readFile } = await provider.readRepositoryRoot(userId, url.toString(), ref, publicRepository);
+  const readText = async (name, maxEncoded) => decodeContentPayload(await readFile(name), maxEncoded);
+  const inputs = await gatherDetectionInputs({ entries, readText });
+  const detection = detectDeployment({ entries, manifest, ...inputs });
+  // .dockerignore: yalnız Dockerfile varsa ve <=8KB normal dosyaysa okunur (COPY dışlama denetimi için).
+  const ignoreEntry = Array.isArray(entries) ? entries.find((entry) => entry?.name === ".dockerignore" && (entry.type ?? "file") === "file") : null;
+  const dockerignoreText = inputs.dockerfileText && ignoreEntry && (ignoreEntry.size == null || ignoreEntry.size <= 8_192)
+    ? await readText(".dockerignore", 11_000).catch(() => null)
+    : null;
+  return {
+    manifest: manifest && typeof manifest === "object" && !Array.isArray(manifest) ? manifest : null,
+    detection,
+    dockerfileText: inputs.dockerfileText,
+    dockerignoreText: typeof dockerignoreText === "string" && Buffer.byteLength(dockerignoreText) <= 8_192 ? dockerignoreText : null,
+  };
 }
