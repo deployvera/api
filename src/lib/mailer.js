@@ -1,3 +1,5 @@
+import { UPSELL_LANGS, currencyForLang, upsellCopy, upsellOrderUrl } from "./upgrade-upsell-copy.js";
+import { resourceLimitCopy } from "./resource-limit-copy.js";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 import emailFeedbackStore from "./email-feedback-store.js";
@@ -1370,6 +1372,35 @@ export async function sendFreemiumUpsellMail({ userId, to, name, lang = "en", st
   if (undelivered("freemium_upsell", to, { userId })) return { delivered: false };
   const info = await sendTracked("freemium_upsell", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] freemium upsell (${stage}) → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId };
+}
+
+/** Ücretli planda kaynak sınırına yaklaşan hizmet: bir üst paket ya da (en üst paketteyse) özel paket. */
+export function resourceLimitTemplate({ name, lang = "en", project = "", reason = "ram", current, next = null, panel = PANEL, support = SUPPORT_EMAIL }) {
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const copy = resourceLimitCopy({ lang: normalizeMailLang(lang), firstName, project, reason, current, next });
+  const href = next
+    ? `${panel}/clientarea/order?${new URLSearchParams({ category: "container", plan: next.id, period: "monthly", currency: currencyForLang(copy.lang) })}`
+    : `mailto:${support}?subject=${encodeURIComponent(copy.mailSubject)}`;
+  const parts = [copy.lead, copy.offer, copy.help].filter(Boolean);
+  const text = `${copy.greeting}\n\n${parts.join("\n\n")}\n\n${next ? href : support}\n\n${copy.sign}\n${copy.footer}\n`;
+  const html = layout({
+    lang: copy.lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+      ${parts.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
+      ${cta(href, escapeHtml(copy.cta))}
+      <p class="nb-muted" style="margin:16px 0 0;font-size:14px;color:${c.muted};">${escapeHtml(copy.sign)}</p>
+      <p class="nb-subtle" style="margin:8px 0 0;font-size:12px;color:${c.subtle};">${escapeHtml(copy.footer)}</p>`,
+  });
+  return { subject: copy.subject, text, html, variant: copy.variant };
+}
+
+export async function sendResourceLimitMail({ userId, to, name, lang = "en", project = "", reason = "ram", current, next = null }) {
+  const mail = resourceLimitTemplate({ name, lang, project, reason, current, next });
+  if (undelivered("resource_limit", to, { userId })) return { delivered: false };
+  const info = await sendTracked("resource_limit", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
+  console.log(`[mail] resource limit (${mail.variant}) → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
