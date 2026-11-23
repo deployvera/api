@@ -40,6 +40,7 @@ const STATUS_BY_CODE = {
   ASSISTANT_TOKEN_ALLOW_LOGS_INVALID: 400,
   ASSISTANT_TOKEN_DEPLOYMENT_INVALID: 400,
   ASSISTANT_TOKEN_ADMIN_FORBIDDEN: 403,
+  ASSISTANT_TOKEN_ADMIN_REQUIRED: 403,
   ASSISTANT_TOKEN_ACCOUNT_INACTIVE: 403,
   ASSISTANT_TOKEN_LIMIT: 409,
   ASSISTANT_TOKEN_NOT_FOUND: 404,
@@ -117,6 +118,9 @@ export function evaluateTokenRecord(record, now = Date.now()) {
   if (!record.expires_at || new Date(record.expires_at).getTime() <= now) {
     return { ok: false, code: "ASSISTANT_TOKEN_EXPIRED" };
   }
+  // Platform jetonu (migration 197) yalnız etkin bir yöneticiye aittir; kullanıcı jetonu yönetici hesabında geçmez.
+  const platform = record.scope === "platform";
+  if (record.user_status !== "ACTIVE" || (platform ? record.user_role !== "admin" : record.user_role === "admin")) {
     return { ok: false, code: "ASSISTANT_ACCOUNT_INACTIVE" };
   }
   return {
@@ -124,6 +128,8 @@ export function evaluateTokenRecord(record, now = Date.now()) {
     principal: {
       tokenId: record.token_id,
       userId: record.user_id,
+      scope: platform ? "platform" : "user",
+      allowLogs: platform ? false : record.allow_logs === true,
       deploymentIds: new Set((record.deployment_ids ?? []).map((id) => String(id).toLowerCase())),
       lastUsedAt: record.last_used_at ? new Date(record.last_used_at).getTime() : null,
     },
@@ -191,6 +197,7 @@ export function makeAssistantTokenStore({ sql, withUser }) {
                COALESCE(ARRAY(SELECT d.deployment_id FROM assistant_token_deployments d
                               WHERE d.token_id = t.id), ARRAY[]::uuid[]) AS deployment_ids
         FROM assistant_tokens t
+        WHERE t.user_id = ${userId} AND NOT t.internal AND t.scope = 'user'
         ORDER BY t.created_at DESC
         LIMIT 100
       `);
@@ -212,6 +219,40 @@ export function makeAssistantTokenStore({ sql, withUser }) {
         throw translateDatabaseError(error);
       }
       return { token, expiresAt: iso(row.out_expires_at) };
+    },
+
+    /**
+     * Platform (yönetici) jetonu: tüm projeleri SALT OKUR, günlük yetkisi yoktur (migration 197).
+     * Yalnız etkin bir yönetici oluşturabilir; düz metin yalnız çağırana döner.
+     */
+    async createPlatform(adminId, { name, expiresInDays }) {
+      const { token, hash, prefix } = generateToken();
+      let row;
+      try {
+        [row] = await withUser(adminId, (tx) => tx`
+          SELECT * FROM assistant_token_create_platform(${name}, ${hash}, ${prefix}, ${expiresInDays})
+        `);
+      } catch (error) {
+        throw translateDatabaseError(error);
+      }
+      return {
+        token,
+        record: {
+          id: row.out_id, name, prefix, scope: "platform", createdAt: iso(row.out_created_at),
+          expiresAt: iso(row.out_expires_at), lastUsedAt: null, revokedAt: null, allowLogs: false, deploymentIds: [],
+        },
+      };
+    },
+
+    /** Yöneticinin platform jetonları (düz metin/özet yok): yalnız önek ve üst veri. */
+    async listPlatform(adminId) {
+      const rows = await withUser(adminId, (tx) => tx`
+        SELECT t.id, t.name, t.token_prefix, t.created_at, t.expires_at, t.last_used_at, t.revoked_at, t.allow_logs
+        FROM assistant_tokens t
+        WHERE t.user_id = ${adminId} AND t.scope = 'platform'
+        ORDER BY t.created_at DESC LIMIT 20
+      `);
+      return rows.map((row) => ({ ...toListItem({ ...row, deployment_ids: [] }), scope: "platform" }));
     },
 
     /** Süresi dolmuş dahili jetonları siler; silinen satır sayısını döndürür. */

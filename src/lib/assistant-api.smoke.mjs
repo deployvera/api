@@ -395,4 +395,65 @@ await serve(buildApp({ tokenLimiter: (req, res, next) => { limited = req.assista
   assert.deepEqual(toProject(row(OWN, { custom_domain: "ozel.example.test" })).domains, ["ozel.example.test", "app-x.apps.example.test"]);
 }
 
+// ------------------------------------------------ platform (yönetici) jetonu
+{
+  const ADMIN_ID = "99999999-9999-4999-8999-999999999999";
+  const OTHER_OWNER = "88888888-8888-4888-8888-888888888888";
+  const platformToken = generateToken();
+  const platformRecords = new Map([[platformToken.hash, {
+    token_id: "tok-platform", user_id: ADMIN_ID, expires_at: new Date(NOW + 3_600_000), revoked_at: null, last_used_at: null,
+    user_status: "ACTIVE", user_role: "admin", allow_logs: true, deployment_ids: [], scope: "platform",
+  }]]);
+  const platformCalls = [];
+  const platform = {
+    async listProjects(adminId) {
+      platformCalls.push(["listProjects", adminId]);
+      return [row(OWN, { user_id: OTHER_OWNER }), row(UNLISTED, { user_id: USER_ID })];
+    },
+    async getProject(adminId, id) {
+      platformCalls.push(["getProject", adminId, id]);
+      return id === FOREIGN ? null : row(id, { user_id: OTHER_OWNER });
+    },
+  };
+  const calls0 = calls.length;
+  const app = express();
+  app.use("/api/assistant/v1", makeAssistantApi({
+    data, platform,
+    requireAssistantToken: makeRequireAssistantToken({ store: { async authenticate(h) { return platformRecords.get(h) ?? null; }, async touch() {} }, now: () => NOW, logger: silent }),
+    preAuthLimiter: pass, tokenLimiter: pass, logger: silent,
+  }));
+  await serve(app, async (base) => {
+    const headers = { authorization: `Bearer ${platformToken.token}` };
+    const get = async (path, init = {}) => {
+      const response = await fetch(`${base}${path}`, { headers, ...init });
+      const text = await response.text();
+      return { status: response.status, text, json: text ? JSON.parse(text) : null };
+    };
+    const all = await get("/projects");
+    assert.equal(all.status, 200);
+    assert.equal(all.json.projects.length, 2, "açık liste yok: tüm projeler");
+    assert.deepEqual(platformCalls[0], ["listProjects", ADMIN_ID]);
+    assert.ok(!all.text.includes("ghp_SECRET") && !all.text.includes("leak-") && !all.text.includes(OTHER_OWNER), "sahip kimliği ve repo sırrı yanıta girmez");
+
+    // Okumalar projenin SAHİBİ bağlamında yapılır; yönetici kimliği veri katmanına gitmez.
+    const builds = await get(`/projects/${UNLISTED}/builds?take=3`);
+    assert.equal(builds.status, 200);
+    assert.equal(builds.json.builds.length, 3);
+    const usage = await get(`/projects/${UNLISTED}/usage`);
+    assert.equal(usage.status, 200);
+    assert.ok((await get(`/projects/${UNLISTED}/env-keys`)).json.envKeys.every((entry) => !("value" in entry)));
+    assert.equal((await get(`/projects/${FOREIGN}`)).status, 404, "bilinmeyen proje 404");
+
+    // Günlükler platform jetonunda DB'de allow_logs=true görünse bile kapalı kalır.
+    assert.equal((await get(`/projects/${UNLISTED}/logs`)).status, 403);
+    assert.equal((await get(`/projects/${UNLISTED}/builds/build-0/log`)).status, 403);
+
+    // Yazma yok.
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      assert.equal((await get(`/projects/${UNLISTED}`, { method })).status, 405, method);
+    }
+    assert.ok(calls.slice(calls0).every(([name]) => ["latestScan", "listBuilds", "getBuild", "usage", "listEnv", "getProject", "listProjects"].includes(name)));
+  });
+}
+
 console.log("assistant-api smoke: scope 404s, bounded sanitized logs, key-only env response and explicit field lists verified");

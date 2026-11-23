@@ -220,11 +220,20 @@ export function makeAssistantApi({
     const id = String(req.params.id ?? "");
     if (!UUID_SHAPE.test(id)) throw notFound();
     const normalized = id.toLowerCase();
+    if (req.assistant.scope === "platform") {
+      // Platform (yönetici) jetonu: açık liste yok; her dağıtım okunur, yine de yalnız GET ve alan listesiyle.
+      const found = platform ? await platform.getProject(req.assistant.userId, normalized) : null;
+      if (!found) throw notFound();
+      return found;
+    }
     if (!req.assistant.deploymentIds.has(normalized)) throw notFound();
     const project = await data.getProject(req.assistant.userId, normalized);
     if (!project) throw notFound();
     return project;
   }
+
+  /** Veri kaynağı bağlamı: kullanıcı jetonunda jetonun hesabı, platform jetonunda projenin sahibi (yalnız okuma). */
+  const ownerFor = (req, project) => (req.assistant.scope === "platform" ? project.user_id : req.assistant.userId);
 
   const route = (handler) => async (req, res) => {
     try {
@@ -235,6 +244,10 @@ export function makeAssistantApi({
   };
 
   router.get("/projects", route(async (req, res) => {
+    if (req.assistant.scope === "platform") {
+      const all = platform ? await platform.listProjects(req.assistant.userId) : [];
+      return res.json({ projects: all.map(toProject) });
+    }
     const ids = [...req.assistant.deploymentIds];
     const rows = ids.length ? await data.listProjects(req.assistant.userId, ids) : [];
     res.json({ projects: rows.map(toProject) });
@@ -242,18 +255,22 @@ export function makeAssistantApi({
 
   router.get("/projects/:id", route(async (req, res) => {
     const project = await scopedProject(req);
+    const stack = await resolveStack(data, ownerFor(req, project), project, { logger });
     res.json({ project: { ...toProject(project), stack } });
   }));
 
   // Türetilmiş tarama özeti; panel ucu ayrıcalıklı kilit ister, bu uç jetonun sahibi/kapsamıyla sınırlıdır (docs/assistant-tokens.md).
   router.get("/projects/:id/security", route(async (req, res) => {
     const project = await scopedProject(req);
+    res.json(toSecurity(await data.latestScan(ownerFor(req, project), project.id)));
   }));
 
   router.get("/projects/:id/builds", route(async (req, res) => {
     const take = boundedInteger(req.query.take, { min: 1, max: MAX_BUILDS, fallback: DEFAULT_BUILDS });
     const project = await scopedProject(req);
+    const builds = await data.listBuilds(ownerFor(req, project), project.id, take);
     const list = (Array.isArray(builds) ? builds : []).slice(0, take);
+    const failures = await failuresFor(data, ownerFor(req, project), project.id, list);
     res.json({ builds: list.map((build) => toBuild(build, failures.get(build.id))) });
   }));
 
@@ -261,6 +278,7 @@ export function makeAssistantApi({
     requireLogsPermission(req);
     const project = await scopedProject(req);
     if (!BUILD_ID_SHAPE.test(String(req.params.buildId))) throw notFound();
+    const build = await data.getBuild(ownerFor(req, project), project.id, req.params.buildId);
     const log = boundedLog(build?.log);
     const failure = isFailedBuild(build) ? assistantFailure(build?.log) : null;
     res.json({ buildLog: { buildId: String(req.params.buildId), failure, lines: log.lineCount, truncated: log.truncated, log: log.text } });
@@ -270,6 +288,7 @@ export function makeAssistantApi({
     requireLogsPermission(req);
     const lines = boundedInteger(req.query.lines, { min: 1, max: MAX_LOG_LINES, fallback: MAX_LOG_LINES });
     const project = await scopedProject(req);
+    const log = boundedLog(await data.runtimeLogs(ownerFor(req, project), project.id, lines), { maxLines: lines });
     res.json({ logs: { lines: log.lineCount, truncated: log.truncated, log: log.text } });
   }));
 
@@ -282,6 +301,7 @@ export function makeAssistantApi({
     const range = req.query.range === undefined ? DEFAULT_USAGE_RANGE : req.query.range;
     if (typeof range !== "string" || !RANGE_SHAPE.test(range)) throw new RequestError(400, "INVALID_QUERY");
     const project = await scopedProject(req);
+    res.json({ usage: toUsage(await data.usage(ownerFor(req, project), range), project.id) });
   }));
 
   // Tanımsız her şey de 404; asistan alanı hiçbir başka yola düşmez.

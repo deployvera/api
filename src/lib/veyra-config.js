@@ -50,6 +50,8 @@ export function loadVeyraConfig(env = process.env) {
   return sealed({
     enabled: true,
     askUrl: parseBaseUrl(env.VEYRA_URL),
+    // Yönetici "Veyra'yı aç" bağlantısının kökü: VEYRA_URL'nin kökeni (yol/sorgu yok).
+    publicOrigin: new URL(env.VEYRA_URL.trim()).origin,
     serviceKey: requireSecret(env, "VEYRA_SERVICE_KEY"),
     userRefSecret: requireSecret(env, "VEYRA_USER_REF_SECRET"),
     timeoutMs: VEYRA_TIMEOUT_MS,

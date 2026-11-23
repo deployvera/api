@@ -21,6 +21,7 @@ import { stripInternalDeploymentFields, ownDeploymentsOnly } from "./lib/custome
 import { makeAssistantTokenStore, makeRequireAssistantToken } from "./lib/assistant-tokens.js";
 import { makeAssistantTokenRouter } from "./lib/assistant-token-routes.js";
 import { makeAssistantApi } from "./lib/assistant-api.js";
+import { assistantData, platformData } from "./lib/assistant-data.js";
 import { loadVeyraConfig, VEYRA_TIMEOUT_MS } from "./lib/veyra-config.js";
 import { makeVeyraAskRouter, buildVeyraLimiters } from "./lib/veyra-ask.js";
 import { makeInternalTokenProvider } from "./lib/veyra-internal-token.js";
@@ -545,6 +546,7 @@ const assistantTokenStore = makeAssistantTokenStore({ sql, withUser });
 const veyraConfig = loadVeyraConfig();
 app.use("/api/assistant/v1", makeAssistantApi({
   data: assistantData,
+  platform: platformData,
   requireAssistantToken: makeRequireAssistantToken({ store: assistantTokenStore }),
   preAuthLimiter: rateLimit({ name: "assistant-ip", max: 300, windowSeconds: 60, keyFrom: clientIp }),
   tokenLimiter: rateLimit({ name: "assistant-token", max: 60, windowSeconds: 60, keyFrom: (req) => req.assistant.tokenId }),

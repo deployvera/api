@@ -57,3 +57,20 @@ export const assistantData = {
   listEnv: rawEnvs,
   usage: (userId, range) => customerResourceUsage(userId, range),
 };
+
+/**
+ * Platform (yönetici) jetonu için salt okunur proje okuması (migration 197).
+ * `adminId` jeton sahibi yöneticidir; SQL işlevi app.user_id'nin yönetici olduğunu ayrıca doğrular.
+ * Dönen satırlar `user_id` (sahip) taşır: derleme/kullanım/tarama okumaları sahibin bağlamında
+ * mevcut işlevlerle yapılır, böylece yeni bir veri yolu ya da yazma yolu açılmaz.
+ */
+export const platformData = {
+  async listProjects(adminId) {
+    const [row] = await withUser(adminId, (tx) => tx`SELECT assistant_platform_projects(NULL) AS projects`);
+    return Array.isArray(row?.projects) ? row.projects : [];
+  },
+  async getProject(adminId, deploymentId) {
+    const [row] = await withUser(adminId, (tx) => tx`SELECT assistant_platform_projects(${deploymentId}::uuid) AS projects`);
+    return Array.isArray(row?.projects) ? (row.projects[0] ?? null) : null;
+  },
+};

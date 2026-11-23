@@ -92,6 +92,52 @@ async function serve(app, run) {
     assert.equal(code({ user_status: status }), "ASSISTANT_ACCOUNT_INACTIVE", String(status));
   }
   assert.equal(code({ user_role: "admin" }), "ASSISTANT_ACCOUNT_INACTIVE", "yönetici hesabı jetonu çalışmaz");
+  assert.equal(good.principal.scope, "user");
+
+  // Platform jetonu (migration 197): yalnız etkin yöneticide geçer, günlük yetkisi her zaman kapalıdır.
+  const platform = evaluateTokenRecord(record({ scope: "platform", user_role: "admin", allow_logs: true, deployment_ids: [] }), NOW);
+  assert.equal(platform.ok, true);
+  assert.equal(platform.principal.scope, "platform");
+  assert.equal(platform.principal.allowLogs, false, "platform jetonu günlük okuyamaz");
+  assert.equal(code({ scope: "platform", user_role: "user" }), "ASSISTANT_ACCOUNT_INACTIVE", "yöneticilikten düşen hesabın platform jetonu ölür");
+  assert.equal(code({ scope: "platform", user_role: "admin", user_status: "SUSPENDED" }), "ASSISTANT_ACCOUNT_INACTIVE");
+  assert.equal(code({ scope: "platform", user_role: "admin", revoked_at: new Date(NOW - 1) }), "ASSISTANT_TOKEN_REVOKED");
+  assert.equal(code({ scope: "platform", user_role: "admin", expires_at: new Date(NOW - 1) }), "ASSISTANT_TOKEN_EXPIRED");
+}
+
+// Platform jetonu oluşturma: yalnız withUser bağlamında, düz metin yalnız çağırana döner.
+{
+  const calls = [];
+  const store = makeAssistantTokenStore({
+    sql: () => { throw new Error("sql doğrudan kullanılmamalı"); },
+    withUser: async (userId, fn) => fn((strings, ...values) => {
+      calls.push({ userId, text: strings.join("?"), values });
+      return [{ out_id: "pt1", out_created_at: new Date(NOW), out_expires_at: new Date(NOW + 1000) }];
+    }),
+  });
+  const { token, record } = await store.createPlatform(USER_ID, { name: "veyra-platform", expiresInDays: 90 });
+  assert.match(token, /^dvra_[A-Za-z0-9_-]{43}$/);
+  assert.match(calls[0].text, /assistant_token_create_platform/);
+  assert.equal(calls[0].userId, USER_ID);
+  assert.ok(!calls[0].values.includes(token), "düz metin veritabanına gitmez");
+  assert.ok(calls[0].values.includes(hashToken(token)));
+  assert.equal(record.scope, "platform");
+  assert.equal(record.allowLogs, false);
+  assert.deepEqual(record.deploymentIds, []);
+
+  const refused = makeAssistantTokenStore({ sql: () => {}, withUser: async () => { throw Object.assign(new Error("ASSISTANT_TOKEN_ADMIN_REQUIRED"), { code: "P0001" }); } });
+  await assert.rejects(refused.createPlatform(USER_ID, { name: "x", expiresInDays: 1 }), (error) => error.status === 403 && error.code === "ASSISTANT_TOKEN_ADMIN_REQUIRED");
+}
+
+{
+  // Göç dosyası: yönetici kapısı, günlüksüz kısıt, hash-only ve sır alanı yok.
+  const { readFileSync } = await import("node:fs");
+  const sqlText = readFileSync(new URL("../../db/197_veyra_platform_token.sql", import.meta.url), "utf8");
+  assert.match(sqlText, /actor_role <> 'admin'[\s\S]*ASSISTANT_TOKEN_ADMIN_REQUIRED/);
+  assert.match(sqlText, /CHECK \(scope <> 'platform' OR \(allow_logs = false AND NOT internal\)\)/);
+  assert.match(sqlText, /auth_user_role\(actor\) = 'admin'/);
+  const projection = sqlText.split("jsonb_build_object(")[1].split(") AS j")[0];
+  assert.doesNotMatch(projection, /repo_secret|webhook|password|env|token/i, "proje projeksiyonu sır taşımaz");
 }
 
 // ------------------------------------------- asistan ara katmanı (sahte depo ile)
