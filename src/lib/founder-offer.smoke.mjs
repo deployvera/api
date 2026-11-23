@@ -29,7 +29,17 @@ try {
     }),
   );
 
+  // 198: yeni kurucu hakkı verilmez; indirim kapalıdır.
+  assert.equal(results.filter((value) => value === 0).length, 12, "yeni kurucu hakkı verilmemeli");
+  const [status] = await owner`SELECT * FROM founder_offer_status()`;
+  assert.equal(Number(status.remaining), 0);
+  assert.equal(Number(status.discount_percent), 0);
 
+  // Mevcut hak sahibinin indirimi korunur.
+  await owner`UPDATE users SET founder_discount_percent = 50 WHERE id = ${users[0].id}`;
+  const [{ claim_founder_discount: kept }] =
+    await owner`SELECT claim_founder_discount(${users[0].id})`;
+  assert.equal(Number(kept), 50, "mevcut hak sahibinin indirimi kalıcı olmalı");
 
   const publicVps = await listPlans({ category: "vps", includeUnavailable: true });
   assert.equal(publicVps.length, 3, "kategori vitrini pasif VPS paketlerini de göstermeli");
@@ -38,6 +48,7 @@ try {
   const purchasableVps = await listPlans({ category: "vps" });
   assert.equal(purchasableVps.length, 0, "pasif paketler satın alma kataloğuna girmemeli");
 
+  console.log("✓ kurucu indirimi kapalı, mevcut hak korunur ve public/purchasable katalog sınırı doğrulandı");
 } finally {
   await owner`DELETE FROM users WHERE email LIKE ${`${marker}-%`}`;
   await Promise.all([owner.end(), sql.end()]);
