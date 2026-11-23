@@ -113,7 +113,6 @@ export function upgradeOfferCopy({ lang, firstName = "", project = "", recentBui
       codeLine: `(code : ${code})`,
     },
     zh: {
-      greeting: firstName ? `${firstName}，你好：` : "你好：",
       wallApps: "我还注意到你已经用满了免费套餐的 1 个应用额度。",
       linkLead: "已应用折扣的升级链接：",
       codeLine: `（折扣码：${code}）`,
@@ -169,19 +168,25 @@ export function upgradeOfferFollowupCopy({ lang, firstName = "", project = "", i
     },
     en: {
       greeting: firstName ? `Hi ${firstName},` : "Hi,",
+      lead: "A quick follow-up to my note from a few days ago, in case it got buried.",
+      leadUsed: "A quick follow-up to my note from a few days ago. The launch discount has been claimed, but my other offer still stands.",
       tipUsed: `If you want ${proj || "your app"} on your own domain with auto-deploy, reply and I'll set it up with you in 15 minutes.`,
       closing: "If now isn't the right time, no problem at all. This is the last email you'll get from me about this offer. And if something about DeployVera is getting in your way, a one-line reply tells me what to fix.",
       closingUsed: "And if something about DeployVera is getting in your way, a one-line reply tells me what to fix.",
     },
     de: {
       greeting: firstName ? `Hallo ${firstName},` : "Hallo,",
+      lead: "Eine kurze Ergänzung zu meiner Nachricht von vor ein paar Tagen, falls sie untergegangen ist.",
+      leadUsed: "Eine kurze Ergänzung zu meiner Nachricht von vor ein paar Tagen. Der Startrabatt ist vergeben, mein anderes Angebot gilt aber weiterhin.",
     },
     fr: {
       greeting: firstName ? `Bonjour ${firstName},` : "Bonjour,",
+      lead: "Un petit complément à mon message d’il y a quelques jours, au cas où il se serait perdu dans votre boîte de réception.",
       tipUsed: `Si vous souhaitez ${proj || "votre app"} sur votre propre domaine avec déploiement automatique, répondez et nous le configurerons ensemble en 15 minutes.`,
     },
     zh: {
       greeting: firstName ? `${firstName}，你好：` : "你好：",
+      leadUsed: "补充一下我几天前发的邮件。首发折扣已被领完，但我的另一个提议依然有效。",
       tipUsed: `如果你想让${proj || "你的应用"}使用自己的域名并自动部署，直接回复，我们用 15 分钟一起配置。`,
       offer: `终身 ${pct}% 折扣码在名额用完之前仍然有效（仅限前 ${N} 位客户）：`,
     },

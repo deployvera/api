@@ -128,6 +128,7 @@ assert.equal(followupSubject({ lang: "en", initialSubject: "Re: Already" }), "Re
 assert.equal(followupSubject({ lang: "tr", project: "x" }), "Re: x için DeployVera'dan küçük bir teşekkür");
 assert.equal(followupSubject({ lang: "en" }), "Re: A thank-you from Alex at DeployVera");
 const fuEn = upgradeOfferText(upgradeOfferFollowupCopy({ lang: "en", firstName: "Sam", project: "my-shop", offer, panel }));
+assert.match(fuEn, /^Hi Sam,\n\nA quick follow-up to my note from a few days ago, in case it got buried\./);
 assert.match(fuEn, /put my-shop on your own domain, and every git push deploys it automatically/);
 assert.match(fuEn, /This is the last email you'll get from me about this offer\./);
 const usedEn = upgradeOfferText(upgradeOfferFollowupCopy({ lang: "en", firstName: "Sam", project: "my-shop", offer: inactive, panel }));
