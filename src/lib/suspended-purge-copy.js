@@ -13,6 +13,7 @@ export function purgeWarningCopy({ lang, firstName = "", purgeAfter }) {
       greeting: hi("Merhaba", ","),
       lead: "DeployVera hesabınız askıya alınmış durumda.",
       body: `${date ? `${date} tarihinde` : "7 gün sonra"} hesabınızdaki tüm uygulamalar, veritabanları ve dosyalar kalıcı olarak silinecek. Silinen veriler geri getirilemez. Faturalarınız yasal saklama süresi boyunca korunur.`,
+      action: "Bunun bir hata olduğunu düşünüyorsanız ya da verilerinizi almak istiyorsanız bu tarihten önce bu e-postaya yanıt verin ya da panelden destek talebi açın. İtirazınız incelenene kadar silme yapılmaz.",
       sign: "DeployVera",
     },
     en: {
@@ -20,12 +21,14 @@ export function purgeWarningCopy({ lang, firstName = "", purgeAfter }) {
       greeting: hi("Hi", ","),
       lead: "Your DeployVera account is suspended.",
       body: `${date ? `On ${date}` : "In 7 days"}, all apps, databases and files in your account will be permanently deleted. Deleted data cannot be recovered. Your invoices are kept for the legal retention period.`,
+      action: "If you think this is a mistake or you want to retrieve your data, reply to this email or open a support ticket before that date. Nothing is deleted while your appeal is reviewed.",
       sign: "DeployVera",
     },
     de: {
       subject: "Die Daten Ihres gesperrten Kontos werden in 7 Tagen gelöscht",
       greeting: hi("Hallo", ","),
       lead: "Ihr DeployVera-Konto ist gesperrt.",
+      action: "Wenn Sie glauben, dass es sich um einen Fehler handelt, oder Ihre Daten sichern möchten, antworten Sie vor diesem Datum auf diese E-Mail oder eröffnen Sie ein Support-Ticket. Solange Ihr Einspruch geprüft wird, wird nichts gelöscht.",
       sign: "DeployVera",
     },
     fr: {
@@ -33,6 +36,7 @@ export function purgeWarningCopy({ lang, firstName = "", purgeAfter }) {
       greeting: hi("Bonjour", ","),
       lead: "Votre compte DeployVera est suspendu.",
       body: `${date ? `Le ${date}` : "Dans 7 jours"}, toutes les applications, bases de données et fichiers de votre compte seront définitivement supprimés. Les données supprimées ne peuvent pas être récupérées. Vos factures sont conservées pendant la durée légale.`,
+      action: "Si vous pensez qu'il s'agit d'une erreur ou souhaitez récupérer vos données, répondez à cet e-mail ou ouvrez un ticket avant cette date. Rien n'est supprimé pendant l'examen de votre demande.",
       sign: "DeployVera",
     },
     zh: {
