@@ -1031,6 +1031,8 @@ const registerIpLimiter = rateLimit({ name: "register-ip", max: 3, windowSeconds
 const registerAccountLimiter = rateLimit({ name: "register-account", max: 2, windowSeconds: 3600, keyFrom: normalizedEmail });
 // Aynı /24'ten saatte en fazla SIGNUP_IP24_HOURLY_LIMIT (varsayılan 10) kayıt: bot çiftlikleri tek IP'yi aşar.
 const registerIpPrefixLimiter = rateLimit({ name: "register-ip24", max: () => signupIpPrefixLimit(), windowSeconds: 3600, keyFrom: (req) => ipPrefix(clientIp(req)) });
+// Bülten: aynı /24'ten saatte en fazla 3 kayıt (NEWSLETTER_IP24_HOURLY_LIMIT).
+const newsletterIpPrefixLimiter = rateLimit({ name: "newsletter-ip24", max: () => newsletterIpPrefixLimit(), windowSeconds: 3600, keyFrom: (req) => ipPrefix(clientIp(req)) });
 let otpThrottleInstance;
 const otpThrottle = () => (otpThrottleInstance ??= createOtpThrottle(redisClient));
 const publicContactLimiter = rateLimit({
@@ -1057,6 +1059,7 @@ const newsletterSubscriptions = () => createSubscriptionService({
 
 // Çift onay: abonelik PENDING yazılır, posta sahibi bağlantıyı onaylayana kadar
 // kampanya almaz. Yanıt her durumda aynıdır (adres var/yok sızmaz).
+router.post("/newsletter", newsletterLimiter, newsletterIpPrefixLimiter, reqBody(["email"]), turnstileGate, async (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase();
   const lang = normalizeMailLang(req.body.lang);
 
@@ -1076,6 +1079,11 @@ const newsletterSubscriptions = () => createSubscriptionService({
   const domain = await checkEmailDomain(email);
   if (!domain.ok) {
     return res.status(400).json({ status: "Email domain cannot receive mail", code: "EMAIL_DOMAIN_UNREACHABLE" });
+  }
+  // Bastırılmış (bounce/şikâyet) adrese ya da 24 saat içinde onay postası gitmiş adrese yeni onay gitmez;
+  // yanıt aynı kalır, adres bilgisi sızmaz.
+  if (await isRecipientSuppressed(email) || !(await reserveNewsletterConfirmOnce(redisClient, email))) {
+    return res.status(202).json({ status: "Subscribed" });
   }
   try {
     await newsletterSubscriptions().subscribe({ email, lang, ip: clientIp(req) });

@@ -62,3 +62,15 @@ export function sendThrottled(res, retryAfterSeconds) {
   res.set("Retry-After", String(retryAfterSeconds));
   return res.status(429).json({ status: "Too many requests", code: "RATE_LIMITED", retryAfterSeconds });
 }
+
+export const newsletterIpPrefixLimit = (env = process.env) => num(env.NEWSLETTER_IP24_HOURLY_LIMIT, 3);
+
+/** Adres başına 24 saatte tek onay postası. true: gönderilebilir. Redis çökerse açık geçer (kayıt başına kota ayrıca var). */
+export async function reserveNewsletterConfirmOnce(redis, email, { warn = console.warn } = {}) {
+  try {
+    return Boolean(await redis.set(`newsletter-confirm-once:v1:${hash(email)}`, "1", { EX: 86400, NX: true }));
+  } catch (error) {
+    warn(`[newsletter] günlük onay kısıtı atlandı: ${error?.message}`);
+    return true;
+  }
+}

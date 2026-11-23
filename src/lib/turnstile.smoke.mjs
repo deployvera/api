@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { verifyTurnstile, requireTurnstile, TURNSTILE_VERIFY_URL } from "./turnstile.js";
+import { createOtpThrottle, ipPrefix, otpThrottleLimits, reserveNewsletterConfirmOnce, newsletterIpPrefixLimit } from "./otp-throttle.js";
 
 const warnings = [];
 const warn = (m) => warnings.push(m);
@@ -85,5 +86,19 @@ for (const route of ["register", "resend-otp"]) {
 }
 const issue = source.match(/const issueOtp = async \(user[\s\S]*?\n};\n/)[0];
 assert.ok(issue.indexOf("isRecipientSuppressed(") > -1 && issue.indexOf("isRecipientSuppressed(") < issue.indexOf("sendOtpMail("), "issueOtp bastırılmış adrese göndermez");
+
+// Bülten: adres başına 24 saatte tek onay postası; /24 sınırı 3; Turnstile + bastırma kontrolü bağlı.
+assert.equal(await reserveNewsletterConfirmOnce(redis, "N@Example.com", { warn }), true);
+assert.equal(await reserveNewsletterConfirmOnce(redis, "n@example.com", { warn }), false);
+assert.equal(await reserveNewsletterConfirmOnce({ set: async () => { throw new Error("down"); } }, "x@example.com", { warn }), true);
+assert.equal(newsletterIpPrefixLimit({}), 3);
+assert.equal(newsletterIpPrefixLimit({ NEWSLETTER_IP24_HOURLY_LIMIT: "5" }), 5);
+{
+  const nHead = source.match(/router\.post\("\/newsletter"[^\n]*/)[0];
+  assert.match(nHead, /newsletterIpPrefixLimiter/);
+  assert.match(nHead, /turnstileGate/);
+  const nh = handler("newsletter");
+  assert.match(nh, /isRecipientSuppressed\(email\)[\s\S]{0,160}reserveNewsletterConfirmOnce[\s\S]{0,200}202[\s\S]*subscribe\(/, "bastırılmış/tekrar adrese onay gitmez");
+}
 
 console.log("turnstile + otp throttle smoke ok");
