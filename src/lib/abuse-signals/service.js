@@ -42,8 +42,27 @@ async function defaultDeps() {
     notifyAdmin: risk.notifyAdminDeploymentRiskOnce,
     supportEmail: process.env.SUPPORT_EMAIL || "support@deployvera.com",
     panelUrl: `${(process.env.PANEL_URL || "https://deployvera.com").replace(/\/+$/, "")}/clientarea`,
+    // 2026-11-23: varsayılan AÇIK. Kötü niyet şüphesi + block seviyesi hesabı, hizmetleri ve dış erişimi kapatır
+    // (deployment-risk-containment). Yalnız ABUSE_SIGNALS_SUSPEND_ACCOUNT=false ile kapatılır.
+    allowSuspend: process.env.ABUSE_SIGNALS_SUSPEND_ACCOUNT !== "false",
     logger: console,
   };
+}
+
+/**
+ * Admin e-postasındaki "Otomatik müdahale" satırı için özet (mailer.describeRiskContainment biçimi).
+ * Eskiden yalnız {quarantined:true} gidiyor, e-posta "Hesap askıya alınamadı · 0 hizmet" diyordu.
+ */
+export function adminContainmentSummary(containment, plan) {
+  if (!containment) return null;
+  if (containment.error) return { ...(containment.account || {}), error: containment.error };
+  if (containment.account) return { ...containment.account, projectQuarantined: Boolean(containment.quarantined) };
+  if (plan?.quarantineProject) {
+    return containment.quarantined
+      ? { projectOnly: true, projectQuarantined: true }
+      : { error: "PROJECT_QUARANTINE_FAILED" };
+  }
+  return null;
 }
 
 /** Sahibe nötr bildirim (tek sefer: claim) + sonucu olay kaydına yaz. */
@@ -110,8 +129,21 @@ export async function handleAbuseFinding({ finding, userId, deployment, source =
     catch (error) { logger.error(`[abuse-signals] proje karantinası başarısız: ${error?.message ?? error}`); out.containment = { quarantined: false }; }
   }
   if (plan.suspendAccount) {
+    try {
+      const account = await deps.suspendAccount({ userId, deployment, finding, sha, source });
+      out.containment = { ...out.containment, account };
+      if (!account?.userSuspended || (account?.failedStops?.length ?? 0) > 0) {
+        out.containment.error = account?.skippedReason === "admin-owner" ? null
+          : `ACCOUNT_CONTAINMENT_INCOMPLETE user=${Boolean(account?.userSuspended)} failedStops=${account?.failedStops?.length ?? 0}`;
+      }
+    } catch (error) {
+      logger.error(`[abuse-signals] hesap karantinası başarısız: ${error?.message ?? error}`);
+      out.containment = { ...out.containment, error: `ACCOUNT_SUSPEND_FAILED: ${String(error?.message ?? error).slice(0, 60)}` };
+    }
+    if (out.containment?.error) logger.error(`[abuse-signals] OPS UYARISI otomatik müdahale eksik: rule=${code} ${out.containment.error}`);
   }
   if (deps.notifyAdmin && deployment?.id) {
+    await deps.notifyAdmin({ deployment, finding: { code, message: `${classification}: ${finding.message || code}` }, sha, source, containment: adminContainmentSummary(out.containment, plan) })
       .catch((e) => logger.warn(`[abuse-signals] admin uyarısı gönderilemedi: ${e?.message ?? e}`));
   }
   if (plan.notifyOwner && out.firstSeen !== false) out.notice = await noticeOwner(out.eventId, deps);

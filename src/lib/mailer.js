@@ -1009,7 +1009,6 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
 }
 
 /**
- */
 
 
 }
@@ -1145,6 +1144,9 @@ function describeRiskContainment(containment) {
   }
   if (containment.error) {
     return `Otomatik karantina tamamlanamadı (${String(containment.error).slice(0, 80)}); panelden hemen kontrol edin.`;
+  }
+  if (containment.projectOnly) {
+    return "Proje karantinaya alındı, durduruldu ve dış erişimi kapatıldı; bu seviyede hesap askıya alınmaz (admin incelemesi).";
   }
   const stoppedCount = Array.isArray(containment.stoppedDeployments) ? containment.stoppedDeployments.length : 0;
   const failedCount = Array.isArray(containment.failedStops) ? containment.failedStops.length : 0;

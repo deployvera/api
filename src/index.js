@@ -1994,7 +1994,12 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
   try {
   } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
     }
+    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
+    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
+    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
 
@@ -3469,6 +3474,7 @@ router.post("/services/:id/deployments", requireAuth, requirePrivilegedAccountUn
     let deployment = await createDeployment(resourceUserId(req), req.params.id, req.body);
     // Jeton: hesap alan adından otomatik alt alan adı atanmaz (yönlendirme yalnız set_domain onayıyla değişir).
     deployment = await tryAutoAssignAccountSubdomain(resourceUserId(req), deployment, req.pat ? null : req.body?.accountSubdomain);
+    const firstBuild = await startFirstBuild(resourceUserId(req), deployment, runDeploy, console, markFirstBuildNotStarted);
     const body = {
       status: firstBuild.buildStarted ? "Deployment created and build started" : "Deployment created",
       deployment: patDeployment(req, firstBuild.deployment),

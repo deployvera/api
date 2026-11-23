@@ -61,6 +61,7 @@ import {
 import { internalMode } from "./internal-mode.js";
 import { isNoopStatusChange } from "./status-noop.js";
 import { createStableSyncGate } from "./monitor-sync-gate.js";
+import { abuseFlaggedForAdminMail, CONTAINED_ERROR_RE } from "./abuse-signals/process-signatures.js";
 import { createCommitStatusCache } from "./commit-status-cache.js";
 import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
 
@@ -497,7 +498,6 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
-async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -1696,6 +1696,20 @@ async function recordEvent(userId, deploymentId, action, status = "QUEUED", deta
   return event;
 }
 
+/**
+ * İlk derleme hiç başlatılamadı (güvenlik kapısı, karantina, tarama hatası, plan sınırı...).
+ * INSERT anındaki QUEUED kalırsa kuyrukta "Sırada" görünür; nedeniyle birlikte sonlandırılır.
+ * Karantinadaki proje STOPPED kalır (abuse-signals quarantineProject zaten durdurdu).
+ */
+export async function markFirstBuildNotStarted(userId, deploymentId, error) {
+  const current = await findDeployment(userId, deploymentId);
+  const lastError = firstBuildFailureCode(error);
+  return setStatus(userId, deploymentId, current.quarantined_at ? "STOPPED" : "FAILED", { lastError });
+}
+
+/** Ilk derlemesi hiç Coolify işine dönüşmemiş QUEUED satırı bu süreden sonra "başlatılamadı" sayılır. */
+export const FIRST_BUILD_START_GRACE_MS = 15 * 60 * 1000;
+
 /** Derlemeyi tetikler. */
 export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
@@ -2870,6 +2884,7 @@ export async function syncStatus(userId, deploymentId) {
   const evidence = releaseEvidence(list);
   // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
   if (!isService) void captureTerminalBuilds(deployment, list);
+  if (!isService && latest) await withUser(userId, tx => tx`
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
   `);
@@ -2945,6 +2960,15 @@ export async function syncStatus(userId, deploymentId) {
     if (!latest) {
       const falseRuntimeFailure = ["runtime_unhealthy", "runtime_crash_loop", "runtime_restarting"].includes(deployment.last_error);
       if (deployment.status === "STOPPED" || (deployment.status === "FAILED" && !falseRuntimeFailure)) return deployment;
+      // Engellenmiş/karantinadaki proje kuyrukta "Sırada" görünmesin (Coolify'da işi yok).
+      if (deployment.quarantined_at || CONTAINED_ERROR_RE.test(String(deployment.last_error || ""))) {
+        return updateStatus("STOPPED", { lastError: deployment.last_error });
+      }
+      // Hiç Coolify işi oluşmamış ilk derleme: süre dolunca sonsuza dek QUEUED tutma.
+      const createdAt = Date.parse(deployment.created_at);
+      if (Number.isFinite(createdAt) && Date.now() - createdAt > FIRST_BUILD_START_GRACE_MS) {
+        return updateStatus("FAILED", { lastError: "FIRST_BUILD_NOT_STARTED:" });
+      }
       return updateStatus("QUEUED");
     }
     return updateStatus("STARTING");
