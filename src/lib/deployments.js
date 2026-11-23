@@ -60,6 +60,7 @@ import {
 } from "./repository-url.js";
 import { internalMode } from "./internal-mode.js";
 import { isNoopStatusChange } from "./status-noop.js";
+import { createStableSyncGate } from "./monitor-sync-gate.js";
 import { createCommitStatusCache } from "./commit-status-cache.js";
 import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
 
@@ -3029,17 +3030,44 @@ export async function syncDeployments(userId, { ownOnly = false } = {}) {
 }
 
 /** Derlemeleri ve çalışan/başlangıçta hata veren uygulamaları yoklar. */
+const stableMonitorResyncMs = Number(process.env.DEPLOYMENT_MONITOR_STABLE_RESYNC_MS || 10 * 60_000);
+const stableSyncGate = createStableSyncGate({
+  maxAgeMs: Number.isFinite(stableMonitorResyncMs) ? Math.max(60_000, stableMonitorResyncMs) : 10 * 60_000,
+});
+
+async function syncMonitoredDeployments(userId, statuses = null, monitoredIds = null) {
   const rows = await listDeployments(userId);
+  const monitored = rows.filter((row) => MONITORED.has(row.status) || row.resource_move_source_service_id);
+  for (const row of monitored) monitoredIds?.add(row.id);
+  for (let start = 0; start < due.length; start += MAX_PARALLEL_SYNC) {
+    await Promise.all(due.slice(start, start + MAX_PARALLEL_SYNC).map((row) =>
+      syncStatus(userId, row.id)
+        .then(() => stableSyncGate.record(row, statuses))
+        .catch((error) => {
+          stableSyncGate.forget(row.id);
+          console.warn(`[deploy] ${row.id} senkronize edilemedi: ${error.message}`);
+        }),
+    ));
+  }
+  return due.length;
 }
 
 /** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */
 export async function syncAllDeployments() {
   const owners = await sql`SELECT user_id FROM monitored_deployment_owners()`;
+  // Tek liste isteği; alınamazsa her satır eskisi gibi tam eşitlenir (bkz. monitor-sync-gate.js).
+  const statuses = await coolify.listApplicationStatuses().catch((error) => {
+    console.warn(`[deploy] Coolify uygulama listesi alınamadı, tam tur: ${error.message}`);
+    return null;
+  });
+  const monitoredIds = new Set();
   // Coolify'ı ani paralel isteklerle boğmamak için kullanıcıları sırayla işleriz.
   for (const owner of owners) {
+    await syncMonitoredDeployments(owner.user_id, statuses, monitoredIds).catch((error) => {
       console.warn(`[deploy] arka plan senkronizasyonu başarısız (${owner.user_id}): ${error.message}`);
     });
   }
+  stableSyncGate.retain(monitoredIds);
   return owners.length;
 }
 

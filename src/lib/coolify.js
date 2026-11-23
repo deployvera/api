@@ -1325,6 +1325,13 @@ export function deleteResourceEnv(kind, uuid, envUuid) {
 export const getCoolifyVersion = () => request("/version", { timeoutMs: 5_000 });
 
 /** Names only, for admin monitoring; never forward provider configs or secrets. */
+/** Tek istekle tüm uygulamaların Coolify durumu (uuid -> "running:healthy" vb.); izleyici kapısı için. */
+export async function listApplicationStatuses() {
+  const applications = await request("/applications");
+  if (!Array.isArray(applications)) return null;
+  return new Map(applications.filter((app) => app?.uuid).map((app) => [app.uuid, String(app.status ?? "")]));
+}
+
 export async function listApplicationNames() {
   const applications = await request("/applications");
   return (Array.isArray(applications) ? applications : []).map(app => ({uuid:app.uuid,name:app.name}));
