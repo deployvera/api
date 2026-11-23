@@ -122,6 +122,7 @@ const buildFailure = deploymentFailureTemplate({
   deployment: { id: "deployment-1", name: "site <unsafe>" },
   panelUrl: "https://deployvera.com/clientarea/deployments/deployment-1",
   theme: "dark",
+  lang: "tr",
 });
 assert.match(buildFailure.text, /clientarea\/deployments\/deployment-1/);
 assert.match(buildFailure.html, /site &lt;unsafe&gt;/);
@@ -131,6 +132,7 @@ for (const failureKind of ["runtime", "health"]) {
   const failure = deploymentFailureTemplate({
     deployment: { id: "app", name: "site <unsafe>", failureKind },
     panelUrl: "https://deployvera.com/clientarea/deployments/app",
+    lang: "tr",
   });
   assert.match(failure.subject, failureKind === "runtime" ? /yeniden başlatma döngüsünde/ : /sağlık kontrolü/);
   assert.doesNotMatch(failure.subject, /Derleme başarısız/);
@@ -141,6 +143,7 @@ for (const failureKind of ["runtime", "health"]) {
 const complimentary = complimentaryExpiryTemplate({
   service: { id: "service-1", label: "Blog <unsafe>" },
   daysRemaining: 3,
+  lang: "tr",
   panelUrl: "https://deployvera.com/clientarea/services/service-1",
 });
 assert.equal(complimentary.subject, "Ücretsiz hizmetinizin süresi doluyor");
@@ -148,6 +151,7 @@ assert.match(complimentary.text, /3 gün sonra/);
 assert.match(complimentary.html, /Blog &lt;unsafe&gt;/);
 assert.doesNotMatch(complimentary.html, /Blog <unsafe>/);
 
+  lang: "tr",
   panelUrl: "https://deployvera.com/clientarea/services/service-1",
 });
 
@@ -191,23 +195,63 @@ console.log("German/French customer mail templates: ok");
   console.log("freemium upsell mail links: ok");
 }
 
+// ---- Dil tutarlılığı: her müşteri e-postası × tr/en/de/fr/zh ----
+// Etiket, konu, gövde, düğme aynı dilde olmalı; zh dışında CJK, tr dışında Türkçe harf,
+// de/fr gövdelerinde İngilizce anahtar sözcük bulunmamalı; bilinmeyen/boş dil → en.
 {
   const m = await import("./mailer.js");
+  const { normalizeMailLang } = await import("./mail-language.js");
   const HAN = /[一-鿿]/;
+  const TRCH = /[ğşıİĞŞ]/;
+  const EN_WORDS = /\b(the|your|you|and|please|account|reply|invoice|payment|password|click)\b/i;
   const invoice = { number: "DV-1", total: 100, currency: "TRY", subtotal: 80, tax_amount: 20, tax_rate: 20, id: 1 };
   const ticket = { id: 7, subject: "Konu" };
   const deployment = { name: "app", id: 1, status: "FAILED" };
+  const url = "https://x.test";
+  const kinds = (l) => ({
     otp: m.otpTemplate({ otp: "123456", minutes: 5, lang: l }),
+    reset: m.resetTemplate({ link: url, minutes: 30, lang: l }),
     pwChanged: m.passwordChangedTemplate({ lang: l }),
     pwChangedAdmin: m.passwordChangedTemplate({ lang: l, byAdmin: true }),
     agentPat: m.agentAccessGrantedTemplate({ lang: l, kind: "pat", label: "k" }),
     agentOauth: m.agentAccessGrantedTemplate({ lang: l, kind: "oauth", label: "a" }),
+    login: m.loginAlertTemplate({ name: "Ada", signedInAt: new Date(), ip: "1.1.1.1", userAgent: "UA", lang: l, securityUrl: url }),
+    invoice: m.invoiceTemplate({ invoice, lang: l, panelUrl: url }),
+    payment: m.paymentTemplate({ invoice, lang: l, panelUrl: url, hasAttachment: true }),
+    overdue: m.overdueTemplate({ invoice, lang: l, panelUrl: url }),
+    suspended: m.suspendedTemplate({ invoice, lang: l, panelUrl: url }),
+    ticket: m.ticketReplyTemplate({ ticket, reply: "ok", lang: l, panelUrl: url }),
+    onboarding: m.onboardingNudgeTemplate({ name: "Ada", lang: l, senderName: "Y" }),
+    freemium: m.freemiumUpsellTemplate({ name: "Ada", lang: l }),
+    runtimeSuspicion: m.runtimeProcessSuspicionTemplate({ name: "Ada", lang: l, deploymentName: "app", rule: "r" }),
+    firstDeploy: m.firstDeployReviewTemplate({ name: "Ada", lang: l, deploymentName: "app" }),
+    referral: m.referralInvitePromptTemplate({ name: "Ada", lang: l, referralCode: "c" }),
+    newsletterConfirm: m.newsletterConfirmTemplate({ lang: l, link: url }),
+    deployBuildFail: m.deploymentFailureTemplate({ deployment, panelUrl: url, lang: l }),
+    deployHealthFail: m.deploymentFailureTemplate({ deployment: { ...deployment, failureKind: "health" }, panelUrl: url, lang: l }),
+    deployLoopFail: m.deploymentFailureTemplate({ deployment: { ...deployment, failureKind: "runtime" }, panelUrl: url, lang: l }),
+    advisory: m.criticalSecurityAdvisoryTemplate({ lang: l }),
+    support: m.deploymentSupportTemplate({ deployment, subject: "s", message: "m", lang: l }),
   });
   for (const l of ["tr", "en", "de", "fr", "zh"]) {
+    for (const [kind, mail] of Object.entries(kinds(l))) {
+      const all = `${mail.subject}\n${mail.text}\n${html}`;
+      assert.ok(mail.subject && mail.text, `${kind}/${l}: boş çıktı`);
+      if (kind !== "onboarding") {
+        assert.ok(html.includes(`<html lang="${l}">`), `${kind}/${l}: html lang`);
       }
       if (l === "zh") assert.ok(HAN.test(mail.text), `${kind}/zh: gövde Çince olmalı`);
       else assert.ok(!HAN.test(all), `${kind}/${l}: Çince karakter bulunmamalı`);
+      if (l !== "tr") assert.ok(!TRCH.test(`${mail.subject}\n${mail.text}`), `${kind}/${l}: Türkçe metin sızdı`);
+      if (l === "de" || l === "fr") assert.ok(!EN_WORDS.test(`${mail.subject}\n${mail.text}`), `${kind}/${l}: İngilizce sözcük sızdı`);
     }
   }
+  // Tek düşme kuralı: bilinmeyen/boş dil → en (asla tr ya da zh değil)
+  for (const l of [undefined, null, "", "xx", "ja"]) {
+    assert.equal(normalizeMailLang(l), "en");
+    const otp = m.otpTemplate({ otp: "1", minutes: 5, lang: l });
+    assert.match(otp.subject, /verification code/);
   }
+  assert.equal(normalizeMailLang("ZH-cn"), "zh");
 }
+console.log("mailer language consistency ok (23 kinds x 5 languages)");

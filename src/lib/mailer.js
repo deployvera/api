@@ -3,6 +3,9 @@ import dotenv from "dotenv";
 import emailFeedbackStore from "./email-feedback-store.js";
 import { createGuardedSmtpSender, smtpDeliverySettings } from "./mail-delivery.js";
 import emailOutbox, { maskRecipient } from "./email-outbox.js";
+import { normalizeMailLang, recipientMailLang } from "./mail-language.js";
+
+const publicAppOrigin = () => PANEL;
 
 dotenv.config();
 
@@ -217,9 +220,12 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
       </table>`;
 }
 
+/**
+ */
   void theme;
 
   return `<!doctype html>
+<html lang="${normalizeMailLang(lang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -240,6 +246,7 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 
 /** Doğrulama kodu şablonu. Düz metin sürümü de gönderiliyor. Sınanabilsin diye dışa açık. */
 export function otpTemplate({ otp, minutes, lang, theme }) {
+  lang = normalizeMailLang(lang);
   const tr = lang !== "en";
 
     ? "DeployVera hesabınızı açmak için aşağıdaki kodu girin."
@@ -268,6 +275,8 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
  * Hata FIRLATIR: kod gönderilemediyse çağıran taraf bunu kullanıcıya
  * söylemeli. Sessizce yutulursa kullanıcı gelmeyecek bir kodu bekler.
  */
+export async function sendOtpMail({ to, otp, expiresInSeconds, lang, theme }) {
+  lang = await recipientMailLang(to, lang);
   const minutes = Math.max(1, Math.round(expiresInSeconds / 60));
   const { subject, text, html } = otpTemplate({ otp, minutes, lang, theme });
 
@@ -295,6 +304,7 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
 
 /** Şifre sıfırlama bağlantısı. Sınanabilsin diye dışa açık. */
 export function resetTemplate({ link, minutes, lang, theme }) {
+  lang = normalizeMailLang(lang);
   const tr = lang !== "en";
 
     ? "Aşağıdaki bağlantıdan yeni bir şifre belirleyebilirsiniz."
@@ -318,6 +328,8 @@ export function resetTemplate({ link, minutes, lang, theme }) {
 
 }
 
+export async function sendResetMail({ to, link, expiresInSeconds, lang, theme }) {
+  lang = await recipientMailLang(to, lang);
   const minutes = Math.max(1, Math.round(expiresInSeconds / 60));
   const { subject, text, html } = resetTemplate({ link, minutes, lang, theme });
 
@@ -351,6 +363,7 @@ export function resetTemplate({ link, minutes, lang, theme }) {
  * bilgilendirme değil GÜVENLİK uyarısı olarak yazıldı.
  */
 export function passwordChangedTemplate({ lang, theme, byAdmin }) {
+  lang = normalizeMailLang(lang);
   const tr = lang !== "en";
 
   const lead = byAdmin
@@ -374,6 +387,8 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
   return { subject: title, text, html };
 }
 
+export async function sendPasswordChangedMail({ to, lang, theme, byAdmin = false }) {
+  lang = await recipientMailLang(to, lang);
   const { subject, text, html } = passwordChangedTemplate({ lang, theme, byAdmin });
 
   if (undelivered("password_changed", to)) {
@@ -398,7 +413,35 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
  * haberi olmadan oluşturulan bir jetonu erken fark etmesini sağlar.
  */
 export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
+  lang = normalizeMailLang(lang);
   const oauth = kind === "oauth";
+  const C = {
+    tr: {
+      oauth: (l) => `"${l || "Bir uygulama"}" uygulamasına OAuth ile erişim izni verildi.`,
+      pat: (l) => `"${l || "Yeni anahtar"}" adlı kişisel erişim anahtarı oluşturuldu.`,
+    },
+    en: {
+      title: "A new agent access was added to your account",
+      oauth: (l) => `"${l || "An application"}" was granted OAuth access.`,
+      pat: (l) => `A personal access key named "${l || "new key"}" was created.`,
+    },
+    de: {
+      oauth: (l) => `„${l || "Eine Anwendung"}“ wurde OAuth-Zugriff gewährt.`,
+      pat: (l) => `Ein persönlicher Zugriffsschlüssel mit dem Namen „${l || "Neuer Schlüssel"}“ wurde erstellt.`,
+    },
+    fr: {
+      title: "Un nouvel accès d’agent a été ajouté à votre compte",
+      oauth: (l) => `« ${l || "Une application"} » a reçu un accès OAuth.`,
+      pat: (l) => `Une clé d’accès personnelle nommée « ${l || "Nouvelle clé"} » a été créée.`,
+    },
+    zh: {
+      oauth: (l) => `已授予“${l || "某个应用"}”OAuth 访问权限。`,
+      pat: (l) => `已创建名为“${l || "新密钥"}”的个人访问密钥。`,
+    },
+  }[lang];
+  const title = C.title;
+  const what = oauth ? C.oauth(label) : C.pat(label);
+  const warn = C.warn;
   const text = `${title}\n\n${what}\n\n${warn}\n`;
   const html = layout({
     theme,
@@ -409,6 +452,8 @@ export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
   return { subject: title, text, html };
 }
 
+export async function sendAgentAccessGrantedMail({ to, kind = "pat", label = "", lang, theme }) {
+  lang = await recipientMailLang(to, lang);
   const { subject, text, html } = agentAccessGrantedTemplate({ lang, theme, kind, label: String(label).slice(0, 80) });
   if (undelivered("agent_access", to)) {
     console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ajan erişimi bildirimi`);
@@ -420,6 +465,8 @@ export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
 }
 
 /** Başarılı yeni oturum bildirimi: hesap ele geçirmeyi erken fark ettirir. */
+export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, theme, securityUrl }) {
+  lang = normalizeMailLang(lang);
   const locale = lang === "de" ? "de-DE" : lang === "fr" ? "fr-FR" : lang === "zh" ? "zh-CN" : lang === "en" ? "en-US" : "tr-TR";
   const copy = lang === "zh"
     ? {
@@ -481,6 +528,7 @@ export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
   return { subject: copy.title, text, html };
 }
 
+  lang = await recipientMailLang(to, lang);
   const securityUrl = `${PANEL}/clientarea/settings`;
     name, signedInAt, ip, userAgent, lang, theme, securityUrl,
   });
@@ -768,6 +816,7 @@ const money = (amount, currency = "TRY") => {
 
 /** Yeni fatura bildirimi. */
 export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
+  lang = normalizeMailLang(lang);
   const tr = lang !== "en";
     ? "Hizmetiniz için fatura oluşturuldu. Ayrıntıları panelinizden görüntüleyebilirsiniz."
     : "An invoice was created for your service. You can view the details in your panel.");
@@ -786,6 +835,7 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
 
 /** Ödeme alındı bildirimi. */
 export function paymentTemplate({ invoice, lang, theme, panelUrl, hasAttachment = false }) {
+  lang = normalizeMailLang(lang);
   const tr = lang !== "en";
     ? "Ödemeniz onaylandı ve hizmetiniz etkinleştirildi. Teşekkür ederiz."
     : "Your payment is confirmed and your service is active. Thank you.");
@@ -811,6 +861,7 @@ export function paymentTemplate({ invoice, lang, theme, panelUrl, hasAttachment 
 
 /** Vadesi geçmiş, hâlâ ödenmemiş fatura hatırlatması. */
 export function overdueTemplate({ invoice, lang, theme, panelUrl }) {
+  lang = normalizeMailLang(lang);
   const tr = lang !== "en";
 
   const text = `${title}
@@ -833,6 +884,7 @@ ${panelUrl}
 }
 
 /** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
+  lang = normalizeMailLang(lang);
   const tr = lang !== "en";
     ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
     : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
@@ -863,6 +915,7 @@ ${panelUrl}
 const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://localhost:5173").replace(/\/+$/, "");
 
   const panelUrl = `${PANEL}/clientarea/invoices/${invoice.id ?? ""}`;
+  lang = await recipientMailLang(to, lang);
   const validAttachments = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
   const { subject, text, html } = template({
     invoice,
@@ -897,6 +950,7 @@ export const sendPaymentMail = (options) => sendInvoiceLike("invoice_paid", paym
 export const sendOverdueMail = (options) => sendInvoiceLike("invoice_overdue", overdueTemplate, options);
 export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended", suspendedTemplate, options);
 
+  lang = normalizeMailLang(lang);
   const text = `${copy.title}\n\n${copy.lead}\n\n${panelUrl}\n`;
   const html = layout({
     severity: "warning",
@@ -909,6 +963,7 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
   return { subject: copy.title, text, html };
 }
 
+  lang = await recipientMailLang(to, lang);
   const panelUrl = `${PANEL}/clientarea/services/${service.id}`;
   const { subject, text, html } = complimentaryExpiryTemplate({
   });
@@ -924,6 +979,7 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
 }
 
 /** Destek ekibi yanıt verdiğinde müşteriye gönderilen bildirim. */
+  lang = normalizeMailLang(lang);
   const tr = lang !== "en";
   const number = formatTicketNumber(ticket);
     ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
@@ -939,6 +995,7 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
   });
 }
 
+  lang = await recipientMailLang(to, lang);
   const panelUrl = `${PANEL}/clientarea/support/${ticket.id}`;
   if (undelivered("ticket_reply", to)) {
     console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
@@ -969,29 +1026,85 @@ export async function sendOnboardingNudgeMail({ userId, to, name, lang, senderNa
 }
 
 /** Başarısız build bildirimi. Build günlüğü sır içerebildiği için e-postaya konmaz. */
+export function deploymentFailureTemplate({ deployment, panelUrl, theme, lang }) {
+  lang = normalizeMailLang(lang);
+  const fallbackName = { tr: "Uygulama", en: "Application", de: "Anwendung", fr: "Application", zh: "应用" }[lang];
+  const name = String(deployment.name || fallbackName).replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
+  const health = deployment.failureKind === "health";
+  const C = {
+    tr: {
+      health: "Uygulama sağlık kontrolü başarısız", loop: "Uygulama yeniden başlatma döngüsünde", build: "Derleme başarısız",
+      leadHealth: `${name} uygulaması sağlık kontrolünü geçemedi.`, leadLoop: `${name} uygulaması başlarken kapanıyor ve tekrar tekrar yeniden başlatılıyor.`,
+      leadRuntime: "Uygulama şu anda erişilebilir olmayabilir. Başlangıç komutunu, çalışma ortamını ve konteyner loglarını panelde kontrol edin.",
+      leadBuild: `${name} uygulamasının derlemesi tamamlanamadı. Hata ayrıntılarını güvenli şekilde panelde inceleyebilirsiniz.`,
+    },
+    en: {
+      health: "Application health check failed", loop: "Application is in a restart loop", build: "Build failed",
+      leadHealth: `${name} failed its health check.`, leadLoop: `${name} exits on startup and is being restarted repeatedly.`,
+      leadRuntime: "The application may be unreachable right now. Check the start command, the runtime environment and the container logs in the panel.",
+      leadBuild: `The build for ${name} could not be completed. You can review the error details safely in the panel.`,
+      btnRuntime: "Open application details", btnBuild: "Open build details",
+    },
+    de: {
+      leadHealth: `${name} hat die Gesundheitsprüfung nicht bestanden.`, leadLoop: `${name} beendet sich beim Start und wird wiederholt neu gestartet.`,
+      leadRuntime: "Die Anwendung ist möglicherweise gerade nicht erreichbar. Prüfen Sie Startbefehl, Laufzeitumgebung und Container-Logs im Panel.",
+      leadBuild: `Der Build von ${name} konnte nicht abgeschlossen werden. Die Fehlerdetails können Sie sicher im Panel einsehen.`,
+      btnRuntime: "Anwendungsdetails öffnen", btnBuild: "Build-Details öffnen",
+    },
+    fr: {
+      leadRuntime: "L’application peut être inaccessible en ce moment. Vérifiez la commande de démarrage, l’environnement d’exécution et les journaux du conteneur dans le panneau.",
+      leadBuild: `Le build de ${name} n’a pas pu aboutir. Vous pouvez consulter les détails de l’erreur en toute sécurité dans le panneau.`,
+      btnRuntime: "Ouvrir les détails de l’application", btnBuild: "Ouvrir les détails du build",
+    },
+    zh: {
+      health: "应用健康检查失败", loop: "应用陷入重启循环", build: "构建失败",
+      leadHealth: `${name} 未通过健康检查。`, leadLoop: `${name} 启动时退出，并被反复重启。`,
+      leadRuntime: "应用当前可能无法访问。请在控制面板中检查启动命令、运行环境和容器日志。",
+      btnRuntime: "打开应用详情", btnBuild: "打开构建详情",
+    },
+  }[lang];
+  const lead = runtime ? `${health ? C.leadHealth : C.leadLoop} ${C.leadRuntime}` : C.leadBuild;
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({
     severity: "danger",
     theme,
+    lang,
     body: (c) => `
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      ${cta(panelUrl, `${escapeHtml(runtime ? C.btnRuntime : C.btnBuild)}`)}`,
   });
   return { subject, text, html };
 }
 
+export function criticalSecurityAdvisoryTemplate({ lang } = {}) {
+  lang = normalizeMailLang(lang);
   const panelUrl = `${PANEL}/clientarea`;
+  const C = {
+    de: { subject: "DeployVera-Sicherheitshinweis", kicker: "Servicehinweis", h: "Sicherheitsupdate", lead: "Für Ihr Konto liegt ein offener Sicherheitshinweis vor. Melden Sie sich im Panel an, um das betroffene Projekt und die Korrektur zu sehen.", btn: "Dashboard öffnen" },
+  }[lang];
+  const text = `${C.subject}\n\n${C.lead}\n\n${panelUrl}`;
   const html = layout({
     severity: "warning",
+    lang,
     serviceOnly: true,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 20px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(C.lead)}</p>
+      ${cta(panelUrl, escapeHtml(C.btn))}`,
   });
+  return { subject: C.subject, text, html };
 }
 
+export async function sendCriticalSecurityAdvisoryMail(to, lang) {
   if (undelivered("security_advisory", to)) return;
+  lang = await recipientMailLang(to, lang);
+  await sendTracked("security_advisory", { ...senderHeaders(), to, ...criticalSecurityAdvisoryTemplate({ lang }) });
 }
 
+export async function sendDeploymentFailureMail({ to, deployment, theme = "auto", lang }) {
   const panelUrl = `${PANEL}/clientarea/deployments/${deployment.id}`;
+  lang = await recipientMailLang(to, lang);
+  const { subject, text, html } = deploymentFailureTemplate({ deployment, panelUrl, theme, lang });
   if (undelivered("deployment_failure", to)) {
     console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
     return { delivered: false };
@@ -1083,17 +1196,34 @@ export const sendAdminOperationalErrorMail = (options) =>
   sendAdminNotification(adminOperationalErrorTemplate(options), "admin_operational_error");
 
 /** Yönetici dağıtım detayından müşteriye gönderilen teknik destek mesajı. */
+export function deploymentSupportTemplate({ deployment, subject, message, theme = "auto", lang }) {
+  lang = normalizeMailLang(lang);
+  const C = {
+    tr: { app: "Uygulama", hello: "Merhaba,", team: "DeployVera Teknik Destek", btn: "Dağıtım ayrıntılarını aç" },
+    en: { app: "Application", hello: "Hello,", team: "DeployVera Technical Support", btn: "Open deployment details" },
+    de: { app: "Anwendung", hello: "Guten Tag,", team: "DeployVera Technischer Support", btn: "Deployment-Details öffnen" },
+    fr: { app: "Application", hello: "Bonjour,", team: "Support technique DeployVera", btn: "Ouvrir les détails du déploiement" },
+  }[lang];
   const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
   const safeMessage = String(message).trim().slice(0, 4000);
+  const appName = String(deployment.name || C.app).replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const panelUrl = `${PANEL}/clientarea/deployments/${deployment.id}`;
+  const text = `${safeSubject}\n\n${C.hello}\n\n${safeMessage}\n\n${C.app}: ${appName}\n${panelUrl}\n\n${C.team}`;
   const html = layout({
     theme,
+    lang,
     body: (c) => `
+      <p class="nb-text" style="margin:0 0 8px;font-size:14px;color:${c.text};">${escapeHtml(C.hello)}</p>
+      <p class="nb-muted" style="margin:0 0 20px;font-size:13px;color:${c.muted};"><strong>${escapeHtml(C.app)}:</strong> ${escapeHtml(appName)}</p>
+      ${cta(panelUrl, escapeHtml(C.btn))}`,
   });
 
   return { subject: safeSubject, text, html };
 }
 
+export async function sendDeploymentSupportMail({ to, deployment, subject, message, theme = "auto", lang }) {
+  lang = await recipientMailLang(to, lang);
+  const { subject: safeSubject, text, html } = deploymentSupportTemplate({ deployment, subject, message, theme, lang });
   if (undelivered("deployment_support", to)) {
     console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${safeSubject}`);
     return { delivered: false };
@@ -1109,6 +1239,8 @@ export const sendAdminOperationalErrorMail = (options) =>
 }
 
 /** Hesap gerektirmeyen iletişim formu. Yanıt düğmesi doğrudan ziyaretçiye gider. */
+export function publicContactTemplate({ name, email, subject, message, lang }) {
+  lang = normalizeMailLang(lang);
   const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
   const text = `Gönderen: ${name} <${email}>\nDil: ${lang}\n\n${message}`;
   const html = layout({
@@ -1121,6 +1253,7 @@ export const sendAdminOperationalErrorMail = (options) =>
   return { subject: safeSubject, text, html };
 }
 
+export async function sendPublicContactMail({ name, email, subject, message, lang }) {
   if (!isConfigured()) throw new Error("SMTP_NOT_CONFIGURED");
   const { subject: safeSubject, text, html } = publicContactTemplate({ name, email, subject, message, lang });
   const info = await sendTracked("public_contact", {
@@ -1142,6 +1275,7 @@ const NEWSLETTER_FOOTER = {
 
 /** Newsletter / announcement. Plain-text paragraphs; HTML is always escaped. */
 export function newsletterTemplate({ lang, subject, body, unsubscribeUrl, theme }) {
+  lang = normalizeMailLang(lang);
   const footer = NEWSLETTER_FOOTER[lang] || NEWSLETTER_FOOTER.en;
   const paragraphs = String(body).split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
   const html = layout({
@@ -1175,6 +1309,7 @@ const CONFIRM_COPY = {
 
 /** Double opt-in confirmation mail. HTML is escaped; link is shown in plain text too. */
 export function newsletterConfirmTemplate({ lang, link, theme }) {
+  lang = normalizeMailLang(lang);
   const copy = CONFIRM_COPY[lang] || CONFIRM_COPY.en;
   const text = `${copy.title}\n\n${copy.lead}\n\n${link}\n\n${copy.expiry}\n${copy.ignore}\n`;
   const html = layout({
@@ -1190,6 +1325,8 @@ export function newsletterConfirmTemplate({ lang, link, theme }) {
   return { subject: copy.subject, text, html };
 }
 
+export async function sendNewsletterConfirmMail({ to, link, lang, theme }) {
+  lang = await recipientMailLang(to, lang);
   const mail = newsletterConfirmTemplate({ lang, link, theme });
   if (notConfigured("newsletter_confirm", to)) {
     console.log(`[mail] (gönderilmedi, SMTP yok) bülten onayı → ${maskRecipient(to)}`);
@@ -1204,6 +1341,7 @@ export function newsletterConfirmTemplate({ lang, link, theme }) {
   return { delivered: true, messageId: info.messageId };
 }
 
+  lang = normalizeMailLang(lang);
   const normalizedLang = UPSELL_LANGS.includes(String(lang || "").trim().toLowerCase()) ? String(lang).trim().toLowerCase() : "en";
   const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
   const orderUrl = upsellOrderUrl({ panel: PANEL, offer, lang: normalizedLang });
@@ -1232,6 +1370,7 @@ export async function sendFreemiumUpsellMail({ userId, to, name, lang = "en", st
 }
 
 export function runtimeProcessSuspicionTemplate({ name, lang = "en", deploymentName, rule }) {
+  lang = normalizeMailLang(lang);
   const normalizedLang = ["tr", "en", "de", "fr", "zh"].includes(String(lang || "").trim().toLowerCase())
     ? String(lang).trim().toLowerCase()
     : "en";
@@ -1282,6 +1421,7 @@ export async function sendRuntimeProcessSuspicionMail({ to, name, lang = "en", d
 }
 
 export function firstDeployReviewTemplate({ name, lang = "en", deploymentName = "" } = {}) {
+  lang = normalizeMailLang(lang);
   const normalizedLang = ["tr", "en", "de", "fr", "zh"].includes(String(lang).toLowerCase()) ? String(lang).toLowerCase() : "en";
   const safeName = String(name || "").trim();
   const safeApp = String(deploymentName || "").trim() || "DeployVera";
@@ -1323,6 +1463,7 @@ export async function sendFirstDeployReviewMail({ userId, to, name, lang = "en",
 }
 
 export function referralInvitePromptTemplate({ name, lang = "en", referralCode = "" } = {}) {
+  lang = normalizeMailLang(lang);
   const normalizedLang = ["tr", "en", "de", "fr", "zh"].includes(String(lang).toLowerCase()) ? String(lang).toLowerCase() : "en";
   const safeName = String(name || "").trim();
   const inviteUrl = `${publicAppOrigin()}/register?ref=${encodeURIComponent(referralCode)}`;

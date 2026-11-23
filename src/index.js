@@ -1,3 +1,4 @@
+import { normalizeMailLang } from "./lib/mail-language.js";
 import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
 import { shouldMailAdmin } from "./lib/admin-mail-policy.js";
 import { coolifyErrorResponse } from "./lib/coolify-error.js";
@@ -1040,6 +1041,7 @@ const newsletterSubscriptions = () => createSubscriptionService({
 // Çift onay: abonelik PENDING yazılır, posta sahibi bağlantıyı onaylayana kadar
 // kampanya almaz. Yanıt her durumda aynıdır (adres var/yok sızmaz).
   const email = String(req.body.email || "").trim().toLowerCase();
+  const lang = normalizeMailLang(req.body.lang);
 
   // Botların doldurduğu görünmez alan gerçek kayıt üretmez.
   if (String(req.body.website || "").trim()) {
@@ -1094,6 +1096,7 @@ router.post(
     const email = String(req.body.email || "").trim().toLowerCase();
     const subject = String(req.body.subject || "").trim();
     const message = String(req.body.message || "").trim();
+    const lang = normalizeMailLang(req.body.lang);
 
     // Görünmez alanı bot doldurursa posta üretmeden başarılı görünür.
     if (String(req.body.website || "").trim()) {
@@ -1141,6 +1144,7 @@ router.post(
   const legalAcceptance = internalMode() ? null : readLegalAcceptance(req, res, "REGISTER");
   if (!internalMode() && !legalAcceptance) return;
   const email = normalizeEmailAddress(rawEmail);
+  const lang = normalizeMailLang(req.body.lang);
 
   if (!isPracticalEmailAddress(email)) {
     return res.status(400).json({ status: "Invalid email", code: "EMAIL_INVALID" });
@@ -1624,6 +1628,7 @@ async function completeLogin(req, res, account, remember) {
     name: [account.name, account.surname].filter(Boolean).join(" ") || null,
     signedInAt: new Date(),
     ...device,
+    lang: req.body.lang,
     theme: req.body.theme,
   }).catch((error) => {
     console.warn(`[mail] giriş uyarısı gönderilemedi: ${error.message}`);
@@ -1988,22 +1993,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
-    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
-      projectName: String(req.body.projectName || "").trim(),
-      repoUrl: String(req.body.repoUrl || "").trim(),
-      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
-      targetLaunchDate: req.body.targetLaunchDate || null,
-    });
-    res.status(201).json({ status: "Design partner pilot started", ...result });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
     }
-    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
-    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
-    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
 
