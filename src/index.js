@@ -2051,12 +2051,9 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-});
 
   }
 
-// Ağır raporlar: veritabanında onlarca saniye sürüyor; 5 dk önbellek + tek uçuş (src/lib/report-cache.js).
-// ?fresh=1 elle yenileme içindir.
 });
 
   try {
@@ -2065,6 +2062,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    });
   } catch (error) {
   }
 });
@@ -2073,8 +2071,19 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 
 
+});
 
+  try {
+});
 
+  try {
+});
+
+  try {
+});
+
+  }
+});
 
 
 // ------------------------------------------------------ katalog ve hizmetler ---
@@ -2104,10 +2113,13 @@ router.get("/plans", async (req, res) => {
       founderOfferStatus(),
       getPaddleFounderOffer().catch(() => null),
     ]);
+    // Kurucu indirimi kapalıyken (Paddle'da pasif/checkout'a kapalı) kontenjan ve yüzde 0 döner.
     const founderOffer = paddleFounderOffer?.source === "paddle"
       ? {
           total: paddleFounderOffer.total,
           claimed: paddleFounderOffer.claimed,
+          remaining: paddleFounderOffer.active ? paddleFounderOffer.remaining : 0,
+          discount_percent: paddleFounderOffer.active ? String(paddleFounderOffer.discountPercent) : "0",
         }
       : dbFounderOffer;
     res.json({ status: "ok", plans, founderOffer });
