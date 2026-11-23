@@ -206,8 +206,11 @@ test("rollback and cancel_build call the right routes", async () => {
   const { call, calls } = await connect(() => res(200, { deployment: { status: "QUEUED" } }));
   await call("rollback", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildone01" });
   await call("cancel_build", { project_id: "11111111-1111-4111-8111-111111111111", build_id: "buildtwo02" });
+  await call("rollback", { project_id: "11111111-1111-4111-8111-111111111111" });
   assert.equal(calls[0].path, "/deployments/11111111-1111-4111-8111-111111111111/builds/buildone01/rollback");
   assert.equal(calls[1].path, "/deployments/11111111-1111-4111-8111-111111111111/builds/buildtwo02/cancel");
+  // No build_id = the previous known-good build, resolved by the API.
+  assert.equal(calls[2].path, "/deployments/11111111-1111-4111-8111-111111111111/builds/previous/rollback");
 });
 
 test("tool annotations", async () => {

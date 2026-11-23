@@ -126,6 +126,7 @@ export function describeAction(kind, params, projectName, extra = {}) {
     set_env: `${names.join(", ") || "Ortam değişkeni"} ortam değişkeni yazılacak (değer gösterilmez)`,
     set_env_bulk: `${names.join(", ") || "Ortam değişkenleri"}${more} ortam değişkenleri yazılacak (değerler gösterilmez)`,
     apply_env: "Uygulama yeniden başlatılarak ortam değişkenleri uygulanacak",
+    rollback: String(params.buildId).toLowerCase() === "previous" ? "Önceki başarılı sürüme geri dönülecek" : `Build ${short(params.buildId)} sürümüne geri dönülecek`,
     delete_env: `${envName || short(params.envUuid)} ortam değişkeni silinecek`,
     deploy: "Yeni bir dağıtım başlatılacak",
     deploy_commit: `Commit ${String(params.sha || "").slice(0, 7)} dağıtılacak`,

@@ -77,6 +77,7 @@ claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
 | `set_env_vars` | env | Bulk set `{KEY: value}`; optional `build_time`, `apply` (restart), `approval_id`. Overwriting an existing variable needs approval. Values are never echoed |
 | `delete_env_var` | env | Delete by key; always needs approval, optional `approval_id` |
 | `deploy` | deploy | Deploy the branch head, or a specific `commit_sha`; returns the build id; optional `approval_id` |
+| `rollback` | deploy | Redeploy the retained image of the previous successful build (default) or of a chosen earlier build via `build_id`, without a rebuild; always needs approval, optional `approval_id` |
 | `cancel_build` | deploy | Cancel a queued or running build |
 | `create_project` | deploy | Create a project in one of your own services from a Git repository (`service_id`, `repo_url`, `source`, `branch`; optional `name`, `port`, `build_method`, `root_directory`); always needs approval. No env values: use `set_env_vars` afterwards |
 | `start_domain_verification` | deploy | Returns the DNS records (TXT ownership challenge plus CNAME/A) the user must create for a custom domain; changes no routing, no approval |

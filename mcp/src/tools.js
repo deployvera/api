@@ -558,9 +558,13 @@ function tailLines(text, n) {
   });
 
   tool("rollback", {
+    title: "Roll back to the previous known-good build",
     description:
+      "Redeploys the stored image of the previous successful build (the one before the live version) without rebuilding, replacing the live version with zero downtime. Omit build_id to use that default; pass a build_id from the build history to pick another build whose image is still stored. Fails with ROLLBACK_IMAGE_UNAVAILABLE when that image is no longer stored. Requires the user's approval in the browser: without an approved approval_id it returns an approval link and approval_id instead of rolling back.",
+    inputSchema: { project_id: projectId, build_id: buildId.optional().describe("Optional. Build id from the build history; omit for the previous successful build."), approval_id: approvalId },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   }, async ({ project_id, build_id, approval_id }) => {
+    const res = await client.post(`/deployments/${enc(project_id)}/builds/${enc(build_id || "previous")}/rollback`, {}, approvalHeaders(approval_id));
     return ok({ triggered: true, project_status: res.deployment?.status ?? null, next: "Call get_build with wait_seconds=120 (no build_id) to follow the rollback." });
   });
 

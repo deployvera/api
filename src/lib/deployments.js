@@ -65,6 +65,7 @@ import { isNoopStatusChange } from "./status-noop.js";
 import { createStableSyncGate } from "./monitor-sync-gate.js";
 import { abuseFlaggedForAdminMail, CONTAINED_ERROR_RE } from "./abuse-signals/process-signatures.js";
 import { createCommitStatusCache } from "./commit-status-cache.js";
+import { commitMatches, selectRollbackOptions, ROLLBACK_PREVIOUS, previousKnownGoodBuild } from "./rollback-target.js";
 import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
 
 /**
@@ -500,6 +501,7 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
+async function ensureProject(userId, service) {
 
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
@@ -2919,6 +2921,7 @@ export async function syncStatus(userId, deploymentId) {
   const evidence = releaseEvidence(list);
   // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
   if (!isService) void captureTerminalBuilds(deployment, list);
+  if (!isService && latest) await withUser(userId, tx => tx`
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
   `);
@@ -3328,6 +3331,7 @@ export async function listBuilds(userId, deploymentId, page = {}) {
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
 }
 
+export { selectRollbackOptions };
 
 export async function listRollbackOptions(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
@@ -3600,6 +3604,17 @@ export async function rollbackBuild(userId, deploymentId, buildId) {
 
   const listedRaw = await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
   const listed = Array.isArray(listedRaw) ? listedRaw : (listedRaw?.deployments ?? []);
+  // "previous" = yayındaki sürümden önceki bilinen-iyi sürüm; kimlik, aşağıdaki doğrulamalara girmeden önce çözülür.
+  if (String(buildId).toLowerCase() === ROLLBACK_PREVIOUS) {
+    const previous = previousKnownGoodBuild(await listRollbackOptions(userId, deploymentId), listed);
+    if (!previous) {
+      throw new DeployError(
+        "ROLLBACK_IMAGE_UNAVAILABLE",
+        "Geri dönülecek önceki başarılı sürüm sunucuda tutulmuyor",
+      );
+    }
+    buildId = previous.buildId;
+  }
   const listedBuild = listed.find((entry) => entry.deployment_uuid === buildId);
   if (!listedBuild) throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
 
