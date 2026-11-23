@@ -116,6 +116,8 @@ async function loadDefaultDeps() {
  * - Aktif Coolify build'leri iptal edilir, auto_deploy kapatılır, genel alan adı/port/erişim
  *   PRIVATE yapılarak kaldırılır ve konteyner/kaynak durdurulur (kendi kendine başlamaz).
  * - Sahip olunan aktif hizmetler SUSPENDED yapılır; diğer dağıtım ve veritabanları durdurulur.
+ * Kademeli askı: PHISHING/OBFUSCATED/MINING/ATTACK/REMOTE_AGENT ve diğer her kod (bilinmeyen dahil) hep tam askı.
+ * Yalnız izinli üç kod (proxy/tünel, kumar; risk-severity.js) güvenilir hesapta (account-trust.js) ve 30 günde ilk bulguysa YALNIZ
  * tetikleyen dağıtımı durdurur; hesap ACTIVE kalır, oturumlar korunur, sahibe bildirim düşer. Güven kontrolü
  * hata verirse, ikinci bulguda ya da dağıtım durdurulamazsa tam askıya düşülür (fail closed).
  */
