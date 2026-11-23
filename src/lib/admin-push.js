@@ -108,4 +108,7 @@ export function scheduleAdminPush() {
   const run = async () => { if (running) return; running = true;
     try { await deliverPushQueue(); } catch { console.error("[admin-push] queue unavailable"); } finally { running = false; } };
   void run();
+  // Kuyruk sahibin telefonuna giden bildirimleri taşır; 30 sn gecikme yeterli ve boştayken DB'yi 3 kat az yorar.
+  const intervalMs = Math.max(10_000, Number(process.env.ADMIN_PUSH_INTERVAL_MS) || 30_000);
+  setInterval(() => void run(), intervalMs).unref();
 }

@@ -54,4 +54,7 @@ export function scheduleCriticalSecurityMail() {
   }
 
   void tick();
+  // Kritik güvenlik postası dakika hassasiyeti gerektirmez; 5 dk bekleme yeterli.
+  const intervalMs = Math.max(60_000, Number(process.env.SECURITY_ADVISORY_INTERVAL_MS) || 5 * 60_000);
+  setInterval(tick, intervalMs).unref();
 }

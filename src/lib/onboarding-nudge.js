@@ -7,6 +7,8 @@ const DEFAULT_DELAY_MINUTES = 15;
 const MIN_DELAY_MINUTES = 5;
 const MAX_DELAY_MINUTES = 24 * 60;
 const MAX_SENDER_NAME_LENGTH = 40;
+// Bekleme süresi >= 5 dk olduğundan 5 dk'lık tur en çok 5 dk ek gecikme demektir.
+const TICK_INTERVAL_MS = Math.max(60_000, Number(process.env.ONBOARDING_NUDGE_TICK_MS) || 5 * 60_000);
 
 /**
  * Kişisel karşılama notu kurucunun adıyla gider (sahip onayı: 2026-11-11).
