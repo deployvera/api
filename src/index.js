@@ -164,6 +164,7 @@ import {
 import { getDeploymentSecurity } from "./lib/image-scan.js";
 import { startFirstBuild } from "./lib/first-build.js";
 import { unlockAfterAccountReauth } from "./lib/account-reauth-unlock.js";
+import { sweepSuspendedAccountResources } from "./lib/suspended-resource-sweeper.js";
 import { inspectRepository, repositoryBranches } from "./lib/repository-inspection.js";
 import { composeDeploymentsEnabled, ComposeRejectedError } from "./lib/compose-guard.js";
 import { COMPOSE_LIMITS } from "./lib/compose-validator.js";
@@ -2003,13 +2004,11 @@ router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", 
     assertPurchaseProfileComplete(purchaseProfile);
     const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
       projectName: String(req.body.projectName || "").trim(),
-      repoUrl: String(req.body.repoUrl || "").trim(),
-      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
-      targetLaunchDate: req.body.targetLaunchDate || null,
+    });
   } catch (error) {
+    }
   }
 });
-
 
 
 
@@ -4440,6 +4439,31 @@ const DEPLOYMENT_RISK_SCAN_INTERVAL_MS = Number.isFinite(deploymentRiskScanInter
   ? Math.max(60 * 60 * 1000, deploymentRiskScanInterval)
   : 6 * 60 * 60 * 1000;
 
+// Askıdaki/engellenmiş hesapların kaynakları (uygulama, Compose, veritabanı) Coolify'da çalışıyorsa durdurulur.
+const SUSPENDED_SWEEP_INTERVAL_MS = Math.max(2 * 60 * 1000, Number(process.env.SUSPENDED_RESOURCE_SWEEP_INTERVAL_MS) || 10 * 60 * 1000);
+function scheduleSuspendedResourceSweep() {
+  if (process.env.SUSPENDED_RESOURCE_SWEEP_ENABLED === "false") return;
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runExclusiveTick(redisClient, "suspended-resource-sweep", SUSPENDED_SWEEP_INTERVAL_MS, async () => {
+        const result = await sweepSuspendedAccountResources();
+        if (result.running || result.failed.length || result.unavailable) {
+          console.warn(`[suspension-sweep] checked=${result.checked} running=${result.running} stopped=${result.stopped} failed=${result.failed.length} unavailable=${result.unavailable}`);
+        }
+      });
+    } catch (error) {
+      console.error(`[suspension-sweep] tur başarısız: ${error.message}`);
+    } finally {
+      running = false;
+    }
+  };
+  void run();
+  setInterval(() => void run(), SUSPENDED_SWEEP_INTERVAL_MS).unref();
+}
+
 function scheduleDeploymentRiskMonitor() {
   if (!DEPLOYMENT_RISK_SCAN_ENABLED) {
     console.log("[deployment-risk] periyodik tarama kapalı (DEPLOYMENT_RISK_SCAN_ENABLED=false)");
@@ -4691,6 +4715,7 @@ app.use((error, _req, res, next) => {
   adminPush.scheduleAdminPush();
   scheduleDeploymentMonitor();
   scheduleDeploymentRiskMonitor();
+  scheduleSuspendedResourceSweep();
   scheduleDeploymentResourceReconciler();
   scheduleAutoDeployRecovery();
 });

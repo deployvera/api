@@ -47,6 +47,7 @@ async function loadDefaultDeps() {
     stopDeployments: stopAllForService,
     stopAccountDeployments: stopAllForAccount,
     stopDatabases: stopAllManagedDatabasesForService,
+    sweepAccount: async (userId) => (await import("./suspended-resource-sweeper.js")).sweepSuspendedAccountResources({ userId }),
     listAccountDeployments: (userId) => sql`SELECT id, user_id, service_id FROM admin_list_account_deployments(${userId}::uuid)`,
     getDeploymentMetadata: async (userId, deploymentId) => {
       const [row] = await withUser(userId, (tx) => tx`
@@ -271,6 +272,12 @@ export function createDeploymentRiskContainment(overrides = {}) {
         stopDeployments: deps.stopDeployments,
         stopAccountDeployments: deps.stopAccountDeployments,
         stopDatabases: deps.stopDatabases,
+        sweepAccount: deps.sweepAccount && (async (id) => {
+          const sweep = await deps.sweepAccount(id);
+          summary.sweptResources = sweep?.stopped ?? 0;
+          for (const failure of sweep?.failed ?? []) summary.failedStops.push(`${failure.kind}:${failure.id}`);
+          return sweep;
+        }),
         logger,
       });
     } catch (error) {

@@ -18,6 +18,7 @@ export function listActiveOwnedServices(withUser, userId) {
  * askıda olanla ayırt edilemez, yönetici gerekenleri tek tek açar.
  * Durdurma Coolify'a ulaşamazsa durum değişikliği yine kalır.
  *
+ * deps: { listServices, setServiceStatus, stopDeployments, stopDatabases, stopAccountDeployments?, sweepAccount?, logger }
  */
 export async function suspendServicesForUser(userId, userStatus, deps) {
   if (!CASCADE_USER_STATUSES.has(userStatus)) return [];
@@ -46,6 +47,16 @@ export async function suspendServicesForUser(userId, userStatus, deps) {
       await deps.stopAccountDeployments(userId);
     } catch (error) {
       logger.warn(`[admin] hesap dağıtımları durdurulamadı (${userId}): ${error?.message ?? error}`);
+    }
+  }
+  // Kayıtlı duruma güvenmeden Coolify'daki gerçek duruma bakıp kalan çalışan kaynakları (zaten askıdaki hizmetin
+  // veritabanı, STOPPED/FAILED görünüp yeniden başlayan konteyner, Compose servisi) durdurur (db/188).
+  if (deps.sweepAccount) {
+    try {
+      const sweep = await deps.sweepAccount(userId);
+      if (sweep?.failed?.length) logger.warn(`[admin] askıdaki hesabın ${sweep.failed.length} kaynağı durdurulamadı (${userId})`);
+    } catch (error) {
+      logger.warn(`[admin] askıdaki hesabın kaynak taraması başarısız (${userId}): ${error?.message ?? error}`);
     }
   }
   return suspended;

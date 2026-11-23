@@ -1160,6 +1160,7 @@ function describeRiskContainment(containment) {
     `${serviceCount} hizmet askıya alındı`,
     `${stoppedCount} dağıtım durdurulup dış erişimi kapatıldı`,
   ];
+  if (Number(containment.sweptResources) > 0) parts.push(`${containment.sweptResources} ek kaynak (veritabanı/Compose) durduruldu`);
   if (failedCount > 0) parts.push(`${failedCount} konteyner durdurulamadı (acil kontrol gerekir)`);
   return parts.join(" · ");
 }
