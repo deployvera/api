@@ -541,3 +541,15 @@ export async function managedDatabaseLogs(userId, id, lines) {
     throw new ManagedDatabaseError("DATABASE_BACKEND_UNAVAILABLE", "Database logs unavailable");
   }
 }
+
+import { createTicket } from "./tickets.js";
+
+const BACKUP_CODES = ["DATABASE_NOT_FOUND", "DATABASE_CONNECTION_PENDING", "BACKUP_ENGINE_UNSUPPORTED",
+
+    if (BACKUP_CODES.includes(error.code)) throw new ManagedDatabaseError(error.code, error.message);
+    console.warn(`[database] backup unavailable (${id}): ${error.message}`);
+    throw new ManagedDatabaseError("DATABASE_BACKEND_UNAVAILABLE", "Database backups unavailable");
+  }
+}
+
+}));

@@ -533,6 +533,12 @@ export function createManagedDatabase(input) {
 }
 
 export const getManagedDatabase = (uuid) => request(`/databases/${uuid}`);
+export const listDatabaseBackups = (uuid) => request(`/databases/${uuid}/backups`, { timeoutMs: 30_000 });
+export const createDatabaseBackup = (uuid, body) =>
+  request(`/databases/${uuid}/backups`, { method: "POST", body, timeoutMs: 30_000 });
+export const listDatabaseBackupExecutions = (uuid, backupUuid) =>
+  request(`/databases/${uuid}/backups/${backupUuid}/executions`, { timeoutMs: 30_000 });
+
 export const listManagedDatabaseResources = () => request("/databases");
 export const setManagedDatabaseResourceLimits = (
   uuid,

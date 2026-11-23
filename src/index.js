@@ -232,6 +232,9 @@ import {
   removeAllManagedDatabasesForService,
   stopAllManagedDatabasesForService,
   ManagedDatabaseError,
+  managedDatabaseBackups,
+  enableManagedDatabaseBackup,
+  requestManagedDatabaseRestore,
 } from "./lib/managed-databases.js";
 import { databaseSessionTool } from "./lib/managed-database.js";
 
@@ -2860,6 +2863,25 @@ router.get("/managed-databases/:id/logs", requireAuth, requirePrivilegedAccountU
   requireAccountReauth, rateLimit({ name: "database-log-read", max: 60, windowSeconds: 600, keyFrom: (req) => req.user.id }), async (req, res) => {
     res.set("Cache-Control", "no-store");
     try { res.json({ status: "ok", ...(await managedDatabaseLogs(resourceUserId(req), req.params.id, req.query.lines)) }); }
+    catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+
+router.get("/managed-databases/:id/backups", requireAuth, requirePrivilegedAccountUnlock,
+  rateLimit({ name: "database-backup-read", max: 60, windowSeconds: 600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try { res.json({ status: "ok", ...(await managedDatabaseBackups(resourceUserId(req), req.params.id)) }); }
+    catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+
+router.post("/managed-databases/:id/backups", requireAuth, requirePrivilegedAccountUnlock,
+  rateLimit({ name: "database-backup-write", max: 10, windowSeconds: 600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    try { res.status(201).json({ status: "ok", backup: await enableManagedDatabaseBackup(resourceUserId(req), req.params.id, req.body) }); }
+    catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+
+router.post("/managed-databases/:id/restore-request", requireAuth, requirePrivilegedAccountUnlock,
+  rateLimit({ name: "database-restore-request", max: 5, windowSeconds: 3600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    try { await requestManagedDatabaseRestore(resourceUserId(req), req.params.id, req.body); res.status(202).json({ status: "ok" }); }
     catch (error) { managedDatabaseErrorResponse(res, error); }
   });
 
