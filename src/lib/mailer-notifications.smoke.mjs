@@ -190,3 +190,24 @@ console.log("German/French customer mail templates: ok");
   }
   console.log("freemium upsell mail links: ok");
 }
+
+{
+  const m = await import("./mailer.js");
+  const HAN = /[一-鿿]/;
+  const invoice = { number: "DV-1", total: 100, currency: "TRY", subtotal: 80, tax_amount: 20, tax_rate: 20, id: 1 };
+  const ticket = { id: 7, subject: "Konu" };
+  const deployment = { name: "app", id: 1, status: "FAILED" };
+    otp: m.otpTemplate({ otp: "123456", minutes: 5, lang: l }),
+    pwChanged: m.passwordChangedTemplate({ lang: l }),
+    pwChangedAdmin: m.passwordChangedTemplate({ lang: l, byAdmin: true }),
+    agentPat: m.agentAccessGrantedTemplate({ lang: l, kind: "pat", label: "k" }),
+    agentOauth: m.agentAccessGrantedTemplate({ lang: l, kind: "oauth", label: "a" }),
+  });
+  for (const l of ["tr", "en", "de", "fr", "zh"]) {
+      }
+      if (l === "zh") assert.ok(HAN.test(mail.text), `${kind}/zh: gövde Çince olmalı`);
+      else assert.ok(!HAN.test(all), `${kind}/${l}: Çince karakter bulunmamalı`);
+    }
+  }
+  }
+}

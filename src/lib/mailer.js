@@ -829,12 +829,14 @@ ${panelUrl}
       ${invoiceRows(c, invoice, lang)}
   });
 
+  return { subject: (lang === "zh" ? `已逾期：${invoice.number}` : lang === "de" ? `Überfällig: ${invoice.number}` : lang === "fr" ? `Échéance dépassée : ${invoice.number}` : tr ? `Vade geçti: ${invoice.number}` : `Overdue: ${invoice.number}`), text, html };
 }
 
 /** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
   const tr = lang !== "en";
     ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
     : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
+  const button = lang === "zh" ? "支付发票" : (lang === "de" ? "Rechnung bezahlen" : lang === "fr" ? "Payer la facture" : tr ? "Faturayı öde" : "Pay invoice");
 
   const text = `${title}
 
@@ -926,6 +928,7 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
   const number = formatTicketNumber(ticket);
     ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
     : `DeployVera replied to your ticket ${number}, “${ticket.subject}”.`);
+  const button = lang === "zh" ? "查看回复" : (lang === "de" ? "Antwort anzeigen" : lang === "fr" ? "Voir la réponse" : tr ? "Yanıtı görüntüle" : "View reply");
   const text = `${title}\n\n${lead}\n\n${reply}\n\n${panelUrl}\n`;
   const html = layout({
     theme,
