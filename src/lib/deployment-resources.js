@@ -7,7 +7,27 @@ export const FREE_PLAN_ID = "container-free";
 export const BUILD_LIMIT_ENV_KEYS = Object.freeze(["DEPLOYVERA_BUILD_MEMORY", "DEPLOYVERA_BUILD_CPUS"]);
 const BUILD_LIMIT_VALUE = { memory: /^[1-9][0-9]{0,5}[mg]$/i, cpus: /^[0-9]{1,2}(?:\.[0-9]{1,2})?$/ };
 
+/** Ücretli paketlerin derleme CPU tavanı (çekirdek). Bilinmeyen/yeni paket sınırsız kalır (Coolify yaması varsayılanı). */
+
+function paidBuildCpus(planId, env) {
+  let table = PAID_BUILD_CPUS_DEFAULT;
+  try {
+    const parsed = JSON.parse(env.PAID_BUILD_CPUS_JSON || "null");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) table = { ...table, ...parsed };
+  } catch { /* geçersiz JSON: varsayılanlar */ }
+  const value = table[planId];
+  return Object.hasOwn(table, planId) && BUILD_LIMIT_VALUE.cpus.test(String(value)) && Number(value) > 0 ? String(value) : null;
+}
+
+/**
+ * `container-free`: 2g / 1 CPU. Ücretli bilinen paketler: yalnız CPU tavanı (bellek 8g yama varsayılanı, değişken yok).
+ * Bilinmeyen paket: null (sınır yok). Fiyatı 0 olan ücretli/hediye hizmetler paket kimliğine göre sınırlanır.
+ */
 export function buildLimitsForService(service, env = process.env) {
+  if (service?.plan_id !== FREE_PLAN_ID) {
+    const cpus = paidBuildCpus(service?.plan_id, env);
+    return cpus ? { memory: null, cpus } : null;
+  }
   const memory = BUILD_LIMIT_VALUE.memory.test(env.FREE_BUILD_MEMORY || "") ? env.FREE_BUILD_MEMORY : "2g";
   const cpus = BUILD_LIMIT_VALUE.cpus.test(env.FREE_BUILD_CPUS || "") && Number(env.FREE_BUILD_CPUS) > 0 ? env.FREE_BUILD_CPUS : "1";
   return { memory, cpus };

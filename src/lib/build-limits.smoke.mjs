@@ -15,11 +15,17 @@ import {
 // --- Saf plan eşlemesi -------------------------------------------------------
 const base = { id: "01234567-89ab-4def-8123-456789abcdef", cpu_limit: 1, memory_mb: 1024, disk_gb: 5 };
 assert.deepEqual(buildLimitsForService({ ...base, plan_id: FREE_PLAN_ID }), { memory: "2g", cpus: "1" });
+  assert.deepEqual(buildLimitsForService({ ...base, plan_id: plan }), { memory: null, cpus }, plan);
 }
+for (const plan of ["container-future", undefined, "__proto__", "constructor"]) assert.equal(buildLimitsForService({ ...base, plan_id: plan }), null, String(plan));
+assert.deepEqual(buildLimitsForService({ plan_id: "container-pro" }, { PAID_BUILD_CPUS_JSON: '{"container-pro":"6","container-future":"2.5","container-basic":"x"}' }), { memory: null, cpus: "6" });
+assert.deepEqual(buildLimitsForService({ plan_id: "container-future" }, { PAID_BUILD_CPUS_JSON: '{"container-future":"2.5"}' }), { memory: null, cpus: "2.5" });
+assert.deepEqual(buildLimitsForService({ plan_id: "container-basic" }, { PAID_BUILD_CPUS_JSON: '{"container-basic":"x"}' }), null);
 // Fiyatı 0 olan ücretli/hediye hizmet ve deneme ücretsiz sayılmaz (canlıda container-pro 0.00 hizmetleri var).
 assert.deepEqual(buildLimitsForService({ plan_id: FREE_PLAN_ID }, { FREE_BUILD_MEMORY: "1536m", FREE_BUILD_CPUS: "0.5" }), { memory: "1536m", cpus: "0.5" });
 assert.deepEqual(buildLimitsForService({ plan_id: FREE_PLAN_ID }, { FREE_BUILD_MEMORY: "2g; id", FREE_BUILD_CPUS: "0" }), { memory: "2g", cpus: "1" });
 assert.deepEqual(deploymentResourceShare({ ...base, plan_id: FREE_PLAN_ID }, 1).buildLimits, { memory: "2g", cpus: "1" });
+assert.ok(!("buildLimits" in deploymentResourceShare({ ...base, plan_id: "container-future" }, 1)));
 assert.deepEqual([...BUILD_LIMIT_ENV_KEYS], ["DEPLOYVERA_BUILD_MEMORY", "DEPLOYVERA_BUILD_CPUS"]);
 
 // --- Coolify env eşitleme ----------------------------------------------------
@@ -80,6 +86,11 @@ assert.deepEqual(store.get("app").map((e) => e.key), ["NODE_ENV"]);
 calls.length = 0;
 assert.deepEqual(await coolify.syncBuildLimitEnvs("app", null), []);
 assert.ok(calls.every((c) => c.method === "GET"));
+// Ücretli: yalnız CPU yazılır, bellek değişkeni (varsa) silinir.
+const paid = { memory: null, cpus: "4" };
+assert.deepEqual(await coolify.syncBuildLimitEnvs("app", paid), ["DEPLOYVERA_BUILD_CPUS"]);
+assert.deepEqual(live("app").filter((e) => e[0] !== "NODE_ENV"), [["DEPLOYVERA_BUILD_CPUS", "4", false, false]]);
+assert.deepEqual(await coolify.syncBuildLimitEnvs("app", paid), []);
 // Düşüş (paid -> free) geri yazar.
 assert.deepEqual(await coolify.syncBuildLimitEnvs("app", free), ["DEPLOYVERA_BUILD_MEMORY", "DEPLOYVERA_BUILD_CPUS"]);
 
