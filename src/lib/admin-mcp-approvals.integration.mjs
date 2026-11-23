@@ -11,12 +11,20 @@ const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_
   user: process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD, onnotice: () => {} });
 
 const calls = [];
+const offerMails = [];
+let offerFailUser = null;
+let offerRejectAll = false;
 let failNext = false;
 const actions = {
   redeploy: async (userId, id) => { calls.push(["redeploy", userId, id]); if (failNext) { failNext = false; throw new Error("boom"); } return { status: "QUEUED" }; },
   restart: async (userId, id) => { calls.push(["restart", userId, id]); return { status: "BUILDING" }; },
   cancelBuild: async (userId, id, buildId) => { calls.push(["cancelBuild", userId, id, buildId]); return { status: "STOPPED" }; },
   replyTicket: async (adminId, id, message) => { calls.push(["replyTicket", adminId, id, message]); return { status: "WAITING_CUSTOMER" }; },
+  sendUpgradeOfferMail: async (args) => {
+    offerMails.push(args);
+    if (args.userId === offerFailUser) return Promise.reject(new Error("smtp boom to someone@example.test"));
+    if (offerRejectAll) return "rejected";
+  },
   buildStatus: async (_app, buildId) => (buildId === "bld-running" ? "in_progress" : buildId === "bld-done" ? "finished" : null),
 };
 const data = createRealData({ sql: owner, actions, log: () => {} });
@@ -144,11 +152,109 @@ try {
   for (let i = 0; i < 20; i++) await data.reply_ticket({ ticket_id: ticket.id, message: `m${i}` });
   assert.equal(await refusal(() => data.reply_ticket({ ticket_id: ticket.id, message: "one too many" })), "TOO_MANY_PENDING");
 
+  // 11) send_upgrade_offer: uygunluk (findTarget + gönderim anı), tekilleştirme, adres sızıntısı yok
+  await owner`UPDATE admin_mcp_approvals SET status = 'denied' WHERE status = 'pending'`;
+  const mkc = async (tag, extra = {}) => {
+    const email = `offer-${tag}-${crypto.randomUUID()}@example.test`;
+    const [u] = await owner`INSERT INTO users (email, password, name, country, role, status, email_verified)
+      VALUES (${email}, 'x', ${`Name${tag}`}, ${extra.country ?? "Turkey"}, 'user', ${extra.status ?? "ACTIVE"}, ${extra.verified ?? true}) RETURNING id`;
+    created.users.push(u.id);
+    const [free] = await owner`SELECT id FROM plans WHERE id = 'container-free'`;
+    const [s] = await owner`INSERT INTO services(user_id, plan_id, unit_price, status, app_quota) VALUES (${u.id}, ${extra.plan ?? free.id}, 0, ${extra.serviceStatus ?? "ACTIVE"}, 1) RETURNING id`;
+    const [d] = await owner`INSERT INTO deployments(user_id, service_id, name, status) VALUES (${u.id}, ${s.id}, ${`proj-${tag}`}, 'LIVE') RETURNING id`;
+    return { id: u.id, email, serviceId: s.id, depId: d.id };
+  };
+  const ok1 = await mkc("ok1");
+  const ok2 = await mkc("ok2", { country: "Germany" });
+  const paid = await mkc("paid", { plan: "container-basic" });
+  const optout = await mkc("optout");
+  await owner`INSERT INTO newsletter_opt_outs (email) VALUES (${optout.email.toLowerCase()})`;
+  const suspSvc = await mkc("suspsvc", { serviceStatus: "SUSPENDED" });
+  const suspUser = await mkc("suspuser", { status: "SUSPENDED" });
+  const abuse = await mkc("abuse");
+  await owner`INSERT INTO abuse_signal_events (kind, rule_code, level, user_id, deployment_id) VALUES ('RUNTIME', 'TEST_RULE', 'warn', ${abuse.id}, ${abuse.depId})`;
+  const quar = await mkc("quar");
+  await owner`UPDATE deployments SET quarantined_at = now() WHERE id = ${quar.depId}`;
+  const notice = await mkc("notice");
+  await owner`INSERT INTO deployment_security_notices (deployment_id, owner_id, state) VALUES (${notice.depId}, ${notice.id}, 'INVESTIGATING')`;
+  const unver = await mkc("unver", { verified: false });
+  const already = await mkc("already");
+  await owner`INSERT INTO upgrade_offer_sends (user_id, code) VALUES (${already.id}, 'TM40HZD7AM')`;
+  const ids = [ok1, ok2, paid, optout, suspSvc, suspUser, abuse, quar, notice, unver, already].map((u) => u.id);
+
+  const o1 = await data.send_upgrade_offer({ user_ids: ids });
+  assert.equal(o1.status, "approval_required");
+  assert.match(o1.summary, /to 2 free customers \(9 skipped: /);
+  assert.ok(!JSON.stringify(o1).includes("@"), "adres yok");
+  const [offerShown] = await sqlApp`SELECT * FROM admin_mcp_approval_get(${o1.approval_id}, ${adminId})`;
+  assert.deepEqual(offerShown.payload.user_ids, [...ids].sort());
+  assert.equal(offerShown.payload.code, "TM40HZD7AM");
+  assert.equal(offerShown.payload.display.recipients.length, 2);
+  assert.ok(offerShown.payload.display.recipients.every((r) => /^.{0,2}\*\*\*@example\.test$/.test(r.masked)));
+  assert.deepEqual(offerShown.payload.display.recipients.map((r) => r.lang).sort(), ["de", "tr"]);
+  assert.equal(offerShown.payload.display.skipped.suspended, 5, "askıdaki hizmet/kullanıcı, açık kötüye kullanım sinyali, karantina, güvenlik bildirimi");
+  assert.deepEqual([offerShown.payload.display.skipped.paid, offerShown.payload.display.skipped.opted_out, offerShown.payload.display.skipped.not_verified, offerShown.payload.display.skipped.already_sent], [1, 1, 1, 1]);
+  assert.match(offerShown.payload.display.preview.en.text, /Alex/);
+  assert.match(offerShown.payload.display.preview.en.text, /Kurucu · Founder, DeployVera/);
+  assert.equal(offerShown.payload.display.sender.from_name, "Alex Founder");
+  assert.equal(offerShown.payload.display.sender.reply_to, offerShown.payload.display.sender.from);
+  assert.match(offerShown.payload.display.preview.tr.subject, /teşekkür/);
+
+  // Onay ile gönderim arasında ok2 askıya alınır: gönderim anında yeniden denetlenir
+  assert.equal(await approve(o1.approval_id, adminId), "approved");
+  await owner`UPDATE services SET status = 'SUSPENDED' WHERE id = ${ok2.serviceId}`;
+  const sentRes = await data.send_upgrade_offer({ user_ids: ids, approval_id: o1.approval_id });
+  assert.equal(sentRes.status, "executed");
+  assert.deepEqual([sentRes.sent, sentRes.failed], [1, 0]);
+  assert.equal(sentRes.skipped.suspended, 6);
+  assert.ok(!JSON.stringify(sentRes).includes("@"));
+  assert.deepEqual(offerMails.map((m) => m.userId), [ok1.id]);
+  assert.equal(offerMails[0].lang, "tr");
+  assert.equal(offerMails[0].project, "proj-ok1");
+  assert.equal(offerMails[0].to, ok1.email);
+  assert.equal(offerMails[0].wall, "apps", "1/1 uygulama kotası dolu");
+  assert.equal((await owner`SELECT count(*)::int AS n FROM upgrade_offer_sends WHERE user_id = ANY(${ids})`)[0].n, 2);
+  const [offerAudit] = await owner`SELECT * FROM admin_audit WHERE action = 'UPGRADE_OFFER_SEND' AND detail->>'approval_id' = ${o1.approval_id}`;
+  assert.equal(offerAudit.target_type, "upgrade_offer");
+  assert.deepEqual([offerAudit.detail.sent, offerAudit.detail.failed, offerAudit.detail.requested], [1, 0, ids.length]);
+  assert.ok(!JSON.stringify(offerAudit.detail).includes("@"));
+
+  // Aynı kimlikler yeniden: gönderilen artık "already_sent", kalan uygun kimse yok
+  assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [ok1.id, paid.id] })), "ACTION_NOT_POSSIBLE");
+  // Gönderim hatası: kayıt KALIR (iki kez gönderilmez), failed sayılır, hata metni sızmaz
+  const flaky = await mkc("flaky");
+  offerFailUser = flaky.id;
+  const o2 = await data.send_upgrade_offer({ user_ids: [flaky.id] });
+  await approve(o2.approval_id, adminId);
+  const failRes = await data.send_upgrade_offer({ user_ids: [flaky.id], approval_id: o2.approval_id });
+  assert.deepEqual([failRes.sent, failRes.failed], [0, 1]);
+  assert.ok(!JSON.stringify(failRes).includes("someone@"));
+  assert.equal((await owner`SELECT count(*)::int AS n FROM upgrade_offer_sends WHERE user_id = ${flaky.id}`)[0].n, 1);
+  // Sunucu reddi (ör. gönderen izni): ilk alıcıda durulur, kayıtlar silinir, kalanlar denenmez
+  const rj1 = await mkc("rej1"), rj2 = await mkc("rej2");
+  offerRejectAll = true;
+  const before = offerMails.length;
+  const o3 = await data.send_upgrade_offer({ user_ids: [rj1.id, rj2.id] });
+  await approve(o3.approval_id, adminId);
+  const rejRes = await data.send_upgrade_offer({ user_ids: [rj1.id, rj2.id], approval_id: o3.approval_id });
+  offerRejectAll = false;
+  assert.deepEqual([rejRes.sent, rejRes.failed, rejRes.skipped.rejected, rejRes.skipped.not_attempted], [0, 0, 1, 1]);
+  assert.equal(offerMails.length - before, 1, "ilk retten sonra durulur");
+  assert.equal((await owner`SELECT count(*)::int AS n FROM upgrade_offer_sends WHERE user_id = ANY(${[rj1.id, rj2.id]})`)[0].n, 0);
+  // Kupon kapalıysa onay bile açılmaz
+  process.env.UPGRADE_DISCOUNT_ACTIVE = "false";
+  assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [ok1.id] })), "ACTION_NOT_POSSIBLE");
+  delete process.env.UPGRADE_DISCOUNT_ACTIVE;
+  // Sabit CHECK listesi yeni eylemi kabul eder, bilinmeyeni etmez
+  await assert.rejects(() => owner`INSERT INTO admin_mcp_approvals (id, action, target_id, payload_hash, summary, expires_at)
+    VALUES (${`apr_admin_${"x".repeat(24)}`}, 'drop_db', 't', ${"0".repeat(64)}, 's', now())`, /admin_mcp_approvals_action_check/);
+
   console.log("✓ admin MCP approvals: lifecycle, race, expiry, mismatch, RLS, audit");
 } catch (error) {
   console.error(error);
   process.exitCode = 1;
 } finally {
+  await owner`DELETE FROM abuse_signal_events WHERE rule_code = 'TEST_RULE'`;
   await owner`DELETE FROM admin_mcp_approvals`;
   await owner`DELETE FROM admin_audit WHERE admin_id = ANY(${created.users})`;
   await owner`DELETE FROM users WHERE id = ANY(${created.users})`;

@@ -1009,6 +1009,7 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
 }
 
 /**
+ */
 
 
 }
@@ -1369,6 +1370,54 @@ export async function sendFreemiumUpsellMail({ userId, to, name, lang = "en", st
   const info = await sendTracked("freemium_upsell", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] freemium upsell (${stage}) → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
+}
+
+/**
+ * Teklif e-postasının gönderen kimliği: kurucunun kişisel adresi. Ayrı bir alan adı SES kimliğini bozar;
+ * bu yüzden adres MAIL_FROM ile AYNI alan adında değilse (DKIM/SPF hizası) MAIL_FROM'a düşülür.
+ * Reply-To aynı adrestir. `UPGRADE_OFFER_FROM_EMAIL` ile değiştirilebilir.
+ */
+export function upgradeOfferSender(env = process.env, defaultFrom = FROM) {
+  const wanted = String(env.UPGRADE_OFFER_FROM_EMAIL || "founder@deployvera.com").trim().toLowerCase();
+  const domain = (addr) => String(addr || "").split("@")[1]?.toLowerCase();
+  const aligned = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(wanted) && (!defaultFrom || domain(wanted) === domain(defaultFrom));
+  const address = aligned ? wanted : defaultFrom;
+  return { from: { name: "Alex Founder", address }, replyTo: address, aligned };
+}
+
+/**
+ * Kişisel "ömür boyu indirim" e-postası (yönetici MCP `send_upgrade_offer`): markasız, düz kişisel e-posta.
+ * HTML: düz paragraflar + tek düz metin bağlantısı, sistem yazı tipi; logo/başlık/düğme yok.
+ * Yalnız yasal tek satır abonelikten çıkma altbilgisi küçük gri metinle eklenir.
+ */
+  const normalizedLang = UPSELL_LANGS.includes(String(lang || "").trim().toLowerCase()) ? String(lang).trim().toLowerCase() : "en";
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const footer = NEWSLETTER_FOOTER[normalizedLang] || NEWSLETTER_FOOTER.en;
+  const text = `${upgradeOfferText(copy)}\n\n--\n${footer.unsubscribe}${unsubscribeUrl ? `: ${unsubscribeUrl}` : ""}\n`;
+  const link = (url) => `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`;
+  const para = (block) => {
+    return `<p style="margin:0 0 14px;">${html.replace(/\n/g, "<br>")}</p>`;
+  };
+  const html = `<!DOCTYPE html>
+<html lang="${normalizedLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(copy.subject)}</title></head>
+<body style="margin:0;padding:16px;background:#ffffff;color:#222222;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55;">
+<div style="max-width:560px;">
+${[copy.greeting, ...copy.blocks].map(para).join("\n")}
+${offerSignatureHtml(escapeHtml)}
+<p style="margin:24px 0 0;font-size:12px;color:#888888;">${unsubscribeUrl ? `<a href="${escapeHtml(unsubscribeUrl)}" style="color:#888888;">${escapeHtml(footer.unsubscribe)}</a>` : escapeHtml(footer.unsubscribe)}</p>
+</div>
+</body></html>`;
+  return { subject: copy.subject, text, html };
+}
+
+  const secret = process.env.SESSION_SECRET;
+  if (!secret) throw Object.assign(new Error("unsubscribe secret missing"), { code: "UNSUBSCRIBE_NOT_CONFIGURED" });
+  const unsubscribeUrl = newsletterUnsubscribeUrl(PANEL, to, secret);
+  const { from, replyTo } = upgradeOfferSender();
+    from, replyTo,
+    to, subject: mail.subject, text: mail.text, html: mail.html,
+    headers: { "List-Unsubscribe": `<${unsubscribeUrl}>` },
+  }, { userId });
 }
 
 export function runtimeProcessSuspicionTemplate({ name, lang = "en", deploymentName, rule }) {
