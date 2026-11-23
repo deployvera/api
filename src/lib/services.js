@@ -40,6 +40,7 @@ export function listPlans({ category = null, includeUnavailable = false, currenc
            CASE WHEN ${currency}='USD' THEN yearly_price_usd WHEN ${currency}='EUR' THEN yearly_price_eur ELSE yearly_price END AS yearly_price,
            CASE WHEN ${currency}='USD' THEN yearly_total_usd WHEN ${currency}='EUR' THEN yearly_total_eur ELSE yearly_total END AS yearly_total,
            ${currency}::text AS currency,
+           cpu_limit, memory_mb, disk_gb, app_quota, active, trial_days,
            paddle_product_id, paddle_monthly_price_id, paddle_yearly_price_id
     FROM plans
     WHERE (${includeUnavailable} OR active = true)
