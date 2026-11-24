@@ -560,6 +560,17 @@ app.use("/api/assistant/v1", makeAssistantApi({
 app.use("/api", router);
 const port = process.env.PORT || 3000;
 
+/**
+ * Kod geçerlilik süresi. 5 dk kullanıcıların posta gecikmesi/uygulama değiştirmesi
+ * yüzünden sık sık yetmiyordu (destek geri bildirimi). 10 dk: 6 haneli kod için
+ * deneme sayısı (OTP_MAX_ATTEMPTS=5), kod başına tek hesap ve adres başına 5 kod/gün
+ * zaten brute-force'u kapattığı için süre uzatmak riski anlamlı artırmaz.
+ * OTP_TTL_SECONDS ile 60..1800 arasında ayarlanır.
+ */
+const OTP_TTL_SECONDS = (() => {
+  const n = Number(process.env.OTP_TTL_SECONDS);
+  return Number.isInteger(n) && n >= 60 && n <= 1800 ? n : 600;
+})();
 /** Kod 6 haneli; sınırsız deneme kaba kuvvetle kırılabilir olurdu. */
 const OTP_MAX_ATTEMPTS = 5;
 /** İki gönderim arası bekleme — SMS/e-posta bombardımanını engeller. */
@@ -1234,6 +1245,27 @@ router.post(
   // SES hard-bounce/şikâyet listesindeki adrese hesap açılmaz ve OTP gitmez; kullanıcı adresi düzeltebilir.
   if (await isRecipientSuppressed(email)) {
     return res.status(400).json({ status: "Emails to this address bounce", code: "EMAIL_UNDELIVERABLE" });
+  }
+  // Doğrulanmamış hesapla aynı adresle tekrar kayıt: hata vermek yerine kayıt DEVAM ettirilir.
+  // Yeni parola/profil YAZILMAZ — aksi halde başkasının adresiyle kayıt açan saldırgan, posta
+  // sahibi kodu girince hesabı kendi parolasıyla ele geçirirdi. Kod yalnızca adres sahibine gider;
+  // doğrulayınca kullanıcı oturum alır, parolayı unuttuysa "Şifremi unuttum" ile değiştirir.
+  // SUSPENDED/ACTIVE vb. durumlar aşağıdaki IDENTITY_TAKEN yolunda kalır (askı bypass edilemez).
+  try {
+    const [pending] = await sql`SELECT * FROM auth_find_by_email(${email})`;
+    if (pending && pending.status === "PENDING_VERIFICATION") {
+      const sent = await sendPendingOtp({ ...pending, lang }, req);
+      if (!sent.sent) return sendThrottled(res, sent.retryAfterSeconds);
+      return res.status(201).json({
+        status: "User registered successfully. OTP sent for verification.",
+        timestamp: new Date().toISOString(),
+        user: { email: pending.email, status: pending.status },
+        resumed: true,
+        ...sent.info,
+      });
+    }
+  } catch (error) {
+    return res.status(500).json({ status: "Error registering user", error: error.message });
   }
   // Toplu kayıt: kamuya açık olmayan bir alan adından son 7 günde SIGNUP_BULK_DOMAIN_LIMIT (varsayılan 3) hesap açıldıysa
   // yenisi açılmaz (kurumsal alan adı gerçekse destek elle açar). Veritabanı hatasında engellenmez.
@@ -2082,6 +2114,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+  try {
     res.json({
     });
   }
@@ -2102,6 +2135,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
   }
 });
+
 
 
 
