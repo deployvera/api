@@ -53,6 +53,11 @@ export async function requestReset(email, { ip, lang, theme } = {}) {
   const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
   if (!user) return { sent: false, reason: "NO_USER" };
 
+  // Doğrulanmamış (PENDING_VERIFICATION) hesap da bağlantı alır: bağlantı posta sahipliğini
+  // kanıtlar, completeReset parolayı yazarken hesabı da doğrular (kodu kaçıran kullanıcı çıkmazda kalmasın).
+  // Askıya alınmış/silinmiş/yasaklı hesaplara hiçbir şey gitmez.
+  const pending = user.status === "PENDING_VERIFICATION";
+  if (!pending && (user.email_verified !== true || user.status !== "ACTIVE")) {
     return { sent: false, reason: "INACTIVE" };
   }
 
@@ -115,6 +120,9 @@ export async function completeReset(token, newPassword) {
   }
 
   await sql`SELECT auth_set_password(${claimed.user_id}, ${await bcrypt.hash(newPassword, 10)})`;
+  // Bağlantı posta kutusuna erişimi kanıtladı: bekleyen hesap burada doğrulanır
+  // (yalnızca PENDING_VERIFICATION satırını etkiler; ACTIVE hesapta etkisizdir).
+  await sql`SELECT auth_mark_verified(${claimed.user_id})`;
 
   const revoked = await revokePasswordSessions(claimed.user_id);
   console.log(`[auth] şifre sıfırlandı (${claimed.email}); ${revoked} oturum düşürüldü`);

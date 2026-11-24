@@ -709,6 +709,24 @@ const issueOtp = async (user, purpose = "REGISTER", { ip } = {}) => {
   };
 };
 
+/**
+ * Doğrulanmamış (PENDING_VERIFICATION) hesaba yeni kod gönderir; giriş, tekrar kayıt
+ * ve şifre sıfırlama aynı yolu kullanır. Kod yalnızca hesabın kendi adresine gider:
+ * saldırgan başkasının adresiyle tetikleyince posta sahibine bir kod gider, hesap
+ * ele geçirilemez (parola/profil ASLA bu yoldan değişmez). Adres başına 60 sn / 5 kod
+ * günlük kısıt (otpThrottle) ve issueOtp içindeki posta bütçesi geçerlidir.
+ * Dönüş: { sent, retryAfterSeconds?, info? } — info `otp` içermez.
+ */
+const sendPendingOtp = async (user, req) => {
+  const throttle = await otpThrottle().reserve(user.email);
+  if (!throttle.allowed) return { sent: false, retryAfterSeconds: throttle.retryAfterSeconds };
+  const { deliveryError, otp: _devOtp, ...info } = await issueOtp(
+    { ...user, phone: decrypt(user.phone, "users.phone"), lang: req.body?.lang, theme: req.body?.theme },
+    "REGISTER", { ip: clientIp(req) },
+  );
+  return { sent: true, info };
+};
+
 router.get("/health", (req, res) => {
   res.json({ status: "API is working", timestamp: new Date().toISOString() });
 });
@@ -992,10 +1010,24 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
     // dallanmak kırılgan olurdu.
     if (user.status !== "ACTIVE") {
       const supportToken = user.status === "SUSPENDED" ? issueSuspendedSupportToken(user) : undefined;
+      // Parola doğru ama e-posta doğrulanmamış: kodu kaybolmuş/süresi dolmuş kullanıcı
+      // çıkmaza düşmesin diye taze kod gönderilir (parola kanıtı + adres kısıtı var).
+      let resume = {};
+      if (user.status === "PENDING_VERIFICATION") {
+        try {
+          const sent = await sendPendingOtp(user, req);
+          resume = sent.sent
+            ? sent.info
+            : { retryAfterSeconds: sent.retryAfterSeconds, otpExpiresInSeconds: OTP_TTL_SECONDS };
+        } catch (error) {
+          console.error(`[auth] bekleyen hesaba kod gönderilemedi: ${error.message}`);
+        }
+      }
       return res.status(400).json({
         status: "User is not active",
         code: user.status,
         email: user.email,
+        ...resume,
         ...(supportToken ? { supportToken } : {}),
       });
     }
@@ -2070,6 +2102,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
   }
 });
+
 
 
 
