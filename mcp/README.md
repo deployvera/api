@@ -2,6 +2,7 @@
 
 MCP server for [DeployVera](https://deployvera.com), a hosting platform for bots, automations and apps. It lets a coding assistant (Claude Code, Claude, Cursor, VS Code, Codex or any MCP client) list your projects, deploy from Git, follow builds, read logs, manage environment variables and attach custom domains.
 
+Use the hosted endpoint `https://mcp.deployvera.com/mcp` (Streamable HTTP, nothing to install), or run this package locally over stdio with `npx -y deployvera-mcp`. This integration is built and maintained by DeployVera; it is not made, endorsed or verified by any AI vendor.
 
 Docs: [deploy from Claude Code](https://deployvera.com/deploy-from-claude-code) · [AI integration](https://deployvera.com/ai-integration) · [MCP documentation](https://deployvera.com/docs/en/mcp) · [Public repository and plugin manifests](https://github.com/deployvera/deployvera-mcp)
 
