@@ -3759,6 +3759,7 @@ export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
 
     .find(env => env.key === key && !env.is_preview);
   let scope;
+  try { scope = environmentScope(key, buildTime, previous, deployment.build_pack); }
   catch { throw new DeployError("ENV_SCOPE_INVALID", "Değişkenin derleme seçimini kontrol edin"); }
   try { validateDatabaseProtocol(key,value); } catch { throw new DeployError("ENV_DATABASE_PROTOCOL", "Veritabanı bağlantısı HTTP adresi olamaz"); }
   const literalValue=String(value??"");
@@ -3834,6 +3835,7 @@ export async function setEnvBulk(userId, deploymentId, vars) {
 
     try {
       const previous=previousEnvs.find(env=>env.key===key&&!env.is_preview);
+      const scope=environmentScope(key,entry.buildTime,previous,deployment.build_pack);
       if(scope.applyMode==="REBUILD")applyMode="REBUILD";
       // Değer sır olabilir; hata mesajına bile konmuyor.
       await coolify.setResourceEnv(

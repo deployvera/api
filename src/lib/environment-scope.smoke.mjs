@@ -7,3 +7,8 @@ assert.equal(environmentScope('DATABASE_URL',false,{is_buildtime:false}).applyMo
 assert.equal(environmentScope('DATABASE_URL',true).applyMode,'REBUILD');
 assert.throws(()=>environmentScope('DATABASE_URL','false'),{code:'ENV_SCOPE_INVALID'});
 console.log('PASS: runtime-only defaults, compiled/builder variables inferred, legacy scopes preserved, one rebuild on demotion, explicit scope validation');
+
+assert.equal(environmentScope('PUBLIC_URL',undefined,undefined,'dockerfile').options.is_buildtime,false,'generic PUBLIC_ stays runtime for Dockerfile apps');
+assert.equal(environmentScope('PUBLIC_URL',undefined,undefined,'nixpacks').options.is_buildtime,true);
+assert.equal(environmentScope('PUBLIC_URL',true,undefined,'dockerfile').options.is_buildtime,true,'explicit build flag kept');
+for(const key of ['NUXT_PUBLIC_X','EXPO_PUBLIC_X','VITE_X'])assert.equal(environmentScope(key,undefined,undefined,'dockerfile').options.is_buildtime,true);
