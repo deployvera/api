@@ -12,6 +12,7 @@
 // dosya/değişken ADI ve port sayısı içerir. Ön kontrol okunamazsa derleme engellenmez (fail-open).
 
 import { createHash } from "node:crypto";
+import { ENV_PORT_KEYS } from "./repository-port.js";
 
 const STORE_TTL_SECONDS = 14 * 24 * 60 * 60;
 const COLLECT_TIMEOUT_MS = 8_000;
@@ -47,6 +48,9 @@ function envFacts(envs) {
   const keys = [...new Set(list.map((env) => env.key))];
   const raw = list.find((env) => env.key === "PORT")?.value;
   const port = /^\d{1,5}$/.test(String(raw ?? "").trim()) ? Number(String(raw).trim()) : null;
+  // Port değişkeni tanımlı ama boş: konteynere PORT="" olarak geçer ve Dockerfile'daki ENV PORT'u ezer.
+  const blankPortKeys = [...new Set(list.filter((env) => ENV_PORT_KEYS.includes(env.key) && String(env.value ?? "").trim() === "").map((env) => env.key))];
+  return { envKeys: keys, envPort: port && port <= 65_535 ? port : null, loopbackEnvKeys: loopbackConnectionKeys(list), blankPortKeys };
 }
 
 /** Ayarlar + değişken adları ve değer özetleri: yalnız SHA-256 özeti döner/saklanır, değerler asla. */
@@ -160,6 +164,10 @@ export async function runBuildPreflight({ uuid, application, deployment, source 
       io.listEnvs(uuid),
     ]), COLLECT_TIMEOUT_MS);
     const facts = envFacts(envs);
+    const { blankPortKeys, ...ruleFacts } = facts;
+    const result = inputs?.detection ? evaluateBuildPreflight({ ...inputs, settings, ...ruleFacts }) : { findings: [], blocked: false };
+    // Depo okunamasa da çalışır: yalnız değişken adları ve boş/dolu bilgisine bakar.
+    result.findings.push(...evaluateBlankPortEnv({ blankPortKeys, port: settings.port }));
     if (!inputs?.detection) io.logger.warn(`[build-preflight] depo kuralları atlandı: deployment=${short} reason=${repoSkipped || "NO_INPUTS"}`);
     const fingerprint = configurationFingerprint(settings, envs);
     const previous = io.readPrevious ? await io.readPrevious(preflightStoreKey(deployment.id)).catch(() => null) : null;

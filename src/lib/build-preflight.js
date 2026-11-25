@@ -449,13 +449,47 @@ const MISSING_ENV_PATTERNS = [
   /Missing (?:required )?env(?:ironment)?(?: var(?:iable)?)?s?:?\s+([A-Z][A-Z0-9_]{2,63})\b/gi,
   /Eksik ortam de\S*kenleri:\s*([A-Z0-9_, ]{3,400})/g,
 ];
+// Kabuk/sistem değişkenleri: uygulama ayarı değildir, panelden eklenmesi önerilmez. Ör. derleme
+// sırasında apt'nin "debconf: (TERM is not set, so the dialog frontend is not usable.)" satırı
+// "X is not set" kalıbına uyuyordu ve TERM eksik sanılıyordu (2026-11-25).
+const SYSTEM_ENV_NAMES = new Set([
+  "TERM", "PATH", "HOME", "HOSTNAME", "PWD", "OLDPWD", "SHELL", "SHLVL", "USER", "LOGNAME", "LANG", "LANGUAGE",
+  "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "DISPLAY", "EDITOR", "PAGER", "DEBIAN_FRONTEND", "DEBCONF_FRONTEND",
+  "COLUMNS", "LINES", "MAIL", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+]);
+// Paket yöneticisi / terminal araçlarının kendi uyarıları: uygulamanın eksik değişken bildirimi değildir.
+const TOOLING_NOISE_LINE = /\b(?:debconf|dpkg-preconfigure|apt-(?:get|utils)|tput|perl: warning|setlocale)\b/i;
+
 export function missingEnvNamesFromLog(text) {
   const names = new Set();
+  const lines = String(text || "").slice(-200_000).split("\n").filter((line) => !TOOLING_NOISE_LINE.test(line));
+  const source = lines.join("\n");
   for (const pattern of MISSING_ENV_PATTERNS) {
     for (const match of source.matchAll(pattern)) {
+      for (const name of match[1].split(/[,\s]+/)) {
+        if (/^[A-Z][A-Z0-9_]{2,63}$/.test(name) && !SYSTEM_ENV_NAMES.has(name)) names.add(name);
+      }
     }
   }
   return [...names].slice(0, MAX_LISTED);
+}
+
+/**
+ * PORT (veya APP_PORT, SERVER_PORT...) tanımlı ama boş. Docker boş değeri de geçirir; Dockerfile'daki
+ * `ENV PORT=7860` ezilir ve `--port ${PORT}` gibi komutlar bozulur (demo-app: uvicorn
+ * "'--workers' is not a valid integer"). Değer okunmaz, yalnız ADLAR ve panel portu kullanılır.
+ */
+export function evaluateBlankPortEnv({ blankPortKeys = [], port = null } = {}) {
+  if (!blankPortKeys.length) return [];
+  const names = blankPortKeys.slice(0, MAX_LISTED);
+  const portText = Number.isInteger(Number(port)) && Number(port) > 0 ? String(Number(port)) : null;
+  const suggestion = portText
+    ? { tr: `Değerini ${portText} yapın ya da değişkeni silin.`, en: `Set it to ${portText} or delete the variable.` }
+    : { tr: "Değerini uygulamanın dinlediği port yapın ya da değişkeni silin.", en: "Set it to the port your app listens on or delete the variable." };
+  return [finding("warn", "port_env_empty", {
+    tr: `${names.join(", ")} tanımlı ama değeri boş. Boş değer konteynere de geçer ve Dockerfile'daki varsayılanı ezer; "--port \${PORT}" gibi başlatma komutları bozulur. ${suggestion.tr}`,
+    en: `${names.join(", ")} is set but empty. The empty value is passed to the container and overrides the Dockerfile default, which breaks start commands such as "--port \${PORT}". ${suggestion.en}`,
+  }, { names, kb: "port" })];
 }
 
 // Değişiklik yapılmadan tekrarlanırsa aynı sonucu verecek (geçici olmayan) hata sınıfları.
