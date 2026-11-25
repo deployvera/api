@@ -147,6 +147,7 @@ import {
   PaddleError,
   PaddleWebhookAuthError,
   preparePaddleCheckout,
+  prepareSetupCheckout,
   processPaddleWebhook,
 } from "./lib/paddle-billing.js";
 import {
@@ -2776,6 +2777,21 @@ router.post("/payments/paddle/checkout", requireAuth, requirePrivilegedAccountUn
   }
 });
 
+router.post("/payments/paddle/setup-checkout", requireAuth, requirePrivilegedAccountUnlock, paymentGuard, paymentStartLimiter, async (req, res) => {
+  try {
+    const { packageId, agreementsAccepted } = req.body ?? {};
+    const checkout = await prepareSetupCheckout(resourceUserId(req), { packageId, agreementsAccepted: agreementsAccepted === true });
+    recordServerJourney(req.user.id, "payment", "attempted");
+    res.json({ status: "ok", checkout });
+  } catch (error) {
+    if (error instanceof PaddleError) {
+      const status = ["PADDLE_NOT_CONFIGURED", "PADDLE_ENV_INVALID", "PADDLE_PRICE_NOT_CONFIGURED"].includes(error.code) ? 503 : 400;
+      return res.status(status).json({ status: error.message, code: error.code });
+    }
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
 router.post("/payments/paddle/portal", requireAuth, paymentStartLimiter, async (req, res) => {
   try {
     const session = await createPaddlePortalUrl(resourceUserId(req));
@@ -2799,6 +2815,21 @@ router.post("/payments/paddle/webhook", paymentWebhookLimiter, async (req, res) 
     const result = await processPaddleWebhook(
       { rawBody: req.body, signature },
       {
+        onSetupPaid: async ({ userId, packageId, transactionId, total, currencyCode, sandbox }) => {
+          await createTicket(userId, {
+            department: "TECHNICAL",
+            priority: "HIGH",
+            subject: "Canlıya alma hizmeti ödendi: kurulumu başlatın",
+            message: [
+              "Canlıya alma hizmeti için ödeme alındı.",
+              `Paket: ${packageId}`,
+              `Tutar: ${total} ${currencyCode}${sandbox ? " (sandbox)" : ""}`,
+              `Paddle işlem: ${transactionId}`,
+              "Müşteriyle iletişime geçilip depo, alan adı ve ortam değişkenleri alınarak kurulum başlatılmalıdır (3 iş günü).",
+            ].join("\n"),
+          });
+          recordServerJourney(userId, "payment");
+        },
         onPaymentCompleted: ({ user_id, invoice_id, transactionId }) => {
           recordServerJourney(user_id, "payment");
           void notifyPaddlePaymentCompleted({

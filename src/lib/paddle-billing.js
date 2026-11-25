@@ -188,6 +188,39 @@ export async function getPaddleClientConfig({ env = process.env, db = sql } = {}
   return { enabled: true, environment, clientToken, plans, founderOffer, upgradeOffer: upgradeOfferPublic(env) };
 }
 
+const SETUP_PACKAGES = new Set(["golive"]);
+
+/**
+ * Tek seferlik kurulum hizmeti (Canlıya alma) için Paddle checkout bilgisi. Fiyat kimliği paddle_setup_prices
+ * tablosundadır; yoksa ödeme başlatılmaz. Ödeme sonrası webhook, operatör için destek talebi açar.
+ */
+export async function prepareSetupCheckout(
+  userId,
+  { packageId, agreementsAccepted = false } = {},
+  { env = process.env, db = sql, findPriceId = null } = {},
+) {
+  if (!isPaddleConfigured(env)) throw new PaddleError("PADDLE_NOT_CONFIGURED", "Paddle ödeme altyapısı etkin değil");
+  if (agreementsAccepted !== true) throw new PaddleError("AGREEMENTS_REQUIRED", "Ödeme sözleşmeleri onaylanmalı");
+  if (!SETUP_PACKAGES.has(packageId)) throw new PaddleError("SETUP_PACKAGE_NOT_FOUND", "Kurulum paketi bulunamadı");
+  const priceId = findPriceId
+    ? await findPriceId(packageId)
+    : (await db`SELECT paddle_setup_price_id(${packageId}) AS price_id`.then((rows) => rows[0]?.price_id).catch(() => null));
+  if (!priceId) throw new PaddleError("PADDLE_PRICE_NOT_CONFIGURED", "Bu kurulum paketi için Paddle fiyatı tanımlı değil");
+  const [userRow] = await withUser(userId, (tx) => tx`SELECT email FROM users WHERE id = ${userId}`);
+  const [customerRow] = await withUser(userId, (tx) => tx`SELECT customer_id FROM paddle_customers WHERE user_id = ${userId}`);
+  const panelUrl = String(env.PANEL_URL || "").trim().replace(/\/+$/, "");
+  return {
+    environment: paddleEnvironment(env),
+    clientToken: String(env.PADDLE_CLIENT_TOKEN ?? "").trim(),
+    priceId,
+    discountId: null,
+    customerId: customerRow?.customer_id || null,
+    customerEmail: userRow?.email || null,
+    successUrl: String(env.PADDLE_SETUP_SUCCESS_URL || (panelUrl ? `${panelUrl}/clientarea/support` : "/clientarea/support")).trim(),
+    customData: { userId, kind: "setup", package: packageId },
+  };
+}
+
 export async function preparePaddleCheckout(
   userId,
   { planId, billingCycle = "MONTHLY", invoiceId = null, agreementsAccepted = false, label = null, adminTestFree = false, discountCode = null } = {},
@@ -347,6 +380,8 @@ function normalizeCustomData(data) {
     ? String(custom.billingCycle).toUpperCase()
     : null;
   const label = typeof custom.label === "string" && custom.label.trim() ? custom.label.trim().slice(0, 120) : null;
+  const kind = custom.kind === "setup" ? "setup" : null;
+  const packageId = kind && custom.package === "golive" ? "golive" : null;
 }
 
   const interval = String(item?.price?.billing_cycle?.interval || "").toLowerCase();
@@ -364,6 +399,7 @@ export async function processPaddleWebhook(
     stopDeployments = null,
     stopDatabases = null,
     onPaymentCompleted = null,
+    onSetupPaid = null,
     logger = console,
   } = {},
 ) {
@@ -472,6 +508,17 @@ export async function processPaddleWebhook(
       }
       invalidatePaddleFounderCache();
       return { handled: true, eventId, eventType, outcome };
+    }
+
+      // Kurulum hizmeti: abonelik/fatura kaydı oluşturulmaz; operatör için destek talebi açılır.
+      const transactionId = String(data?.id || "").trim();
+      const currencyCode = String(data?.currency_code || data?.details?.totals?.currency_code || "USD").toUpperCase();
+      const total = amountFromLowestDenomination(data?.details?.totals?.grand_total ?? data?.details?.totals?.total ?? 0, currencyCode);
+      }
+      if (onSetupPaid) {
+        await onSetupPaid({ userId: custom.userId, packageId: custom.packageId, transactionId, total, currencyCode, sandbox: isSandbox });
+      }
+      return { handled: true, eventId, eventType, setup: custom.packageId };
     }
 
     if (eventType === "transaction.completed") {
