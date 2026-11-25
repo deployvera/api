@@ -11,4 +11,5 @@ for(const active of [false,true]){const calls=[];const fn=runInNewContext(`(${bl
 }
 console.log('PASS: actual environment writes preserve scopes, runtime apply restarts only the app, manual admission and active-job guards remain');
 const deploySource=source.match(/export (async function deploy\(userId,[\s\S]*?)\n\/\*\* Apply runtime/)[1];
+for(const kind of ['APPLICATION','SERVICE']){const calls=[];const deploy=runInNewContext(`(${deploySource})`,{findDeployment:async()=>({coolify_resource_kind:kind,coolify_app_uuid:'resource'}),assertServiceOperable:()=>{},assertDeploymentSourceAccess:async()=>calls.push('source-check'),captureRuntimeSnapshot:async()=>{},recordEvent:async()=>{},setStatus:async()=>{},coolify:{startResource:async type=>{assert.equal(type,'SERVICE');calls.push('service-start')},triggerDeploy:async()=>calls.push('app-build')}});await deploy('owner','deployment');assert.deepEqual(calls,kind==='SERVICE'?['service-start']:['source-check','app-build']);}
 console.log('PASS: native service redeploy never calls application cache settings; app source guards retained');
