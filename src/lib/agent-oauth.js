@@ -82,6 +82,21 @@ export function redirectDisplayHost(uri) {
   return url.host || `${url.protocol}//`;
 }
 
+/**
+ * CIMD istemcisinin kimliği alan adıyla bağlı mı: belge https client_id adresinden okunur ve
+ * yönlendirme aynı ana makineye (https) döner. Ör. claude.ai belgesi + claude.ai dönüşü -> "claude.ai".
+ * DCR istemcileri adlarını kendileri yazar; asla doğrulanmış sayılmaz. -> ana makine | null
+ */
+export function verifiedClientDomain(client, redirectUri) {
+  if (!client || client.kind !== "cimd") return null;
+  const id = parseUri(client.clientId);
+  const back = parseUri(redirectUri);
+  if (!id || !back || id.protocol !== "https:" || back.protocol !== "https:") return null;
+  if (id.username || id.password || back.username || back.password) return null;
+  const host = id.hostname.toLowerCase();
+  return host && host === back.hostname.toLowerCase() ? host : null;
+}
+
 // --- PKCE (yalnız S256) ---
 const VERIFIER_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
 export const isValidCodeChallenge = (c) => typeof c === "string" && /^[A-Za-z0-9_-]{43}$/.test(c);
@@ -249,12 +264,44 @@ export async function fetchClientMetadata(url, { request = defaultRequest, resol
 }
 
 // --- DCR (RFC 7591) ---
+export const DCR_FALLBACK_CLIENT_NAME = "MCP client";
+
+/**
+ * Yönlendirme adresinden tanınmış istemci ailesi (tam ana makine/şema eşleşmesi; benzer alan adları null).
+ * Yalnız görünen ad için: güven kararı değildir, kod zaten yalnız bu adrese döner.
+ */
+export function knownClientFamily(redirectUri) {
+  let url;
+  try { url = new URL(redirectUri); } catch { return null; }
+  if (url.username || url.password) return null;
+  const host = url.hostname.toLowerCase();
+  if (url.protocol === "https:") {
+    if (host === "claude.ai" || host === "www.claude.ai") return "Claude";
+    if (host === "chatgpt.com" || host === "chat.openai.com" || host === "platform.openai.com") return "ChatGPT";
+    return null;
+  }
+  if (url.protocol === "cursor:") return "Cursor";
+  if (url.protocol === "vscode:" || url.protocol === "vscode-insiders:") return "VS Code";
+  return null;
+}
+
+/** client_name göndermeyen (ya da boş gönderen) istemciye ad: tüm adresler aynı tanınmış aileye aitse o aile, değilse genel ad. */
+export function fallbackClientName(redirectUris) {
+  const families = new Set((Array.isArray(redirectUris) ? redirectUris : []).map(knownClientFamily));
+  return families.size === 1 && !families.has(null) ? [...families][0] : DCR_FALLBACK_CLIENT_NAME;
+}
+
 export function validateRegistration(body) {
   const input = body && typeof body === "object" && !Array.isArray(body) ? body : {};
   const uris = input.redirect_uris;
   if (!Array.isArray(uris) || uris.length < 1 || uris.length > DCR_MAX_REDIRECT_URIS || !uris.every(validateRedirectUri)) {
     return { ok: false, error: "invalid_redirect_uri", description: "redirect_uris" };
   }
+  if (input.client_name !== undefined && input.client_name !== null && typeof input.client_name !== "string") {
+    return { ok: false, error: "invalid_client_metadata", description: "client_name" };
+  }
+  // Ad gönderilmediyse ya da boşsa "MCP client" yerine tanınmış istemcinin adı (ör. claude.ai -> Claude).
+  const name = cleanText(input.client_name, 100) || fallbackClientName(uris);
   if (input.token_endpoint_auth_method !== undefined && input.token_endpoint_auth_method !== "none") {
     return { ok: false, error: "invalid_client_metadata", description: "yalnız token_endpoint_auth_method=none" };
   }

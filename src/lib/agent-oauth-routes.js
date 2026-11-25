@@ -6,6 +6,7 @@ import {
   agentOAuthEnabled, authorizationServerMetadata, buildRedirect, canonicalResource, generateAccessToken,
   generateAuthCode, generateRefreshToken, hashSecret, isValidCodeChallenge, narrowScopes,
   parseAuthCode, parseRefreshToken, parseRequestedScopes, redirectDisplayHost,
+  redirectUriMatches, resourceMatches, validateRegistration, verifyPkce, verifiedClientDomain,
 } from "./agent-oauth.js";
 import {
   consumeCode, issueGrant, listActiveGrants, markCodeUsed, publicGrant, refreshTokens, registerClient,
@@ -203,9 +204,13 @@ export function createAgentOAuthSessionRouter({ requireAuth, requireAccountReaut
     try {
       const v = await validateAuthorize(req.query);
       if (!v.ok) return sendInvalid(res, v);
+      const verifiedDomain = verifiedClientDomain(v.client, v.redirectUri);
       res.json({
         client: {
           id: v.client.clientId, name: v.client.name, host_of_redirect: redirectDisplayHost(v.redirectUri),
+          ...(v.client.logoUri ? { logo: v.client.logoUri } : {}),
+          // Yalnız CIMD + aynı https ana makinesine dönüş: kimlik o alan adıyla bağlı (ör. claude.ai).
+          ...(verifiedDomain ? { verified: true, verified_domain: verifiedDomain } : { verified: false }),
         },
         scopes: v.requestedScopes,
         grantDays: OAUTH_GRANT_DAYS,

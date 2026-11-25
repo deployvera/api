@@ -103,6 +103,32 @@ assert.equal(validateRegistration({ redirect_uris: ["https://a.example/1", "http
 assert.equal(validateRegistration({ redirect_uris: ["https://a.example/cb"], token_endpoint_auth_method: "client_secret_basic" }).ok, false);
 assert.equal(validateRegistration({ redirect_uris: ["javascript:1"] }).error, "invalid_redirect_uri");
 
+// DCR görünen adı: client_name yoksa/boşsa tanınmış istemci ailesi, değilse genel ad; verilen ad korunur.
+const claudeCb = "https://claude.ai/api/mcp/auth_callback";
+assert.equal(validateRegistration({ redirect_uris: [claudeCb] }).name, "Claude");
+assert.equal(validateRegistration({ client_name: "", redirect_uris: [claudeCb] }).name, "Claude");
+assert.equal(validateRegistration({ client_name: "  \u0000 ", redirect_uris: [claudeCb] }).name, "Claude");
+assert.equal(validateRegistration({ client_name: null, redirect_uris: [claudeCb] }).name, "Claude");
+assert.equal(validateRegistration({ client_name: "claudeai", redirect_uris: [claudeCb] }).name, "claudeai");
+assert.equal(validateRegistration({ client_name: 42, redirect_uris: [claudeCb] }).error, "invalid_client_metadata");
+assert.equal(validateRegistration({ redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"] }).name, "ChatGPT");
+assert.equal(validateRegistration({ redirect_uris: ["cursor://anysphere.cursor-retrieval/oauth/callback"] }).name, "Cursor");
+assert.equal(validateRegistration({ redirect_uris: ["http://127.0.0.1:1/cb"] }).name, DCR_FALLBACK_CLIENT_NAME);
+assert.equal(fallbackClientName([claudeCb, "cursor://x/cb"]), DCR_FALLBACK_CLIENT_NAME); // karışık aileler: genel ad
+assert.equal(fallbackClientName([claudeCb, "https://evil.example/cb"]), DCR_FALLBACK_CLIENT_NAME);
+for (const bad of ["https://claude.ai.evil.com/cb", "https://evilclaude.ai/cb", "https://claude.ai@evil.com/cb", "http://claude.ai/cb", "https://chatgpt.com.evil.com/", "not a url"]) {
+  assert.equal(knownClientFamily(bad), null, bad);
+}
+
+// Alan adıyla doğrulanmış istemci: yalnız CIMD + aynı https ana makinesi.
+const claudeCimd = { kind: "cimd", clientId: "https://claude.ai/oauth/mcp-oauth-client-metadata" };
+assert.equal(verifiedClientDomain(claudeCimd, "https://claude.ai/api/mcp/auth_callback"), "claude.ai");
+assert.equal(verifiedClientDomain(claudeCimd, "https://evil.example/cb"), null);
+assert.equal(verifiedClientDomain(claudeCimd, "cursor://x/cb"), null);
+assert.equal(verifiedClientDomain({ kind: "dcr", clientId: "dvc_x" }, "https://claude.ai/api/mcp/auth_callback"), null);
+assert.equal(verifiedClientDomain({ kind: "cimd", clientId: "https://app.example/c.json" }, "https://www.app.example/cb"), null);
+assert.equal(verifiedClientDomain(null, "https://claude.ai/cb"), null);
+
 // --- AS meta verisi ---
 const metadata = authorizationServerMetadata({ PANEL_URL: "https://deployvera.com" });
 assert.equal(metadata.issuer, "https://api.deployvera.com");
