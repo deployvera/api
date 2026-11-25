@@ -14,6 +14,7 @@ export const VEYRA_ASK_PATH = "/internal/v1/ask";
 export const VEYRA_TIMEOUT_MS = 120_000;
 export const MIN_SECRET_LENGTH = 32;
 
+const DISABLED = Object.freeze({ enabled: false, customers: false });
 
 function fail(name, reason) {
   throw new Error(`Veyra yapılandırması geçersiz: ${name} ${reason}`);
@@ -43,12 +44,21 @@ function parseBaseUrl(raw) {
 
 /** Sırlar console.log/JSON.stringify ile kazara dökülmesin. */
 function sealed(config) {
+  Object.defineProperty(config, "toJSON", { value: () => ({ enabled: config.enabled, customers: config.customers }) });
+  Object.defineProperty(config, inspect.custom, { value: () => `[VeyraConfig enabled=${config.enabled} customers=${config.customers}]` });
   return Object.freeze(config);
 }
 
+/**
+ * VEYRA_ENABLED: "true" = yönetici + müşteri (ask proxy); "admin" = yalnız yönetici ("Veyra'yı aç" ve
+ * platform jetonları), müşteri ask/status uçları kapalı kalır (rıza akışı gelene kadar güvenli ara kip).
+ */
 export function loadVeyraConfig(env = process.env) {
+  const mode = String(env.VEYRA_ENABLED ?? "").trim().toLowerCase();
+  if (mode !== "true" && mode !== "admin") return DISABLED;
   return sealed({
     enabled: true,
+    customers: mode === "true",
     askUrl: parseBaseUrl(env.VEYRA_URL),
     // Yönetici "Veyra'yı aç" bağlantısının kökü: VEYRA_URL'nin kökeni (yol/sorgu yok).
     publicOrigin: new URL(env.VEYRA_URL.trim()).origin,

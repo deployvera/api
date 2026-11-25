@@ -120,11 +120,13 @@ export function makeVeyraAskRouter({
   const customerOnly = (req, res, next) => (req.user?.role === "admin" ? sendError(res, 403, "forbidden") : next());
 
   router.get("/status", requireAuth, sessionOnly, (req, res, next) => {
+    if (!config.customers) return res.json({ enabled: false });   // "admin" kipinde müşteriye kapalı
     return next();
   }, customerOnly, limiters.status, (_req, res) => res.json({ enabled: true }));
 
   router.post("/ask",
     // Kapalıyken başka hiçbir iş yapılmaz: kimlik doğrulama, jeton, ağ çağrısı yok.
+    (_req, res, next) => (config.customers ? next() : sendError(res, 503, "veyra_disabled")),
     requireAuth, sessionOnly, customerOnly, limiters.minute, limiters.day,
     (req, res, next) => {
       const input = parseAskInput(req.body);

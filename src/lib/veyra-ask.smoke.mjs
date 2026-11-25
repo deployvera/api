@@ -219,10 +219,17 @@ function parseSse(text) {
 // ============================================================ 1) yapılandırma
 {
   const off = loadVeyraConfig({});
+  assert.deepEqual(JSON.parse(JSON.stringify(off)), { enabled: false, customers: false });
   assert.equal(loadVeyraConfig({ VEYRA_ENABLED: "false", VEYRA_URL: "javascript:x" }).enabled, false, "kapalıyken başka değişken doğrulanmaz");
+  assert.equal(loadVeyraConfig({ VEYRA_ENABLED: "yes" }).enabled, false, "yalnız açıkça true/admin açar");
 
   const base = { VEYRA_ENABLED: "true", VEYRA_URL: "http://veyra.internal:8080", VEYRA_SERVICE_KEY: "k".repeat(32), VEYRA_USER_REF_SECRET: "r".repeat(32) };
   const ok = loadVeyraConfig(base);
+  assert.equal(ok.customers, true, "true: müşteri ask yolu da açık");
+  const adminOnly = loadVeyraConfig({ ...base, VEYRA_ENABLED: "admin" });
+  assert.equal(adminOnly.enabled, true, "admin: yönetici yolu açık");
+  assert.equal(adminOnly.customers, false, "admin: müşteri ask yolu kapalı");
+  assert.equal(loadVeyraConfig({}).customers, false);
   assert.equal(ok.askUrl, "http://veyra.internal:8080/internal/v1/ask");
   assert.equal(loadVeyraConfig({ ...base, VEYRA_URL: "https://veyra.example.test/prefix/" }).askUrl, "https://veyra.example.test/prefix/internal/v1/ask");
   assert.equal(ok.timeoutMs, 120_000);
@@ -407,6 +414,22 @@ const secretsSeen = () => [SERVICE_KEY, USER_REF_SECRET];
   assert.equal(closed.rate.configs.length, 3);
   assert.ok(closed.limiters.minute.calls === 0 && closed.limiters.day.calls === 0, "hız sınırı bile sayılmadı");
   allLoggers.push(closed.logger);
+}
+
+// ===================================================== 5b) "admin" kipi: yönetici yolu açık, müşteri ask/status kapalı
+{
+  let fetched = 0;
+  const adminMode = loadVeyraConfig({ VEYRA_ENABLED: "admin", VEYRA_URL: "http://127.0.0.1:1", VEYRA_SERVICE_KEY: SERVICE_KEY, VEYRA_USER_REF_SECRET: USER_REF_SECRET });
+  const ctx = buildApp({ config: adminMode, fetchImpl: async () => { fetched += 1; throw new Error("ağ çağrısı olmamalı"); } });
+  await serve(ctx.app, async (base) => {
+    const response = await post(base, USER_A, { message: "merhaba" });
+    assert.deepEqual([response.status, await response.json()], [503, { error: "veyra_disabled" }]);
+    const status = await fetch(`${base}/api/assistant/status`, { headers: { authorization: `Bearer ${sessionFor(USER_A)}` } });
+    assert.deepEqual([status.status, await status.json()], [200, { enabled: false }]);
+  });
+  assert.equal(ctx.store.calls, 0, "admin kipinde müşteri jetonu üretilmez");
+  assert.equal(fetched, 0);
+  allLoggers.push(ctx.logger);
 }
 
 // ===================================================== 6) kimlik / rol / doğrulama (açıkken)
