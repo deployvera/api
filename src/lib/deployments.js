@@ -30,6 +30,8 @@ import * as giteaOAuth from "./gitea-oauth.js";
 import { sanitizeBuildLog } from "./build-log-sanitizer.js";
 import redisClient from "../config/redis.js";
 import sql from "../config/db.js";
+import { sendAdminDeploymentFailureMail, sendDeploymentFailureMail, sendAdminOperationalErrorMail } from "./mailer.js";
+import { checkPushBuildCap, parsePushBuildCap, PUSH_RATE_LIMITED_ACTION, PUSH_RATE_LIMITED_EVENT_INTERVAL_S, PUSH_RATE_LIMITED_ADMIN_ALERT_TTL_S } from "./push-build-cap.js";
 import {
   CustomDomainError,
   buildCustomDomainRecords,
@@ -1708,6 +1710,60 @@ export function assertServiceOperable(deployment) {
   }
 }
 
+/**
+ * Deneme/ücretsiz hesapların push kaynaklı günlük derleme tavanı (lib/push-build-cap.js).
+ * Tek sorgu: kapsam (deneme veya ücretsiz plan; ücretli plan, yönetici hediyesi dahil, kapsam dışı),
+ * hizmetin son 24 saatteki push DEPLOY sayısı (elle dağıtımın detail'i NULL; push'lar "GitHub push…"/"Gitea push…"),
+ * ve bu dağıtım için son 1 saatte sınır olayı yazılıp yazılmadığı. Hata durumunda derleme serbest kalır.
+ */
+async function pushCapState(userId, deploymentId) {
+  const [row] = await withUser(userId, (tx) => tx`
+    SELECT (s.is_trial OR p.monthly_price = 0) AS capped,
+           CASE WHEN (s.is_trial OR p.monthly_price = 0) THEN (
+             SELECT COUNT(*)::int FROM deployment_events e JOIN deployments d2 ON d2.id = e.deployment_id
+             WHERE e.user_id = ${userId} AND e.action = 'DEPLOY' AND e.created_at > NOW() - INTERVAL '24 hours'
+               AND (e.detail LIKE 'GitHub push%' OR e.detail LIKE 'Gitea push%') AND d2.service_id = d.service_id
+           ) ELSE 0 END AS push_count,
+           EXISTS (SELECT 1 FROM deployment_events e WHERE e.user_id = ${userId} AND e.deployment_id = d.id
+                     AND e.action = ${PUSH_RATE_LIMITED_ACTION}
+                     AND e.created_at > NOW() - make_interval(secs => ${PUSH_RATE_LIMITED_EVENT_INTERVAL_S})) AS recently_limited,
+           (SELECT u.email FROM users u WHERE u.id = d.user_id) AS customer_email,
+           d.service_id
+    FROM deployments d JOIN services s ON s.id = d.service_id JOIN plans p ON p.id = s.plan_id
+    WHERE d.id = ${deploymentId}
+  `);
+  if (!row) return { capped: false, pushCount: 0, recentlyLimited: false };
+  return { capped: row.capped === true, pushCount: Number(row.push_count) || 0, recentlyLimited: row.recently_limited === true, customerEmail: row.customer_email, serviceId: row.service_id };
+}
+
+/** @returns {Promise<boolean>} true: derleme başlatılabilir. false: günlük push tavanı aşıldı, olay yazıldı. */
+async function pushBuildAllowed(userId, deploymentId) {
+  let serviceId = null;
+  const outcome = await checkPushBuildCap({
+    cap: parsePushBuildCap(process.env.PUSH_BUILD_DAILY_CAP),
+    loadState: async () => { const state = await pushCapState(userId, deploymentId); serviceId = state.serviceId ?? null; return state; },
+    recordLimitedEvent: (note) => recordEvent(userId, deploymentId, PUSH_RATE_LIMITED_ACTION, "FINISHED", note),
+    notifyAdmin: async ({ cap, pushCount, customerEmail }) => {
+      // Hesap başına 24 saatte en fazla bir yönetici e-postası (deployment-risk-notification.js ile aynı kilit deseni).
+      const key = `push-build-cap-alert:${userId}`;
+      const accepted = await redisClient.set(key, "sending", { NX: true, EX: PUSH_RATE_LIMITED_ADMIN_ALERT_TTL_S });
+      if (accepted !== "OK") return;
+      try {
+        const result = await sendAdminOperationalErrorMail({
+          code: "PUSH_BUILD_DAILY_CAP", customerEmail, serviceId, poolState: "RATE_LIMITED",
+          action: `push builds ${pushCount}/${cap} in 24h`,
+          poolError: "Trial/free account reached the daily push-build cap; further pushes are not built until it resets.",
+        });
+        if (!result?.delivered) await redisClient.del(key).catch(() => {});
+      } catch (error) {
+        await redisClient.del(key).catch(() => {});
+        throw error;
+      }
+    },
+  });
+  return outcome.allowed;
+}
+
 async function recordEvent(userId, deploymentId, action, status = "QUEUED", detail = null) {
   const [event] = await withUser(userId, (tx) => tx`
     INSERT INTO deployment_events (deployment_id, user_id, action, status, detail, finished_at)
@@ -1815,6 +1871,12 @@ export async function applyRuntimeEnvironment(userId, deploymentId) {
         await redisClient.del(deliveryKey).catch(() => {});
         continue;
       }
+      if (!(await pushBuildAllowed(target.user_id, target.deployment_id))) {
+        // Sağlayıcıya yine başarı döner (hook kapanmasın/yeniden denenmesin); aynı teslimat tekrar işlenmesin.
+        result.rateLimited = (result.rateLimited ?? 0) + 1;
+        await redisClient.set(deliveryKey, "rate-limited", { EX: 86_400 }).catch(() => {});
+        continue;
+      }
       if (queued.ignored) { await redisClient.del(deliveryKey).catch(() => {}); continue; }
       result.queued += 1;
       // Aynı GitHub teslimatının yeniden gönderilmesi ikinci build açmasın.
@@ -1873,6 +1935,11 @@ export async function deployGiteaPush({ fullName, branch, commit, deliveryId, si
       const deployment = await findDeployment(target.user_id, target.deployment_id);
       if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND");
       await assertDeploymentSourceAccess(target.user_id, deployment, { repairLegacy: true });
+      if (!(await pushBuildAllowed(target.user_id, target.deployment_id))) {
+        result.rateLimited = (result.rateLimited ?? 0) + 1;
+        await redisClient.set(key, "rate-limited", { EX: 86_400 }).catch(() => {});
+        continue;
+      }
       if (queued.ignored) { await redisClient.del(key); continue; }
       await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
         console.warn(`[gitea-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
@@ -1945,6 +2012,10 @@ export async function recoverMissedGitHubPushes(limit = 100) {
         continue;
       }
 
+      if (!(await pushBuildAllowed(target.user_id, target.deployment_id))) {
+        result.skipped += 1;
+        continue;
+      }
       const lockKey = `github:deploy-reconcile:${target.deployment_id}:${head.sha}`;
       const accepted = await redisClient.set(lockKey, "processing", { NX: true, EX: 900 });
       if (accepted !== "OK") {
@@ -3352,6 +3423,26 @@ export async function listBuilds(userId, deploymentId, page = {}) {
   }
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
+  const builds = list.map((entry) => toBuild(entry, { source: sources.get(entry.deployment_uuid) }));
+  if (skip !== 0) return builds;
+  // Günlük push tavanı nedeniyle başlatılmayan push'lar Coolify'da kayıt bırakmaz; nedeni geçmişte görünsün.
+  const skipped = await withUser(userId, (tx) => tx`
+    SELECT id, detail, created_at FROM deployment_events
+    WHERE user_id = ${userId} AND deployment_id = ${deploymentId} AND action = ${PUSH_RATE_LIMITED_ACTION}
+      AND created_at > NOW() - INTERVAL '7 days'
+    ORDER BY created_at DESC LIMIT 5
+  `).catch(() => []);
+  const notices = skipped.map((event) => toBuild({
+    deployment_uuid: `event:${event.id}`, status: "cancelled", is_webhook: true,
+    commit_message: event.detail, started_at: event.created_at, finished_at: event.created_at, logs: "[]",
+  }, { source: "PUSH" }));
+  // Sıra korunur: başlangıcı olmayan (kuyruktaki) derlemeler en üstte kalır, bildirimler tarihe göre araya girer.
+  const merged = [...builds];
+  for (const notice of notices) {
+    const at = merged.findIndex((build) => build.startedAt && build.startedAt < notice.startedAt);
+    if (at === -1) merged.push(notice); else merged.splice(at, 0, notice);
+  }
+  return merged;
 }
 
 export { selectRollbackOptions };
