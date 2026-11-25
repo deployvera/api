@@ -28,6 +28,13 @@ const source = {
     { number: 7, user_email: "a@example.test", subject: "Sitem açılmıyor <script>", priority: "HIGH", status: "OPEN", department: "TECH", updated_at: new Date(NOW) },
     { number: 6, user_email: "b@example.test", subject: "eski", priority: "LOW", status: "CLOSED", department: "TECH", updated_at: new Date(NOW) },
   ],
+  audience: async (adminId) => {
+    assert.equal(adminId, ADMIN_ID, "ülke raporu jetonun yöneticisiyle okunur");
+    return { byCountry: [
+      { country_code: "DE", country_name: "Germany", users: 3, verified: 2, active_services: 1, requests: 50, ip: "LEAK-IP" },
+      { country_code: "TR", country_name: "Türkiye", users: 30, verified: 25, active_services: 12, requests: 900 },
+    ] };
+  },
   listInvoices: async () => [
     { number: "DV-1", user_email: "a@example.test", status: "UNPAID", total: "250.00", currency: "TRY", due_at: new Date(NOW), is_sandbox: false },
     { number: "DV-2", user_email: "b@example.test", status: "PAID", total: "99", currency: "TRY", due_at: new Date(NOW), is_sandbox: false },
@@ -36,6 +43,7 @@ const source = {
 };
 
 // İçerik: alan listesi, sınırlar, maskeleme.
+const context = await buildAdminContext(source, NOW, console, ADMIN_ID);
 const text = JSON.stringify(context);
 assert.equal(context.generatedAt, new Date(NOW).toISOString());
 assert.equal(context.counts.users, 40);
@@ -54,9 +62,12 @@ assert.deepEqual(context.openTickets.map((t) => t.number), [7]);
 assert.deepEqual(context.unpaidInvoices.map((i) => i.number), ["DV-1"], "ödenmiş ve sandbox faturalar dahil değil");
 assert.equal(context.unpaidInvoices[0].total, 250);
 assert.equal(context.revenueMonths.length, ADMIN_CONTEXT_LIMITS.months);
+assert.deepEqual(context.countries.map((c) => c.country), ["Türkiye", "Germany"], "kullanıcı sayısına göre sıralı");
+assert.deepEqual(Object.keys(context.countries[0]).sort(), ["activeServices", "country", "requests", "users", "verified"]);
 assert.deepEqual(context.unavailable, []);
 
 // Bir kaynak çökerse diğerleri yine gelir; hata ayrıntısı yanıta girmez.
+const partial = await buildAdminContext({ ...source, listTickets: async () => { throw new Error("db down secret-x"); } }, NOW, { error() {} }, ADMIN_ID);
 assert.deepEqual(partial.unavailable, ["openTickets"]);
 assert.deepEqual(partial.openTickets, []);
 assert.ok(!JSON.stringify(partial).includes("secret-x"));

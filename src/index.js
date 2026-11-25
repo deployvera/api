@@ -2126,12 +2126,11 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-  }
 });
 
-});
 
   }
+
 });
 
   try {
@@ -2140,6 +2139,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    });
   } catch (error) {
   }
 });

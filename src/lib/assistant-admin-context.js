@@ -8,9 +8,11 @@ import { redactForAssistant } from "./assistant-redaction.js";
  *  - Her bölüm açık bir alan listesiyle yeni nesne kurar; sonradan eklenen sütunlar sızmaz.
  *  - Parola, oturum, jeton, env değeri ve depo adresi hiç okunmaz; hata metni/konu maskelenir ve kısaltılır.
  *  - Bir kaynak çökerse o bölüm boş gelir ve `unavailable` içinde adı geçer (hata ayrıntısı yok).
+ * Ülke dağılımı yönetici "Kitle" raporundan (admin_audience_report) gelir; adminId platform jetonunun sahibidir.
  * Kaynak `source` ile enjekte edilir (assistant-data.js: adminContextData); bu dosya veritabanına bağlanmaz.
  */
 
+export const ADMIN_CONTEXT_LIMITS = Object.freeze({ users: 15, failed: 10, tickets: 10, invoices: 10, months: 6, countries: 10 });
 const SCAN = { users: 15, deployments: 500, tickets: 50, invoices: 100 };
 const MAX_TEXT = 200;
 const MAX_SUBJECT = 120;
@@ -66,12 +68,22 @@ const toInvoice = (row) => ({
   total: num(row.total), currency: str(row.currency), dueAt: iso(row.due_at),
 });
 
+const toCountry = (row) => ({
+  country: str(row.country_name) ?? str(row.country_code), users: num(row.users), verified: num(row.verified),
+  activeServices: num(row.active_services), requests: num(row.requests),
+});
+
 const toRevenue = (row) => ({
   month: iso(row.month)?.slice(0, 7) ?? null, currency: str(row.currency), paidTotal: num(row.paid_total), invoices: num(row.invoice_count),
 });
 
 const SECTIONS = {
   counts: async (source) => toCounts(await source.counts()),
+  countries: async (source, adminId) => {
+    const report = await source.audience(adminId);
+    const rows = Array.isArray(report?.byCountry) ? report.byCountry : [];
+    return [...rows].sort((a, b) => (num(b.users) ?? 0) - (num(a.users) ?? 0)).slice(0, ADMIN_CONTEXT_LIMITS.countries).map(toCountry);
+  },
   revenueMonths: async (source) => (await source.revenueMonths(ADMIN_CONTEXT_LIMITS.months)).slice(0, ADMIN_CONTEXT_LIMITS.months).map(toRevenue),
   recentUsers: async (source) => (await source.listUsers(SCAN.users)).slice(0, ADMIN_CONTEXT_LIMITS.users).map(toUser),
   failedDeployments: async (source) => (await source.listDeployments(SCAN.deployments))
@@ -84,7 +96,9 @@ const SECTIONS = {
 };
 
 /** Yönetici özeti; bölümler bağımsız okunur, çöken bölüm boş döner. */
+export async function buildAdminContext(source, now = Date.now(), logger = console, adminId = null) {
   const names = Object.keys(SECTIONS);
+  const settled = await Promise.allSettled(names.map((name) => SECTIONS[name](source, adminId)));
   const context = { generatedAt: new Date(now).toISOString(), unavailable: [] };
   settled.forEach((result, index) => {
     const name = names[index];

@@ -309,6 +309,7 @@ export function makeAssistantApi({
   // Yönetici özeti (assistant-admin-context.js): yalnız platform jetonu; kullanıcı jetonu için uç yokmuş gibi 404.
   router.get("/admin/context", route(async (req, res) => {
     if (req.assistant.scope !== "platform" || !adminContext) throw notFound();
+    res.json({ context: await buildAdminContext(adminContext, Date.now(), logger, req.assistant.userId) });
   }));
 
   // Tanımsız her şey de 404; asistan alanı hiçbir başka yola düşmez.
