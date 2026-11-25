@@ -1,29 +1,56 @@
 # deployvera-mcp
 
+MCP server for [DeployVera](https://deployvera.com), a hosting platform for bots, automations and apps. It lets a coding assistant (Claude Code, Claude, Cursor, VS Code, Codex or any MCP client) list your projects, deploy from Git, follow builds, read logs, manage environment variables and attach custom domains.
 
 
+Docs: [deploy from Claude Code](https://deployvera.com/deploy-from-claude-code) · [AI integration](https://deployvera.com/ai-integration) · [MCP documentation](https://deployvera.com/docs/en/mcp) · [Public repository and plugin manifests](https://github.com/deployvera/deployvera-mcp)
 
+## Install
 
+You need a DeployVera account. Two ways to authenticate:
+
+- **Browser sign-in (OAuth), recommended.** Add the URL with no token. The client opens DeployVera in your browser, you choose the scopes and duration, and the client stores the login.
+- **Personal access token (`dvp_...`)**, for CI or clients without OAuth. Create one in the panel under **Settings > AI agent access** (see Security).
+
+### Claude Code
 
 ```sh
 claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
 ```
 
+Then run `/mcp` inside Claude Code and finish the browser login. With a token instead: add `--header "Authorization: Bearer dvp_..."` to the command.
 
+### Claude (web and desktop)
 
+Open Settings > Connectors (labelled Customize > Connectors in current Claude help), choose Add > Add custom connector, enter `https://mcp.deployvera.com/mcp` and sign in. Claude Desktop's `claude_desktop_config.json` is for local servers; remote servers are added as connectors.
 
+### Cursor
 
-
-
-
-
+`~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project):
 
 ```json
 {
+  "mcpServers": {
+    "deployvera": { "url": "https://mcp.deployvera.com/mcp" }
   }
 }
 ```
 
+Cursor supports OAuth for remote servers and discovers the login by itself. For a token, add `"headers": { "Authorization": "Bearer dvp_..." }`.
+
+### VS Code
+
+`.vscode/mcp.json` or the user `mcp.json`:
+
+```json
+{
+  "servers": {
+    "deployvera": { "type": "http", "url": "https://mcp.deployvera.com/mcp" }
+  }
+}
+```
+
+With a token, VS Code can prompt for it once and store it:
 
 ```json
 {
@@ -40,12 +67,25 @@ claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
 }
 ```
 
-### Local (stdio via npx)
+### Codex
 
+`~/.codex/config.toml`; the token stays in an environment variable:
 
-```sh
+```toml
+[mcp_servers.deployvera]
+url = "https://mcp.deployvera.com/mcp"
+bearer_token_env_var = "DEPLOYVERA_TOKEN"
 ```
 
+### Local (stdio via npx)
+
+Runs this package on your machine and needs a token:
+
+```sh
+claude mcp add --transport stdio --env DEPLOYVERA_TOKEN=dvp_... deployvera -- npx -y deployvera-mcp
+```
+
+Other clients (`mcp.json`):
 
 ```json
 {
@@ -60,6 +100,7 @@ claude mcp add --transport http deployvera https://mcp.deployvera.com/mcp
 ```
 
 
+## Tools (22)
 
 | Tool | Scope | What it does |
 |------|-------|--------------|
@@ -102,6 +143,13 @@ An approval is single-use and bound to your token, the action and its arguments.
 
 The server is stateless (JSON responses, no sessions), so it cannot ask the client to open the link itself through MCP URL elicitation; the link is returned in the tool result instead.
 
+## Limits: what the server cannot do
+
+- It cannot buy, upgrade or change plans, make payments, or change billing or account settings. Those stay in the panel (https://deployvera.com/clientarea). `create_project` needs a service of yours with a free app slot; when none is free, ordering capacity is a panel action.
+- It cannot read environment variable values, database credentials or connection strings, and it cannot use admin routes.
+- It only sees the signed-in account's own projects and acts with that account's token scopes, never more. Plan quotas and rate limits apply.
+- `deploy` deploys code already pushed to Git; it does not upload local files.
+
 ## Security notes
 
 - Stdio: the token lives only in the `DEPLOYVERA_TOKEN` environment variable of the MCP process. Remote: it lives only in memory for the duration of one request and is never stored or logged (only its first 12 characters appear in the access log). It is sent only in the `Authorization` header to the configured API and is never logged or returned in tool output.
@@ -109,6 +157,16 @@ The server is stateless (JSON responses, no sessions), so it cannot ask the clie
 - Environment variable values are write-only from the model's point of view: they are masked in `list_env_vars`, never echoed by `set_env_vars` and scrubbed from error text. Note that a value you give to the agent in a prompt is, of course, visible to that agent.
 - The API enforces ownership, plan limits, rate limits and a route allowlist on token requests; the server cannot reach admin, billing or account routes.
 - Redirects are not followed and requests time out after 30 s.
+- Tokens: a `dvp_` token is shown once when created, can be limited to the scopes `read`, `deploy`, `env` and `support`, expires after 30, 90 or 365 days, and can be revoked at any time in the panel (Settings > AI agent access). Browser sign-in grants appear there as connected apps and can be disconnected the same way.
+
+## Self-hosting the remote server
+
+```sh
+docker build -t deployvera-mcp mcp/
+docker run -p 3000:3000 deployvera-mcp
+```
+
+Routes: `POST /mcp` (needs `Authorization: Bearer dvp_...` or an OAuth `dvo_...` token), `GET /.well-known/oauth-protected-resource` (and `/mcp`), `GET /healthz`. `DEPLOYVERA_MCP_RESOURCE` (default `https://mcp.deployvera.com/mcp`) and `DEPLOYVERA_AUTH_SERVER` (default `https://api.deployvera.com`) set the advertised metadata. `GET`/`DELETE /mcp` return 405 (stateless, no SSE). Request bodies are limited to 1 MB. Each request logs one line (method, path, status, duration, first 12 characters of the token); headers and bodies are never logged. Put it behind TLS (a reverse proxy) in production.
 
 ## Development
 

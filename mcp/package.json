@@ -1,6 +1,7 @@
 {
   "name": "deployvera-mcp",
   "version": "0.7.0",
+  "description": "MCP server for DeployVera, hosting for bots, automations and apps: deploy, debug and manage projects from your coding assistant.",
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -20,12 +21,26 @@
     "test": "node --test test/*.test.mjs",
     "start": "node bin/deployvera-mcp.js"
   },
+  "homepage": "https://deployvera.com/deploy-from-claude-code",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deployvera/deployvera-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/deployvera/deployvera-mcp/issues"
+  },
   "keywords": [
     "mcp",
+    "mcp-server",
     "model-context-protocol",
     "deployvera",
     "deploy",
+    "hosting",
+    "docker",
+    "paas",
     "claude-code",
+    "cursor",
+    "vscode"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
