@@ -551,9 +551,19 @@ const router = Router({ caseSensitive: true });
 const assistantTokenStore = makeAssistantTokenStore({ sql, withUser });
 // Veyra "ask" proxy'si (docs/veyra-ask.md). VEYRA_ENABLED açıkken eksik/hatalı ayar burada, açılışta durdurur.
 const veyraConfig = loadVeyraConfig();
+// Veyra yönetici özeti için salt okunur kaynaklar (assistant-admin-context.js alan listesiyle süzer).
+const adminContextData = {
+  counts: () => admin.counts(),
+  revenueMonths: (months) => admin.revenueMonths(months),
+  listUsers: (limit) => admin.listUsers({ limit, offset: 0, scope: "ALL" }),
+  listDeployments: (limit) => admin.listDeployments({ limit, offset: 0 }),
+  listTickets: (limit) => adminListTickets({ limit }),
+  listInvoices: (limit) => admin.listInvoices({ limit, offset: 0 }),
+};
 app.use("/api/assistant/v1", makeAssistantApi({
   data: assistantData,
   platform: platformData,
+  adminContext: adminContextData,
   requireAssistantToken: makeRequireAssistantToken({ store: assistantTokenStore }),
   preAuthLimiter: rateLimit({ name: "assistant-ip", max: 300, windowSeconds: 60, keyFrom: clientIp }),
   tokenLimiter: rateLimit({ name: "assistant-token", max: 60, windowSeconds: 60, keyFrom: (req) => req.assistant.tokenId }),
@@ -2116,14 +2126,12 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    res.json({
-    });
   }
 });
 
+});
 
   }
-
 });
 
   try {
@@ -2132,7 +2140,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    });
   } catch (error) {
   }
 });

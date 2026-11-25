@@ -2,6 +2,7 @@ import { Router } from "express";
 import { redactForAssistant } from "./assistant-redaction.js";
 import { resolveStack, toSecurity } from "./assistant-stack.js";
 import { MAX_FAILURE_LOOKUPS, assistantFailure, failureNotComputed, isFailedBuild } from "./assistant-failure.js";
+import { buildAdminContext } from "./assistant-admin-context.js";
 
 /**
  * Veyra için salt okunur uçlar: GET /api/assistant/v1/...
@@ -200,6 +201,7 @@ function failure(res, error, logger) {
 }
 
 export function makeAssistantApi({
+  data, platform = null, adminContext = null, requireAssistantToken, preAuthLimiter, tokenLimiter, logger = console,
 }) {
   const router = Router();
 
@@ -302,6 +304,11 @@ export function makeAssistantApi({
     if (typeof range !== "string" || !RANGE_SHAPE.test(range)) throw new RequestError(400, "INVALID_QUERY");
     const project = await scopedProject(req);
     res.json({ usage: toUsage(await data.usage(ownerFor(req, project), range), project.id) });
+  }));
+
+  // Yönetici özeti (assistant-admin-context.js): yalnız platform jetonu; kullanıcı jetonu için uç yokmuş gibi 404.
+  router.get("/admin/context", route(async (req, res) => {
+    if (req.assistant.scope !== "platform" || !adminContext) throw notFound();
   }));
 
   // Tanımsız her şey de 404; asistan alanı hiçbir başka yola düşmez.

@@ -5,6 +5,7 @@
   "scripts": {
     "test:agent-oauth": "node src/lib/agent-oauth.smoke.mjs && node src/lib/agent-oauth.integration.mjs",
     "test:compose": "node src/lib/compose-validator.smoke.mjs && node src/lib/compose-guard.smoke.mjs",
+    "test:assistant": "node src/lib/assistant-tokens.smoke.mjs && node src/lib/assistant-api.smoke.mjs && node src/lib/assistant-admin-context.smoke.mjs",
     "test:project-live": "node src/lib/project-live-notification.smoke.mjs && node src/lib/project-live-notification.integration.mjs",
     "test:shared": "node src/lib/shared-service-context.smoke.mjs && node src/lib/shared-service.integration.mjs",
     "test:netgsm": "node src/lib/netgsm.smoke.mjs",
