@@ -6,6 +6,7 @@ import { BILLING_CURRENCIES, currencyForCountry } from "./billing-region.js";
 import { TAX_RATE } from "./invoices.js";
 import { getBillingProfile } from "./profile.js";
 import { recordLegalAcceptance } from "./legal-acceptance.js";
+import { customDomainIneligibility, findDeployment, setCustomDomain } from "./deployments.js";
 import { buildCustomDomainRecords } from "./custom-domains.js";
 import {
   DomainRegistrationError,
@@ -170,6 +171,14 @@ export async function createDomainRegistration(userId, input, { legalAcceptance 
     if (!UUID.test(String(input.deploymentId))) throw new DomainRegistrationError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
     const deployment = await findDeployment(userId, String(input.deploymentId));
     if (!deployment) throw new DomainRegistrationError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+    // Panel yalnız özel alan adına uygun projeleri listeler; uygun olmayan hedefe para ödetilip
+    // bağlama sessizce başarısız olmasın diye kayıt baştan reddedilir.
+    const ineligible = customDomainIneligibility(deployment);
+    if (ineligible) {
+      const code = ineligible === "TRIAL" ? "CUSTOM_DOMAIN_TRIAL_FORBIDDEN"
+        : ineligible === "FREE_PLAN" ? "CUSTOM_DOMAIN_FREE_FORBIDDEN" : "DOMAIN_TARGET_INELIGIBLE";
+      throw new DomainRegistrationError(code, "Bu proje özel alan adına uygun değil");
+    }
     deploymentId = deployment.id;
   }
 

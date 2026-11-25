@@ -14,7 +14,10 @@ const devicePublicKey = deviceKeys.publicKey.export({ type: "spki", format: "der
 const server = spawn(process.execPath, ["src/index.js"], { env: { ...process.env, PORT: "15839", BILLING_CRON_ENABLED: "false", ADMIN_PUSH_ENABLED: "false" }, stdio: ["ignore", "pipe", "pipe"] });
 let logs = ""; server.stdout.on("data", (v) => { logs = (logs + v).slice(-3000); }); server.stderr.on("data", (v) => { logs = (logs + v).slice(-3000); });
 let ids = [];
+async function request(path, token, method = "GET", body, proof, read = false, readWindow) {
   const response = await fetch(base + path, { method, headers: { Authorization: `${read ? "MobileRead" : "Mobile"} ${token}`,
+    "Content-Type": "application/json", ...(proof ? { "X-Admin-Reauth": proof } : {}),
+    ...(readWindow ? { "X-Admin-Read-Window": readWindow } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
   return { status: response.status, body: await response.json() };
 }
 async function approve(token, method, path, body = {}) {
@@ -40,8 +43,24 @@ try {
   const pushBody = { token: "ExpoPushToken[test_token_123456]" };
   const pushGrant = await approve(enrolled.token, "PUT", "/mobile/admin/push", pushBody);
   assert.equal((await request("/mobile/admin/push", enrolled.token, "PUT", { token: "ExpoPushToken[test_token_123456]" }, pushGrant.body.token)).status, 200);
-  for (const path of ["/admin/users?scope=ALL", "/admin/services", "/admin/databases", "/admin/plans", "/admin/invoices", "/admin/tickets", "/admin/audit", "/admin/logins", "/admin/revenue", "/mobile/admin/alerts"]) {
+  // Panel-API eşdeğerliği: web paneli bu listeler için TOTP kilidi ister; cihaz jetonu tek başına yetmez,
+  // mobil okuma penceresi gerekir (uygulama pencereyi açıp isteği bir kez yineler).
+  for (const path of ["/admin/users?scope=ALL", "/admin/tickets", "/admin/audit"]) {
+    const result = await request(path, enrolled.token);
+    assert.equal(result.status, 401, `${path} must need a read window: ${JSON.stringify(result.body)}`);
+    assert.equal(result.body.readWindow, true);
   }
+  const windowGrant = await approve(enrolled.token, "POST", "/mobile/admin/read-window", {});
+  assert.equal(windowGrant.status, 200, JSON.stringify(windowGrant.body));
+  const opened = await request("/mobile/admin/read-window", enrolled.token, "POST", {}, windowGrant.body.token);
+  assert.equal(opened.status, 201, JSON.stringify(opened.body));
+  for (const path of ["/admin/users?scope=ALL", "/admin/services", "/admin/databases", "/admin/plans", "/admin/invoices", "/admin/tickets", "/admin/audit", "/admin/logins", "/admin/revenue", "/mobile/admin/alerts"]) {
+    const result = await request(path, enrolled.token, "GET", undefined, undefined, false, opened.body.token);
+    assert.equal(result.status, 200, `${path}: ${JSON.stringify(result.body)}\n${logs}`);
+  }
+  // Kilit düzeyi yazma (ör. destek yanıtı, kötüye kullanım kararı) cihaz imzalı işlem kanıtı ister.
+  assert.equal((await request("/admin/abuse-signals/00000000-0000-4000-8000-000000000000/resolve", enrolled.token, "POST",
+    { action: "DISMISS", allowlist: false })).status, 401, "device token alone cannot resolve abuse signals");
   // Denetim: cihaz jetonu tek başına kişisel/teknik ayrıntı (reauth düzeyi) okumalarını açmaz.
   for (const path of [`/admin/users/${ids[1]}/workspace`, `/admin/users/${ids[1]}`, "/admin/log-archive"]) {
     const result = await request(path, enrolled.token); assert.equal(result.status, 401, `${path} must require reauth: ${JSON.stringify(result.body)}`);

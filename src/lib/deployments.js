@@ -725,6 +725,15 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
   const githubSource = source === "github";
   const gitlabSource = source === "gitlab";
   const giteaSource = source === "gitea";
+  let planFeatures;
+  try {
+    planFeatures = creationPlanFeatures({
+      planId: service.plan_id, giteaSource,
+    });
+  } catch (error) {
+    if (error instanceof ParityError) throw new DeployError(error.code, error.message);
+    throw error;
+  }
   if (giteaSource && !giteaOAuth.isConfigured()) {
     throw new DeployError("GITEA_NOT_CONFIGURED", "Gitea bağlantısı sunucuda yapılandırılmamış");
   }
@@ -808,6 +817,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
   }
   // Coolify statik Nixpacks imajını Nginx ile ve iç port 80'de çalıştırır.
   const port = isStatic ? 80 : Number(input.port) || 3000;
+  if (!isValidPort(port)) throw new DeployError("PORT_INVALID", "Port 1-65535 aralığında bir tam sayı olmalı");
 
   const serviceLock = await acquireServiceMutationLocks([service.id]);
   let reservation = null;
@@ -855,6 +865,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
         ...sourceLocation, ...composeFields, ...resourceShare,
       });
     } else if (giteaSource) {
+      if (planFeatures.autoDeploy) {
         if (!giteaOAuth.autoDeployConfigured()) {
           throw new DeployError("GITEA_AUTODEPLOY_UNAVAILABLE", "Gitea push webhook sunucu tarafında yapılandırılmamış");
         }
@@ -923,6 +934,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
           ${domain}, ${exposure}, ${"QUEUED"}, ${appUuid},
           ${gitlabRepository?.id ?? giteaRepository?.id ?? null}, ${githubInstallationId}, ${gitlabSource ? deployKeyId : null}, ${gitlabSource ? webhookId : giteaWebhookId},
           ${gitlabSource && webhookSecret ? gitlab.webhookSecretHash(webhookSecret) : null}, ${privateKeyUuid},
+          ${resourceShare.cpus}, ${resourceShare.memoryMb}, ${resourceShare.diskGb}, NOW(), ${planFeatures.autoDeploy}
         )
         RETURNING *
       `;
@@ -1461,6 +1473,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
             resource_move_verified_at = NULL, resource_move_job_uuid = NULL,
             resource_move_requires_host_proof = ${targetShare.resourcePool},
             resource_move_rolling_back = FALSE, status = 'STARTING',
+            auto_deploy = CASE WHEN ${targetService.plan_id === "container-free"} THEN FALSE ELSE auto_deploy END,
             resource_limits_applied_at = NOW(), updated_at = NOW()
         WHERE id = ${deploymentId}
       `;
@@ -2004,6 +2017,16 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
     throw new DeployError("DEPLOYMENT_QUARANTINED", "Güvenlik incelemesi nedeniyle kilitlenmiş dağıtımda otomatik dağıtım açılamaz");
   }
   if (enabled && deployment.plan_id === "container-free") {
+  }
+  // Panel herkese açık kaynakta düğmeyi kapatır: depoya webhook kurulamaz; Coolify'ın yerel tetikleyicisi
+  // (disableNativeManagedAutoDeploy'un kapattığı yol) doğrudan API çağrısıyla da açılmamalı.
+  const toggleBlock = autoDeployToggleBlock({
+    provider: deployment.source_provider, enabled,
+    managedLegacyGitea: Boolean(internalGiteaCloneUrl(deployment.repo_url)),
+    resourceKind: deployment.coolify_resource_kind,
+  });
+  if (toggleBlock) {
+    throw new DeployError(toggleBlock, "Otomatik dağıtım bu kaynakta kullanılamaz; bağlı GitHub, GitLab ya da Gitea deposu gerekir.");
   }
 
   if (enabled) await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });

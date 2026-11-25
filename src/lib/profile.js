@@ -9,6 +9,7 @@ import {
   phoneIndex,
 } from "../config/crypto.js";
 import { isForeignPaddleOrder, isTurkeyCountry, normalizeIdentityDocument } from "./billing-region.js";
+import { profileRequiredFieldCleared } from "./panel-parity.js";
 
 export class ProfileError extends Error {
   constructor(code, message = code) {
@@ -147,6 +148,8 @@ export const profileUniqueConflictCode = (constraint) =>
     : constraint === "users_phone_hash_key" ? "PHONE_TAKEN" : "IDENTITY_TAKEN";
 
 export async function updateProfile(userId, input) {
+  // Panel-API eşdeğerliği: panelde zorunlu alanlar (ad, soyad, ülke) doğrudan çağrıda da boşaltılamaz.
+  if (profileRequiredFieldCleared(input)) throw new ProfileError("PROFILE_INVALID");
   try {
     return await withUser(userId, async (tx) => {
       const [current] = await tx`SELECT * FROM users`;

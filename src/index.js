@@ -547,6 +547,10 @@ app.use((req, res, next) => {
 });
 
 const router = Router({ caseSensitive: true });
+// Panel-API eşdeğerliği: Internal (iç kurulum) panelinde faturalar ve planlar kapalı (internal-access.ts);
+// aynı uçlar doğrudan çağrıda da yokmuş gibi davranır.
+  ? res.status(404).json({ status: "Not found" })
+  : next()));
 // Veyra salt okunur API'si: yalnız asistan jetonu, tarayıcı CORS'u yok (sunucudan sunucuya).
 const assistantTokenStore = makeAssistantTokenStore({ sql, withUser });
 // Veyra "ask" proxy'si (docs/veyra-ask.md). VEYRA_ENABLED açıkken eksik/hatalı ayar burada, açılışta durdurur.
@@ -1296,6 +1300,11 @@ router.post(
   }
   if (socialSecurityNumber && !isValidTurkishNationalId(socialSecurityNumber)) {
     return res.status(400).json({ status: "Invalid national ID", code: "PROFILE_NATIONAL_ID_INVALID" });
+  }
+  // Panel-API eşdeğerliği: ad soyad >= 3, telefon verilirse 10-15 rakam, profil alanı uzunlukları.
+  const signupProblem = signupProfileProblem(req.body);
+  if (signupProblem) {
+    return res.status(400).json({ status: "Invalid registration details", code: signupProblem.code });
   }
   const phoneDigits = normalizePhone(phone);
   if (internalMode() && (!phoneDigits || phoneDigits.length < 10 || phoneDigits.length > 12)) {
@@ -2126,25 +2135,26 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-});
-
-
-  }
-
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
     });
+  }
+});
+
+});
+
+  }
+
+});
+});
+
+  try {
   } catch (error) {
   }
 });
 
-
+  try {
+  } catch (error) {
+  }
+});
 
 
 
@@ -4281,6 +4291,8 @@ router.post(
   suspendedTicketUserLimiter,
   reqBody(["supportToken", "subject", "message"]),
   async (req, res) => {
+    const appealProblem = suspendedAppealProblem(req.body);
+    if (appealProblem) return res.status(400).json({ status: "Invalid appeal", code: appealProblem });
     const tokenPayload = verifySuspendedSupportToken(req.body.supportToken);
     if (!tokenPayload) {
       return res.status(401).json({ status: "Invalid or expired support token", code: "SUPPORT_TOKEN_INVALID" });

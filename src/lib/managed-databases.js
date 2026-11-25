@@ -452,6 +452,7 @@ export async function controlManagedDatabase(userId, id, action) {
       "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
     );
   }
+    // Panel hazırlanan veritabanında başlat/yeniden başlat düğmelerini kapatır; ilk kurulum bozulmasın.
     throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazırlanıyor");
   }
   if (action === "stop") {

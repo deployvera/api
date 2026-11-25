@@ -74,6 +74,18 @@ export const requireAdminRead = requireAdminUnlocked;
  * alanının varlığını yalnız doğrulanmış yöneticiye gösteriyor.
  */
 export function requireAdminUnlocked(req, res, next) {
+  requireAdminUnlockedBase(req, res, () => {
+    if (!req.mobileDevice) return next();
+    // Cihaz jetonu web panelindeki TOTP kilidinin yerini tek başına tutmaz (panel-API eşdeğerliği):
+    // okuma mobil okuma penceresi, yazma cihaz imzalı tek kullanımlık işlem kanıtı ister.
+    // Mobil uygulama ikisini de zaten gönderiyor (pencere başlığı / X-Admin-Reauth).
+    if (req.method === "GET" || req.method === "HEAD") return mobileReadGate(req, res, next);
+    return actionProofGate(req, res, next);
+  });
+}
+
+/** Kilit kapısının çekirdeği: web için TOTP kilidi; cihaz kimliği üst kapılarda ayrıca denetlenir. */
+function requireAdminUnlockedBase(req, res, next) {
   requireAdmin(req, res, async () => {
     const token = req.headers["x-admin-unlock"];
 
@@ -99,6 +111,7 @@ export function requireAdminUnlocked(req, res, next) {
  * gösterebilmesi gerekiyor.
  */
 export function requireAdminReauth(req, res, next) {
+  requireAdminUnlockedBase(req, res, async () => {
     // Cihaz jetonu tek başına kişisel/teknik ayrıntı okumasını açmaz: web ile aynı taze doğrulama
     // (şifre + TOTP) istenir. Mobil yazma işlemleri requireAdminActionReauth ile cihaz imzalı kanıt kullanır.
     // Denetim: admin-mobile-device-token-skips-unlock-and-reauth-on-read-routes.
@@ -118,6 +131,11 @@ export function requireAdminReauth(req, res, next) {
 export const requireAdminReadWindow = (webGate) => (req, res, next) =>
   requireAdmin(req, res, async () => {
     if (!req.mobileDevice) return webGate(req, res, next);
+    return mobileReadGate(req, res, next);
+  });
+
+/** Cihaz isteği için okuma kapısı: yalnız GET; pencere jetonu ya da eski parola+TOTP kanıtı. */
+async function mobileReadGate(req, res, next) {
     try {
       const windowRead = req.method === "GET"
         ? await useReadWindow(req, req.headers["x-admin-read-window"]) : null;
@@ -135,6 +153,7 @@ export const requireAdminReadWindow = (webGate) => (req, res, next) =>
       return res.status(503).json({ status: "Audit logging unavailable", code: "AUDIT_UNAVAILABLE" });
     }
     return res.status(401).json({ status: "Re-authentication required", code: "REAUTH_REQUIRED", readWindow: true });
+}
 
 /** İstemci ve Redis'in birebir aynı hedefe bağladığı kanonik işlem kapsamı. */
 export function actionScope(req) {
@@ -151,6 +170,11 @@ export function actionScope(req) {
  * yazılır. Audit deposu kapalıysa hassas işlem de kapalı kalır.
  */
 export function requireAdminActionReauth(req, res, next) {
+  requireAdminUnlockedBase(req, res, () => actionProofGate(req, res, next));
+}
+
+/** Yönteme + gerçek yola (mobilde gövde özetine) bağlı, tek kullanımlık işlem kanıtı. */
+async function actionProofGate(req, res, next) {
     try {
       const scope = actionScope(req);
       const accepted = await consumeActionReauth(

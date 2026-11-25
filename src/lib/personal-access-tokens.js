@@ -14,6 +14,8 @@ export const PAT_PREFIX = "dvp_";
 export const PAT_TOKEN_LENGTH = PAT_PREFIX.length + 43;
 export const PAT_DISPLAY_PREFIX_LENGTH = 12;
 export const PAT_SCOPES = ["read", "deploy", "env", "support"];
+/** Panelin oluşturma formunda sunduğu kapsamlar. `support` yalnız OAuth (MCP) bağlantısında verilir. */
+export const PAT_CREATE_SCOPES = ["read", "deploy", "env"];
 export const PAT_EXPIRY_DAYS = [30, 90, 365];
 export const PAT_DEFAULT_EXPIRY_DAYS = 90;
 export const PAT_MAX_ACTIVE_PER_USER = 10;
@@ -157,6 +159,7 @@ export function validateCreateInput(body) {
   if (
     !Array.isArray(requested)
     || requested.length === 0
+    || requested.some((s) => typeof s !== "string" || !PAT_CREATE_SCOPES.includes(s))
     || !requested.includes("read")
   ) {
     return { ok: false, code: "INVALID_SCOPES" };

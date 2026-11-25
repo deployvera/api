@@ -25,7 +25,9 @@ async function authenticate(token, dashboard = false) {
   return { ...result, req };
 }
 
+async function guard(token, middleware, proof, method = "POST") {
   const req = { headers: { authorization: `Mobile ${token}`, "x-admin-reauth": proof },
+    method, originalUrl: "/api/admin/users/test/status", params: {}, ip: "127.0.0.1" };
   const result = { code: 200, next: false };
   await new Promise((resolve) => {
     const res = { status(code) { result.code = code; return this; }, json() { resolve(); return this; } };
@@ -48,6 +50,11 @@ try {
   const valid = await authenticate(first.token);
   assert.equal(valid.next, true, "A paired device must authenticate through RLS");
   assert.equal(valid.req.admin.id, adminId);
+  // Panel-API eşdeğerliği: web TOTP kilidi isterken cihaz jetonu tek başına kilit kapısını açmaz.
+  assert.equal((await guard(first.token, adminGuards.requireAdminUnlocked)).code, 401,
+    "A device token alone cannot write through unlock-level admin routes");
+  assert.equal((await guard(first.token, adminGuards.requireAdminUnlocked, undefined, "GET")).code, 401,
+    "A device token alone cannot read unlock-level admin routes without a read window");
   assert.equal((await guard(first.token, adminGuards.requireAdminReauth)).code, 401, "A device token alone cannot open reauth-level (PII/log) reads");
   assert.equal((await guard(first.dashboardToken, adminGuards.requireAdminUnlocked)).code, 401);
   assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth)).code, 401, "A full device token alone cannot mutate admin resources");
@@ -61,6 +68,9 @@ try {
   );
   assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth, proof.token)).next, true);
   assert.equal((await guard(first.token, adminGuards.requireAdminActionReauth, proof.token)).code, 401, "Mobile action proof must be single use");
+  const unlockProof = await grantActionReauth(adminId, "POST", "/admin/users/test/status", undefined, emptyBodyHash);
+  assert.equal((await guard(first.token, adminGuards.requireAdminUnlocked, unlockProof.token)).next, true,
+    "A signed device action proof opens unlock-level writes");
   const sanitized = dashboardCounts({ users: 5, revenue_total: 9000, email: "private", deployments: 4 });
   assert.equal(sanitized.users, 5);
   assert.equal("revenue_total" in sanitized, false);
