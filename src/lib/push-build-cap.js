@@ -23,6 +23,7 @@ export function parsePushBuildCap(raw) {
 }
 
 export function pushRateLimitedNote(cap) {
+  return `Daily automatic-deploy limit for trial/free accounts reached (${cap}); this push was not built. Manual deploy still works; the limit resets within 24 hours. / Deneme ve ücretsiz hesaplar için günlük otomatik dağıtım sınırına (${cap}) ulaşıldı; bu push derlenmedi. Elle dağıtım kullanılabilir; sınır 24 saat içinde sıfırlanır.`;
 }
 
 /**
