@@ -63,6 +63,9 @@ export function sendThrottled(res, retryAfterSeconds) {
   return res.status(429).json({ status: "Too many requests", code: "RATE_LIMITED", retryAfterSeconds });
 }
 
+/** Aynı /24'ten 24 saatte en fazla bu kadar ücretsiz plan talebi (FREE_PLAN_IP24_DAILY_LIMIT). */
+export const freePlanIpPrefixLimit = (env = process.env) => num(env.FREE_PLAN_IP24_DAILY_LIMIT, 5);
+
 export const newsletterIpPrefixLimit = (env = process.env) => num(env.NEWSLETTER_IP24_HOURLY_LIMIT, 3);
 
 /** Adres başına 24 saatte tek onay postası. true: gönderilebilir. Redis çökerse açık geçer (kayıt başına kota ayrıca var). */

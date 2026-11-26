@@ -6,6 +6,7 @@ import { coolifyErrorResponse } from "./lib/coolify-error.js";
 import { reserveAuthMail, recordAuthMailFailure, reserveNewsletterConfirmMail } from "./lib/auth-mail-guard.js";
 import { checkEmailDomain } from "./lib/email-domain.js";
 import { requireTurnstile } from "./lib/turnstile.js";
+import { createOtpThrottle, ipPrefix, signupIpPrefixLimit, newsletterIpPrefixLimit, freePlanIpPrefixLimit, reserveNewsletterConfirmOnce, sendThrottled } from "./lib/otp-throttle.js";
 import { isBulkSignupDomain } from "./lib/email-quality.js";
 import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
@@ -2298,6 +2299,9 @@ router.post("/services/trial", requireAuth, trialIpLimiter, trialUserLimiter, re
   }
 });
 
+// Ücretsiz plan: aynı /24'ten günde en fazla FREE_PLAN_IP24_DAILY_LIMIT (varsayılan 5) talep; bot çiftlikleri için.
+const freePlanIpPrefixLimiter = rateLimit({ name: "free-plan-ip24", max: () => freePlanIpPrefixLimit(), windowSeconds: 24 * 3600, keyFrom: (req) => ipPrefix(clientIp(req)) });
+router.post("/services/free", requireAuth, freePlanGuard, freePlanIpPrefixLimiter, trialIpLimiter, trialUserLimiter, async (req, res) => {
   try {
     const acceptance = readLegalAcceptance(req,res,"SERVICE_FREE");
     if (!acceptance) return;

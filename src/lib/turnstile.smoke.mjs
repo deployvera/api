@@ -102,3 +102,11 @@ assert.equal(newsletterIpPrefixLimit({ NEWSLETTER_IP24_HOURLY_LIMIT: "5" }), 5);
 }
 
 console.log("turnstile + otp throttle smoke ok");
+
+{
+  const { freePlanIpPrefixLimit } = await import("./otp-throttle.js");
+  const assert = (await import("node:assert/strict")).default;
+  assert.equal(freePlanIpPrefixLimit({}), 5);
+  assert.equal(freePlanIpPrefixLimit({ FREE_PLAN_IP24_DAILY_LIMIT: "2" }), 2);
+  console.log("free-plan /24 limit ok");
+}
