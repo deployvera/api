@@ -1,6 +1,7 @@
 import {MEASUREMENT_POLICY_VERSION,measurementAllowedForUser} from "./measurement-consent.js";
 import crypto from "crypto";
 import sql from "../config/db.js";
+import { reportDays } from "./report-query.js";
 
 export const PRODUCT_JOURNEY_STEPS = Object.freeze([
   "landing", "pricing", "registration", "registration_submit",
@@ -89,6 +90,7 @@ export function recordServerJourney(userId, step, state = "completed") {
 }
 
 export async function productJourneyReport(requestedDays, adminId) {
+  const days = reportDays(requestedDays);
   const since = new Date(Date.now() - days * 86_400_000);
   const [row, marketingRow, feedbackRow] = await Promise.all([
     sql`SELECT journey_admin_report(${adminId}, ${since}) AS report`,

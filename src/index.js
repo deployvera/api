@@ -35,6 +35,7 @@ import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
 import { awardUserMilestone } from "./lib/user-milestone.js";
 import { createReportCache } from "./lib/report-cache.js";
+import { createReportWarmup } from "./lib/report-warmup.js";
 import { scheduleSuspendedAccountPurge } from "./lib/suspended-account-purge.js";
 import { compassSession } from './lib/compass-session.js';
 import express from "express";
@@ -564,6 +565,8 @@ const adminContextData = {
   listDeployments: (limit) => admin.listDeployments({ limit, offset: 0 }),
   listTickets: (limit) => adminListTickets({ limit }),
   listInvoices: (limit) => admin.listInvoices({ limit, offset: 0 }),
+  // Yönetici paneliyle aynı önbellek: Veyra özeti ~30 sn süren sorguyu her soruda yeniden çalıştırmaz.
+  audience: (adminId) => adminReportCache.get("audience:30", () => admin.audienceReport(adminId, 30)).then((entry) => entry.value),
 };
 app.use("/api/assistant/v1", makeAssistantApi({
   data: assistantData,
@@ -2136,15 +2139,14 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    res.json({
     });
   }
 });
 
-});
 
   }
 
-});
 });
 
   try {
@@ -2153,9 +2155,13 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    });
   } catch (error) {
+    }
   }
 });
+
+
 
 
 
@@ -4964,6 +4970,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   });
   scheduleBillingCron();
   scheduleJourneyPruning();
+  scheduleAdminReportWarmup();
   scheduleCriticalSecurityMail();
   scheduleOnboardingNudges();
   scheduleFreemiumUpsells();
