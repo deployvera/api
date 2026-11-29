@@ -4,6 +4,7 @@ import {
   enqueueOnboardingNudge,
   onboardingNudgeConfig,
 } from "./onboarding-nudge.js";
+import { readFileSync } from "node:fs";
 
 // Config: on by default and signed by the founder; one switch turns it off.
 assert.deepEqual(onboardingNudgeConfig({}), { enabled: true, senderName: "Alex Founder", delayMinutes: 15 });
@@ -18,30 +19,46 @@ for (const bad of ["0", "4", "1441", "abc", "15.5"]) {
   assert.equal(onboardingNudgeConfig({ ONBOARDING_NUDGE_DELAY_MINUTES: bad }).delayMinutes, 15, `delay ${bad} falls back`);
 }
 
+// Template: a personal note in the first person, in the user's language (fallback en), for every new
+// account: 4 stages (none/free/paid/active). Plain text + unbranded HTML, English founder signature.
+const SIGNATURE = (name) => `\n${name}\nFounder, DeployVera\nfounder@deployvera.com\ndeployvera.com\nDeploy from Git at a flat price.\n`;
+
 const trNone = onboardingNudgeTemplate({ name: "Ayşe Yılmaz", lang: "tr", senderName: "Ada", stage: "none" });
 assert.match(trNone.text, /^Merhaba Ayşe,\n/);
 assert.match(trNone.text, /Ben Ada, DeployVera'nın kurucusuyum\./);
 assert.match(trNone.text, /kalıcı ücretsiz planı \(1 uygulama\) deneyebilir/);
 assert.doesNotMatch(trNone.text, /Yanıtlar doğrudan bana gelir/);
+assert.ok(trNone.text.includes(SIGNATURE("Ada")), "English signature in every language");
+assert.doesNotMatch(trNone.text, /Kurucu ·|Git’ten/, "the bilingual offer signature is not used here");
 assert.match(trNone.text, /\/docs\/tr\/quickstart/);
 assert.match(trNone.text, /bir kez gönderildi/);
 
 const trFree = onboardingNudgeTemplate({ name: "Ayşe", lang: "tr", senderName: "Ada Deniz Kaya", stage: "free" });
 assert.match(trFree.text, /Ben Ada, DeployVera/);
+assert.ok(trFree.text.includes(SIGNATURE("Ada Deniz Kaya")));
 
 const trPaid = onboardingNudgeTemplate({ name: "Ayşe", lang: "tr", senderName: "Ada", stage: "paid" });
+
+// "active": the account already created a project; it is welcomed instead of being skipped.
+const trActive = onboardingNudgeTemplate({ name: "Ayşe", lang: "tr", senderName: "Ada", stage: "active" });
+assert.doesNotMatch(trActive.text, /quickstart|henüz/, "no 'you have not started' wording or beginner guide once a project exists");
 
 const enFallback = onboardingNudgeTemplate({ name: "", lang: "es", senderName: "Ada", stage: "none" });
 assert.match(enFallback.text, /^Hi,\n/);
 assert.match(enFallback.text, /I'm Ada, founder of DeployVera\./);
 assert.match(enFallback.text, /permanent free plan \(1 app included\)/);
+assert.ok(enFallback.text.includes(SIGNATURE("Ada")));
 assert.match(enFallback.text, /\/docs\/en\/quickstart/);
 assert.match(enFallback.text, /sent once/);
+assert.equal(onboardingNudgeTemplate({ name: "", lang: "en", senderName: "Ada", stage: "bogus" }).text, onboardingNudgeTemplate({ name: "", lang: "en", senderName: "Ada", stage: "none" }).text, "unknown stage falls back to none");
 
 const enPaid = onboardingNudgeTemplate({ name: "Alex", lang: "en", senderName: "Ada", stage: "paid" });
 assert.match(enPaid.text, /^Hi Alex,\n/);
 assert.match(enPaid.text, /Your paid plan is active/);
 assert.match(enPaid.text, /connecting a repository/);
+const enActive = onboardingNudgeTemplate({ name: "Alex", lang: "en", senderName: "Ada", stage: "active" });
+assert.match(enActive.text, /Thanks for creating your first project/);
+assert.doesNotMatch(`${trActive.text}${enActive.text}`, /gördüm|I saw/, "no wording that sounds like the account is being watched");
 
 const zh = onboardingNudgeTemplate({ name: "Wei", lang: "zh", senderName: "Ada", stage: "free" });
 const de = onboardingNudgeTemplate({ name: "Hans", lang: "de", senderName: "Ada", stage: "none" });
@@ -50,7 +67,39 @@ const fr = onboardingNudgeTemplate({ name: "Claire", lang: "fr", senderName: "Ad
 assert.match(fr.text, /Bonjour Claire,\n/);
 const hostile = onboardingNudgeTemplate({ name: "Eve\r\nBcc: x@example.test <b>", lang: "en", senderName: "Ada" });
 assert.match(hostile.text, /^Hi Eve,\n/, "only the first word of the name is used");
+assert.doesNotMatch(hostile.html, /<b>|Bcc/);
+
+// Every language x stage: build-failure help in the first person, no promotion, unbranded HTML.
+const BUILD_HELP = { tr: /Derleme hata verirse/, en: /If a build fails/, de: /Wenn ein Build fehlschlägt/, fr: /Si un build échoue/, zh: /如果构建失败/ };
+const WE = { tr: /olabiliriz|edebiliriz|ekibimiz/, en: /\b(we're|we are|our team|contact us)\b/i, de: /helfen wir|unser Team|unterstützen wir/, fr: /Nous pouvons|notre équipe|Envoyez-nous/, zh: /我们很乐意|告诉我们|向我们/ };
+for (const lang of ["tr", "en", "de", "fr", "zh"]) {
+  for (const stage of ["none", "free", "paid", "active"]) {
+    const mail = onboardingNudgeTemplate({ name: "Sam", lang, senderName: "Ada", stage });
+    const tag = `${lang}/${stage}`;
+    assert.ok(mail.subject.length <= 60 && !/[\r\n]/.test(mail.subject), `${tag}: subject`);
+    assert.match(mail.text, BUILD_HELP[lang], `${tag}: build help`);
+    assert.doesNotMatch(mail.text, WE[lang], `${tag}: first person singular`);
+    assert.doesNotMatch(`${mail.subject}\n${mail.text}`, /indirim|discount|%|kampanya|offer|undefined|null/i, `${tag}: service message, no promotion`);
+    assert.ok(mail.text.includes(SIGNATURE("Ada")), `${tag}: signature`);
+    assert.ok(mail.html.includes(`<html lang="${lang}">`), `${tag}: html lang`);
+    assert.doesNotMatch(mail.html, /<img|<h1|background:#06|nb-text|button|undefined|null/i, `${tag}: no logo, header or button`);
+    assert.match(mail.html, /border-left:3px solid #C6F35C;padding:0 0 0 14px/, `${tag}: signature block`);
+    assert.match(mail.html, /Founder, DeployVera/);
+    assert.match(mail.html, /<a href="mailto:founder@deployvera\.com"/);
+    assert.equal((mail.html.match(/<a /g) || []).length, stage === "active" ? 2 : 3, `${tag}: guide (unless active) + e-mail + site`);
+  }
 }
+
+// Sender: the founder's own address when it shares the verified MAIL_FROM domain; replies always reach the founder.
+assert.deepEqual(onboardingNudgeSender("Ada", {}, "hello@deployvera.com"), { from: { name: "Ada", address: "founder@deployvera.com" }, replyTo: "founder@deployvera.com" });
+assert.deepEqual(onboardingNudgeSender("Ada", { MANUAL_REPLY_TO_EMAIL: "founder@deployvera.com" }, "hello@example.test"), { from: { name: "Ada", address: "hello@example.test" }, replyTo: "founder@deployvera.com" }, "an unaligned domain keeps MAIL_FROM so DKIM/SPF still pass");
+
+// Migration 204: an account that already has a deployment is claimed with stage "active", not skipped.
+const migration = readFileSync(new URL("../../db/204_onboarding_nudge_every_new_user.sql", import.meta.url), "utf8");
+assert.doesNotMatch(migration.replace(/^--.*$/gm, ""), /SKIPPED_ACTIVE/, "no verdict skips an account for having a deployment");
+assert.match(migration, /THEN 'active'/);
+assert.match(migration, /ONBOARDING_NUDGE_SERVER_ONLY/);
+assert.match(migration, /GRANT EXECUTE ON FUNCTION claim_onboarding_nudges\(integer\) TO hosting_app/);
 
 // Delivery: each claimed recipient gets exactly one send and one recorded outcome.
 function fakeDb(recipients) {
@@ -65,6 +114,7 @@ function fakeDb(recipients) {
 const recipients = [
   { recipient_id: "u1", recipient_email: "a@example.test", recipient_name: "Ayşe", recipient_language: "tr", recipient_stage: "free" },
   { recipient_id: "u2", recipient_email: "b@example.test", recipient_name: "Bob", recipient_language: "en", recipient_stage: "paid" },
+  { recipient_id: "u3", recipient_email: "c@example.test", recipient_name: "Cem", recipient_language: "tr", recipient_stage: "active" },
 ];
 const { db, calls } = fakeDb(recipients);
 const sends = [];
@@ -76,6 +126,7 @@ const send = async (mail) => {
 const reachable = async () => ({ ok: true });
 const result = await deliverOnboardingNudges({ db, send, config: on, checkDomain: reachable, isSuppressed: async () => false });
 assert.deepEqual(result, { claimed: 3, sent: 1 });
+assert.deepEqual(sends.map((m) => [m.to, m.lang, m.senderName, m.stage]), [["a@example.test", "tr", "Ada", "free"], ["b@example.test", "en", "Ada", "paid"], ["c@example.test", "tr", "Ada", "active"]]);
 assert.deepEqual(calls[0].values, [15], "claim uses the configured delay");
 assert.deepEqual(calls.slice(1).map((c) => c.values), [["u1", "SENT"], ["u2", "FAILED"], ["u3", "FAILED"]]);
 
@@ -124,3 +175,4 @@ const live = fakeDb([]);
 assert.equal(await enqueueOnboardingNudge("u1", { db: live.db, config: on }), true);
 assert.match(live.calls[0].query, /onboarding_nudge_enqueue/);
 
+console.log("✓ onboarding nudge: first-person founder note for every new account, 5 languages x 4 stages, one send and one outcome per claimed account");

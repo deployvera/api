@@ -1511,6 +1511,7 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
       console.warn(`[mail] doğrulanan hesap yönetici bildirimi gönderilemedi: ${error.message}`);
     });
 
+    // Her yeni hesaba kurucudan tek seferlik karşılama notu; kapalıyken satır yazılmaz.
     void enqueueOnboardingNudge(user.id).catch((error) => {
       console.warn(`[onboarding-nudge] sıraya alınamadı: ${error.message}`);
     });
@@ -2144,9 +2145,11 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+});
 
   }
 
+});
 });
 
   try {
@@ -2155,12 +2158,9 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    });
   } catch (error) {
-    }
   }
 });
-
 
 
 

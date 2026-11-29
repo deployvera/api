@@ -35,6 +35,8 @@ export async function enqueueOnboardingNudge(userId, { db = sql, config = onboar
 }
 
 /**
+ * Bekleme süresi dolan hesapları veritabanı atomik olarak ayırır (migration 204: proje oluşturmuş hesap da
+ * `active` aşamasıyla alınır); her hesap için tek gönderim denenir ve sonucu kaydedilir.
  */
 export async function deliverOnboardingNudges({
   db = sql,

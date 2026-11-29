@@ -10,6 +10,7 @@ import { createGuardedSmtpSender, smtpDeliverySettings } from "./mail-delivery.j
 import emailOutbox, { maskRecipient } from "./email-outbox.js";
 import { normalizeMailLang, recipientMailLang } from "./mail-language.js";
 import { upgradeOfferCopy, upgradeOfferFollowupCopy, upgradeOfferText, offerSignatureHtml } from "./upgrade-offer-copy.js";
+import { onboardingNudgeMail } from "./onboarding-nudge-copy.js";
 import { marketingBlockReason } from "./email-quality.js";
 import sqlDefault from "../config/db.js";
 
@@ -247,6 +248,8 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
       </table>`;
 }
 
+/**
+ */
   void theme;
 
   return `<!doctype html>
@@ -1034,9 +1037,18 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
 }
 
 /**
+ * Yeni hesaba kurucudan giden tek seferlik kişisel not (metin: onboarding-nudge-copy.js). Markasız düz metin + düz
+ * HTML; hesabın kullanımıyla ilgili bir hizmet mesajıdır, indirim ya da kampanya içermez.
  */
+}
 
-
+/**
+ * Not kurucunun kendi adresinden çıkar (teklif e-postasıyla aynı hizalama kuralı: MAIL_FROM ile aynı alan adı
+ * değilse DKIM/SPF bozulmasın diye MAIL_FROM kullanılır). Yanıtlar her durumda MANUAL_REPLY_TO_EMAIL'e gider.
+ */
+export function onboardingNudgeSender(senderName, env = process.env, defaultFrom = FROM) {
+  const { from } = upgradeOfferSender(env, defaultFrom);
+  return { from: { name: senderName, address: from.address }, replyTo: replyToFor("manual", env) };
 }
 
 export async function sendOnboardingNudgeMail({ userId, to, name, lang, senderName, stage = "none" }) {

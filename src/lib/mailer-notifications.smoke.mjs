@@ -235,6 +235,7 @@ console.log("German/French customer mail templates: ok");
   });
   for (const l of ["tr", "en", "de", "fr", "zh"]) {
     for (const [kind, mail] of Object.entries(kinds(l))) {
+      const html = mail.html || ""; // onboarding markasız düz HTML: etiket/kabuk denetimi dışında
       const all = `${mail.subject}\n${mail.text}\n${html}`;
       assert.ok(mail.subject && mail.text, `${kind}/${l}: boş çıktı`);
       if (kind !== "onboarding") {

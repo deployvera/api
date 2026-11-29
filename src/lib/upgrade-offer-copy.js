@@ -23,8 +23,11 @@ export const OFFER_SIGNATURE = {
   tagline: "Uygulamanı Git’ten sabit fiyatla yayınla · Deploy from Git at a flat price.",
   accent: "#C6F35C",
 };
+export const offerSignatureText = (g = OFFER_SIGNATURE) => {
   return [g.name, g.role, g.email, g.domain, g.tagline].join("\n");
 };
+/** E-posta uyumlu (tablo + satır içi stil, görselsiz); koyu zemin istemci temasına bırakılır. `esc`: HTML kaçışı; `g`: imza (varsayılan iki dilli). */
+export const offerSignatureHtml = (esc, g = OFFER_SIGNATURE) => {
   const f = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
   return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:20px 0 0;"><tr>`
     + `<td style="border-left:3px solid ${g.accent};padding:0 0 0 14px;font-family:${f};">`
@@ -113,6 +116,7 @@ export function upgradeOfferCopy({ lang, firstName = "", project = "", recentBui
       codeLine: `(code : ${code})`,
     },
     zh: {
+      greeting: firstName ? `${firstName}，你好：` : "你好：",
       wallApps: "我还注意到你已经用满了免费套餐的 1 个应用额度。",
       linkLead: "已应用折扣的升级链接：",
       codeLine: `（折扣码：${code}）`,
