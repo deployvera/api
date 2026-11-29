@@ -36,6 +36,7 @@ import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
 import { awardUserMilestone } from "./lib/user-milestone.js";
 import { createReportCache } from "./lib/report-cache.js";
+import { createReportCacheStore } from "./lib/report-cache-store.js";
 import { createReportWarmup } from "./lib/report-warmup.js";
 import { scheduleSuspendedAccountPurge } from "./lib/suspended-account-purge.js";
 import { compassSession } from './lib/compass-session.js';

@@ -1,6 +1,9 @@
 // Ağır yönetici raporlarını süreç açılışında önceden hesaplar.
 // Rapor önbelleği süreç içi (report-cache.js): her dağıtımda boşalıyor ve dağıtımdan sonraki ilk açılış
 // veritabanı sorgusunun tamamını (~30 sn) bekliyordu (2026-11-28).
+// Rapor fonksiyonları etkin bir yönetici kimliği ister; raporu en son isteyen yöneticinin kimliği Redis'te
+// tutulur ve açılışta onunla ısıtılır. (Rapor içeriği ayrıca report-cache-store.js ile şifreli saklanır; ısıtma
+// o kaydı bulursa sorgu çalıştırmaz ya da bayatsa arka planda yeniler.) Kimlik artık etkin
 // yönetici değilse SQL fonksiyonu reddeder; burada yalnız uyarı yazılır.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
