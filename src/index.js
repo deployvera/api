@@ -849,9 +849,25 @@ router.post("/measurement/journey/authenticated", requireAuth, journeyLimiter, (
  * Kayıtsız veya kayıtlı ziyaretçilerin sayfa görüntüleme, ülke/şehir ve kaynak/kampanya
  * talebini kaydeder (reklam hedefleme ve dönüşüm analizi için).
  */
+const VISIT_FAILURE_LOG_INTERVAL_MS = 60_000;
+let lastVisitFailureLoggedAt = 0;
+/** Ziyaret kaydı hatasını dakikada en çok bir kez, yalnız hata kodu/adıyla (IP, yol, kullanıcı bilgisi olmadan) yazar. */
+function logVisitRecordFailure(error) {
+  const now = Date.now();
+  if (now - lastVisitFailureLoggedAt < VISIT_FAILURE_LOG_INTERVAL_MS) return;
+  lastVisitFailureLoggedAt = now;
+  // Postgres veri hatalarının iletisi değer içerebilir (ör. geçersiz girdi); yalnız kodu, yeri ve bizim RAISE ettiğimiz sabit iletiler yazılır.
+  const where = [error?.table_name, error?.column_name || error?.constraint_name].filter(Boolean).join(".");
+  const raised = error?.code === "P0001" ? ` ${String(error.message).slice(0, 80)}` : "";
+  console.error(`[measurement] ziyaret kaydı yazılamadı: ${error?.code || error?.name || "Error"}${where ? ` (${where})` : ""}${raised}`);
+}
+
 router.post("/measurement/visit", journeyLimiter, async (req, res) => {
   try {
     return res.sendStatus(204);
+  } catch (error) {
+    // Ziyaretçiye hep 204 döner (ölçüm hatası sayfayı etkilemez) ama neden günlüğe yazılır; aksi halde kayıt sessizce durabiliyor.
+    logVisitRecordFailure(error);
     return res.sendStatus(204);
   }
 });
@@ -2148,11 +2164,9 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
-});
 
   }
 
-});
 });
 
   try {
@@ -2161,7 +2175,9 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    });
   } catch (error) {
+    }
   }
 });
 
