@@ -9,6 +9,7 @@ import { requireTurnstile } from "./lib/turnstile.js";
 import { createOtpThrottle, ipPrefix, signupIpPrefixLimit, newsletterIpPrefixLimit, freePlanIpPrefixLimit, reserveNewsletterConfirmOnce, sendThrottled } from "./lib/otp-throttle.js";
 import { isBulkSignupDomain } from "./lib/email-quality.js";
 import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
+import { resourceMonitorFailure } from "./lib/resource-monitor-error.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
 import { scheduleFreemiumUpsells } from "./lib/freemium-upsell.js";
@@ -542,6 +543,7 @@ app.use((req, res, next) => {
   res.json = (body) => {
     // Yalnızca sunucu/sağlayıcı arızaları (5xx) yöneticiye bildirilir; 4xx beklenen sonuçtur (bkz. admin-mail-policy.js).
     if (body && shouldMailAdmin(res.statusCode, body.code)) {
+      void notifyAdminApiErrorCode(req, { code: body.code, message: "", note: res.locals?.adminAlertNote }, body.code);
     }
     return sendJson(body);
   };
@@ -2165,6 +2167,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 
 
+
 });
 
   try {
@@ -3330,6 +3333,8 @@ function notifyAdminApiErrorCode(req, error, fallbackCode) {
       customerEmail: account?.email || req.user.email || "bilinmiyor",
       serviceId,
       poolState: error?.poolState || "API_ERROR",
+      // Yalnız yol işleyicisinin sabit neden kodlarından ürettiği kısa not (ham sağlayıcı metni değil).
+      poolError: typeof error?.note === "string" ? error.note : "",
       action: route,
     });
   })().catch((mailError) => {
@@ -3735,6 +3740,7 @@ router.post("/services/:id/deployments", requireAuth, requirePrivilegedAccountUn
 
 router.get("/deployments/:id/builds/:buildId/resource-usage",requireAuth,requirePrivilegedAccountUnlock,deploymentProviderReadLimiter,async(req,res)=>{
  try{res.json({buildUsage:await customerBuildUsage(resourceUserId(req),req.params.id,req.params.buildId)})}
+ catch(error){if(error instanceof DeployError)return res.status(404).json({code:error.code});sendResourceMonitorFailure(res,error)}
 });
 
 router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {

@@ -5,6 +5,9 @@
  * kullanır; aksi hâlde her müşteri sayfası ayrı e-posta üretiyordu.
  */
 export const ALERT_DEDUPE_SECONDS = 15 * 60;
+const PLATFORM_WIDE_CODES = new Set([
+  "DEPLOY_ENGINE_UNAVAILABLE", "COOLIFY_UNAVAILABLE", "DATABASE_BACKEND_UNAVAILABLE",
+]);
 
 export const alertDedupeKey = (code, serviceId) =>
 
