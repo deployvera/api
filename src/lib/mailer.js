@@ -244,7 +244,6 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // ile kendi adresini verebilir.
 
 /** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
 
@@ -1040,6 +1039,19 @@ export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended
  * Yeni hesaba kurucudan giden tek seferlik kişisel not (metin: onboarding-nudge-copy.js). Markasız düz metin + düz
  * HTML; hesabın kullanımıyla ilgili bir hizmet mesajıdır, indirim ya da kampanya içermez.
  */
+export function onboardingNudgeTemplate({ name, lang = "en", senderName, stage = "none", unsubscribeUrl = null }) {
+  return onboardingNudgeMail({ name, lang: normalizeMailLang(lang), senderName, stage, panel: PANEL, escapeHtml, unsubscribeUrl });
+}
+
+/**
+ * Not artık her yeni hesaba gittiği için abonelikten çıkma bağlantısı taşır (bülten bağlantısıyla aynı imzalı adres:
+ * tıklayan adres newsletter_opt_outs'a girer ve sonraki pazarlama postalarını almaz). İmza anahtarı yoksa bağlantı
+ * üretilemez; not yine gider, doğrulanamayacak bir bağlantı eklenmez.
+ */
+export function onboardingNudgeUnsubscribe(to, env = process.env, panel = PANEL) {
+  if (!env.SESSION_SECRET) return { url: null, headers: {} };
+  const url = newsletterUnsubscribeUrl(panel, to, env.SESSION_SECRET);
+  return { url, headers: { "List-Unsubscribe": `<${url}>` } };
 }
 
 /**
@@ -1052,12 +1064,15 @@ export function onboardingNudgeSender(senderName, env = process.env, defaultFrom
 }
 
 export async function sendOnboardingNudgeMail({ userId, to, name, lang, senderName, stage = "none" }) {
+  const unsubscribe = onboardingNudgeUnsubscribe(to);
+  const { subject, text, html } = onboardingNudgeTemplate({ name, lang, senderName, stage, unsubscribeUrl: unsubscribe.url });
   if (await marketingMailBlocked("onboarding_nudge", to, { userId })) return { delivered: false, suppressed: true };
   if (undelivered("onboarding_nudge", to, { userId })) {
     console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
     return { delivered: false };
   }
   const info = await sendTracked("onboarding_nudge", {
+    ...onboardingNudgeSender(senderName), to, subject, text, html, headers: unsubscribe.headers,
   }, { userId });
   console.log(`[mail] ${subject} → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true };

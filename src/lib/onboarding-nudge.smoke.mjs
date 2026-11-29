@@ -5,6 +5,7 @@ import {
   onboardingNudgeConfig,
 } from "./onboarding-nudge.js";
 import { readFileSync } from "node:fs";
+import { onboardingNudgeSender, onboardingNudgeTemplate, onboardingNudgeUnsubscribe } from "./mailer.js";
 
 // Config: on by default and signed by the founder; one switch turns it off.
 assert.deepEqual(onboardingNudgeConfig({}), { enabled: true, senderName: "Alex Founder", delayMinutes: 15 });
@@ -89,6 +90,24 @@ for (const lang of ["tr", "en", "de", "fr", "zh"]) {
     assert.equal((mail.html.match(/<a /g) || []).length, stage === "active" ? 2 : 3, `${tag}: guide (unless active) + e-mail + site`);
   }
 }
+
+// Unsubscribe: every language carries a translated link in text and HTML; the List-Unsubscribe header matches it.
+const UNSUB = "https://deployvera.com/unsubscribe?e=a%40example.test&t=tok";
+const UNSUB_LABEL = { tr: "Bu tür e-postaları almak istemiyorum", en: "Unsubscribe from these e-mails", de: "Diese E-Mails abbestellen", fr: "Se désabonner de ces e-mails", zh: "取消订阅这些邮件" };
+for (const lang of ["tr", "en", "de", "fr", "zh"]) {
+  for (const stage of ["none", "active"]) {
+    const mail = onboardingNudgeTemplate({ name: "Sam", lang, senderName: "Ada", stage, unsubscribeUrl: UNSUB });
+    assert.ok(mail.text.endsWith(`${UNSUB_LABEL[lang]}: ${UNSUB}\n`), `${lang}/${stage}: text unsubscribe line is last`);
+    assert.ok(mail.html.includes(`<a href="${UNSUB.replace(/&/g, "&amp;")}" style="color:#888888;">${UNSUB_LABEL[lang]}</a>`), `${lang}/${stage}: html unsubscribe link`);
+    assert.equal((mail.html.match(/<a /g) || []).length, stage === "active" ? 3 : 4, `${lang}/${stage}: one extra link`);
+    assert.doesNotMatch(mail.html, /<img|<h1|button/i);
+  }
+}
+assert.doesNotMatch(onboardingNudgeTemplate({ name: "Sam", lang: "tr", senderName: "Ada" }).text, /almak istemiyorum/, "no dangling label without a URL");
+const withSecret = onboardingNudgeUnsubscribe("User@Example.test", { SESSION_SECRET: "s".repeat(32) }, "https://deployvera.com");
+assert.match(withSecret.url, /^https:\/\/deployvera\.com\/unsubscribe\?e=user%40example\.test&t=[A-Za-z0-9_-]+$/);
+assert.deepEqual(withSecret.headers, { "List-Unsubscribe": `<${withSecret.url}>` });
+assert.deepEqual(onboardingNudgeUnsubscribe("user@example.test", {}, "https://deployvera.com"), { url: null, headers: {} }, "no secret: mail still goes out, without a link that could not be verified");
 
 // Sender: the founder's own address when it shares the verified MAIL_FROM domain; replies always reach the founder.
 assert.deepEqual(onboardingNudgeSender("Ada", {}, "hello@deployvera.com"), { from: { name: "Ada", address: "founder@deployvera.com" }, replyTo: "founder@deployvera.com" });

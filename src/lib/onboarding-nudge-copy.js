@@ -25,6 +25,7 @@ export const FOUNDER_SIGNATURE_EN = Object.freeze({
 const COPY = {
   tr: {
     greeting: (first) => `Merhaba${first ? ` ${first}` : ""},`,
+    unsubscribe: "Bu tür e-postaları almak istemiyorum",
     stages: (me) => ({
       none: {
       },
@@ -40,6 +41,7 @@ const COPY = {
     greeting: (first) => `Hi${first ? ` ${first}` : ""},`,
     build: "If a build fails or your app won't start, reply with the error and I'll look at it and tell you what to change.",
     guide: (url) => `If you'd rather try it yourself, the quickstart is here: ${url}`,
+    unsubscribe: "Unsubscribe from these e-mails",
     stages: (me) => ({
       none: {
         body: "Reply with what you're building or your repository link and I'll help set it up. No Dockerfile yet? We'll sort it out together.",
@@ -63,6 +65,7 @@ const COPY = {
   },
   de: {
     greeting: (first) => `Hallo${first ? ` ${first}` : ""},`,
+    unsubscribe: "Diese E-Mails abbestellen",
     stages: (me) => ({
       none: {
       },
@@ -79,6 +82,7 @@ const COPY = {
   fr: {
     greeting: (first) => `Bonjour${first ? ` ${first}` : ""},`,
     guide: (url) => `Si vous préférez essayer par vous-même, le guide est ici : ${url}`,
+    unsubscribe: "Se désabonner de ces e-mails",
     stages: (me) => ({
       none: {
         subject: "Et si on mettait votre première app en ligne ensemble ?",
@@ -107,6 +111,7 @@ const COPY = {
     greeting: (first) => `你好${first ? `，${first}` : ""}：`,
     build: "如果构建失败或应用无法启动，请把报错信息回复给我，我会查看并告诉你需要修改什么。",
     guide: (url) => `如果你想先自己尝试，快速入门指南在这里：${url}`,
+    unsubscribe: "取消订阅这些邮件",
     stages: (me) => ({
       none: {
         intro: `我是 DeployVera 的创始人 ${me}。你的账户已经就绪，但目前还没有开通任何服务。`,
@@ -138,8 +143,11 @@ const pick = (value, allowed, fallback) => {
 const firstNameOf = (name) => String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
 
 /**
+ * @param {{ name?: string, lang?: string, senderName: string, stage?: string, panel: string, escapeHtml: (value: unknown) => string, unsubscribeUrl?: string|null }} input
+ *   `unsubscribeUrl`: verilirse altbilgiye abonelikten çıkma bağlantısı eklenir (mailer aynı adresi List-Unsubscribe başlığına yazar).
  * @returns {{ subject: string, text: string, html: string }}
  */
+export function onboardingNudgeMail({ name, lang = "en", senderName, stage = "none", panel, escapeHtml, unsubscribeUrl = null }) {
   const normalizedLang = pick(lang, NUDGE_LANGS, "en");
   const normalizedStage = pick(stage, NUDGE_STAGES, "none");
   const pack = COPY[normalizedLang];
@@ -158,6 +166,8 @@ const firstNameOf = (name) => String(name || "").trim().split(/\s+/)[0].replace(
     copy.closing,
   ].filter(Boolean);
 
+  const unsubscribeText = unsubscribeUrl ? `${pack.unsubscribe}: ${unsubscribeUrl}\n` : "";
+  const text = `${blocks.join("\n\n")}\n\n${offerSignatureText(signature)}\n\n${pack.footer}\n${unsubscribeText}`;
 
   const paragraph = (block) => {
     const escaped = escapeHtml(block);
@@ -166,12 +176,16 @@ const firstNameOf = (name) => String(name || "").trim().split(/\s+/)[0].replace(
       : escaped;
     return `<p style="margin:0 0 14px;">${linked}</p>`;
   };
+  const unsubscribeHtml = unsubscribeUrl
+    ? `<br><a href="${escapeHtml(unsubscribeUrl)}" style="color:#888888;">${escapeHtml(pack.unsubscribe)}</a>`
+    : "";
   const html = `<!DOCTYPE html>
 <html lang="${normalizedLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(copy.subject)}</title></head>
 <body style="margin:0;padding:16px;background:#ffffff;color:#222222;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55;">
 <div style="max-width:560px;">
 ${blocks.map(paragraph).join("\n")}
 ${offerSignatureHtml(escapeHtml, signature)}
+<p style="margin:24px 0 0;font-size:12px;color:#888888;">${escapeHtml(pack.footer)}${unsubscribeHtml}</p>
 </div>
 </body></html>`;
 
