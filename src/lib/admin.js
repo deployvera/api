@@ -88,6 +88,15 @@ export function requireAdminUnlocked(req, res, next) {
 function requireAdminUnlockedBase(req, res, next) {
   requireAdmin(req, res, async () => {
     const token = req.headers["x-admin-unlock"];
+    let unlocked = false;
+    try {
+      unlocked = await checkUnlock(req.user.id, token);
+    } catch (error) {
+      // Kilit deposuna ulaşılamıyorsa kapı AÇILMAZ (kapalı başarısız); yakalanmamış reddedilme süreci de düşürmez.
+      console.error("[admin] kilit doğrulanamadı:", error.message);
+      return res.status(503).json({ status: "Error", code: "ADMIN_UNLOCK_UNAVAILABLE" });
+    }
+    if (unlocked) return next();
 
     console.warn(`[admin] kilitsiz işlem denemesi: ${req.user.email} → ${req.originalUrl}`);
     return res.status(403).json({
@@ -116,6 +125,12 @@ export function requireAdminReauth(req, res, next) {
     // (şifre + TOTP) istenir. Mobil yazma işlemleri requireAdminActionReauth ile cihaz imzalı kanıt kullanır.
     // Denetim: admin-mobile-device-token-skips-unlock-and-reauth-on-read-routes.
     const token = req.headers["x-admin-reauth"];
+    try {
+      if (await checkReauth(req.user.id, token)) return next();
+    } catch (error) {
+      console.error("[admin] yeniden doğrulama kanıtı denetlenemedi:", error.message);
+      return res.status(503).json({ status: "Error", code: "ADMIN_UNLOCK_UNAVAILABLE" });
+    }
 
     return res.status(401).json({ status: "Re-authentication required", code: "REAUTH_REQUIRED" });
   });
