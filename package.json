@@ -40,6 +40,10 @@
     "test:client-ip-mode": "node src/lib/client-ip-mode.smoke.mjs && node src/lib/client-ip-mode.integration.mjs",
     "test:ses": "node src/lib/ses-feedback.smoke.mjs",
     "test:refresh-race": "node src/lib/refresh-race-revocation.integration.mjs",
+    "test:ses:db": "node src/lib/ses-feedback-store.integration.mjs",
+    "prepare": "node scripts/security/install-hooks.mjs || exit 0",
+    "security:audit": "node scripts/security/audit-gate.mjs --mode=build",
+    "test:security-gate": "node scripts/security/audit-gate.smoke.mjs"
   },
   "keywords": [],
   "author": "",
@@ -59,4 +63,7 @@
   "devDependencies": {
   },
   "overrides": {
+  },
+  "engines": {
+    "node": ">=24 <25"
 }

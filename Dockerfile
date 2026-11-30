@@ -1,5 +1,10 @@
 WORKDIR /app
 COPY package.json package-lock.json ./
+# Güvenlik kapısı: izinsiz kritik/yüksek üretim açığı varsa build burada durur ve Coolify çalışan önceki sürümü olduğu gibi bırakır
+# (docs/ops/dependency-security-gate.md). Önceki sürüme dönmek için Coolify'da Rollback kullan: yeniden build etmez, kapıya takılmaz.
+COPY scripts/security ./scripts/security
+COPY security ./security
+RUN node scripts/security/audit-gate.mjs --mode=build
 RUN --mount=type=cache,id=deployvera-api-npm,target=/root/.npm,sharing=locked npm ci --omit=dev
 
 # migrate-remote.mjs migration dosyalarını gerçek psql ile uyguluyor —
@@ -7,6 +12,10 @@ RUN --mount=type=cache,id=deployvera-api-npm,target=/root/.npm,sharing=locked np
 # çok ifadeli/dolar-tırnaklı SQL dosyalarında yanlış hata veriyordu).
 # Coolify'nin container health-check'i HTTP yoklaması için curl kullanır.
 RUN apk add --no-cache postgresql-client curl git
+# Çalışma zamanında npm/corepack/yarn gerekmez (CMD doğrudan node çalıştırır). İmajla gelen gömülü npm bağımlılıkları
+# (tar, glob…) imaj taramalarında uyarı üretmesin ve saldırı yüzeyi olmasın diye kaldırılır; apk upgrade Alpine yamalarını alır.
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 COPY --from=dependencies-env --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node . .
