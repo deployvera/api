@@ -334,6 +334,8 @@ export async function assertRepositoryAccess(userId, repoUrl) {
   const parts = url.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").split("/");
   if (parts.length !== 2 || parts.some(part => !/^[a-z0-9_.-]+$/i.test(part) || part === "." || part === "..")) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
   const { token } = await validToken(userId);
+  // Tarama/dağıtım yolu yavaş ağda geçici hata görebilir: idempotent GET yeniden denenir (en çok 3 deneme x 10 sn).
+  const { payload: repo } = await request(`/repos/${parts.map(encodeURIComponent).join("/")}`, token, { retry: true, timeoutMs: 10_000 });
   if (!Number.isSafeInteger(Number(repo.id)) || !repo.full_name) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
   return { id: Number(repo.id), fullName: String(repo.full_name), htmlUrl: String(repo.html_url),
     sshUrl: String(repo.ssh_url || ""), private: repo.private === true,
@@ -490,6 +492,7 @@ const toCommit = (entry) => ({
 
 async function repositoryPath(userId, repositoryId) {
   const { token } = await validToken(userId);
+  const { payload: repository } = await request(`/repositories/${encodeURIComponent(repositoryId)}`, token, { retry: true, timeoutMs: 10_000 });
   if (Number(repository.id) !== Number(repositoryId) || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository.full_name || "")) throw new GiteaOAuthError("GITEA_REPO_FORBIDDEN");
   return repository.full_name.split("/").map(encodeURIComponent).join("/");
 }
@@ -505,6 +508,7 @@ export async function listRepositoryCommits(userId, repositoryId, branch, limit 
   const { token } = await validToken(userId);
   const path = await repositoryPath(userId, repositoryId);
   const query = new URLSearchParams({ sha: String(branch || "main"), limit: String(Math.min(100, Math.max(1, Number(limit) || 50))), stat: "false", verification: "false", files: "false" });
+  const { payload } = await request(`/repos/${path}/commits?${query}`, token, { retry: true, timeoutMs: 10_000 });
   return (Array.isArray(payload) ? payload : []).map(toCommit).filter((item) => item.sha);
 }
 

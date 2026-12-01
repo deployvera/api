@@ -1,14 +1,35 @@
 export class RepositoryRiskScanError extends Error {
+  constructor(code = "DEPLOYMENT_SECURITY_SCAN_UNAVAILABLE", causeCode = null, cause = null) {
     super(code === "DEPLOYMENT_RISK_BLOCKED" ? code : "DEPLOYMENT_SECURITY_SCAN_UNAVAILABLE");
     this.name = "RepositoryRiskScanError";
     this.code = code;
     this.causeCode = /^[A-Z0-9_]{1,80}$/.test(String(causeCode || "")) ? String(causeCode) : null;
+    // Teşhis için kaynak hatanın HTTP durumu, kısa arındırılmış mesajı ve başarısız adım (yalnız günlük; kullanıcıya gitmez).
+    const status = Number(cause?.status);
+    this.causeStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+    this.causeDetail = sanitizeCauseDetail(cause?.message);
+    this.causeStep = /^[a-z]{1,16}$/.test(String(cause?.step || "")) ? String(cause.step) : null;
   }
 }
 
+/** Token, kimlik bilgili URL ve sorgu dizesi içermeyen, en çok 120 karakterlik tek satır. */
+export function sanitizeCauseDetail(message) {
+  if (!message) return null;
+  const text = String(message)
+    .replace(/https?:\/\/\S+/gi, "<url>")
+    .replace(/\b(?:token|bearer|authorization|password|secret)\b\s*[:=]?\s*\S+/gi, "<redacted>")
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "<redacted>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  return text || null;
 }
 
+async function step(name, work) {
+  try { return await work(); }
+  catch (error) { if (error && typeof error === "object" && !error.step) error.step = name; throw error; }
 }
+
 
 async function providerReader(context) {
   const providerName = String(context.sourceProvider || "PUBLIC").toUpperCase();
@@ -36,8 +57,13 @@ async function providerReader(context) {
 
   if (providerName === "GITEA") {
     const gitea = await import("./gitea-oauth.js");
+    const repository = await step("repo", () => gitea.assertRepositoryAccess(context.userId, context.repoUrl));
+    const commits = await step("commits", () => gitea.listRepositoryCommits(context.userId, repository.id, context.branch, 1));
     const sha = commits[0]?.sha;
     if (!sha) throw new RepositoryRiskScanError();
+    const root = await step("contents", () => gitea.readRepositoryRoot(context.userId, context.repoUrl, sha));
+    const readFile = (name) => step("contents", () => root.readFile(name));
+    return { sha, ...root, readFile };
   }
 
   throw new RepositoryRiskScanError();
@@ -47,4 +73,5 @@ async function providerReader(context) {
 export async function inspectRepositoryRisk(context, { readerFor = providerReader } = {}) {
   let reader;
   try { reader = await readerFor(context); }
+  catch (error) { throw new RepositoryRiskScanError("DEPLOYMENT_SECURITY_SCAN_UNAVAILABLE", error?.code, error); }
 }

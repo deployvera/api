@@ -1230,6 +1230,7 @@ export async function repositoryRiskGate(uuid, application, validatedSha = null)
     if (error?.code === "DEPLOYMENT_POLICY_BLOCKED") throw error;
     const providerName = String(error?.causeCode || error?.code || "UNKNOWN").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
     const providerLabel = String(deployment?.source_provider || "UNKNOWN").replace(/[^A-Z0-9_]/gi, "").slice(0, 16);
+    console.warn(`[deployment-risk] scan unavailable provider=${providerLabel || "UNKNOWN"} reason=${providerName || "UNKNOWN"} status=${error?.causeStatus ?? "none"} step=${error?.causeStep || "unknown"} detail=${JSON.stringify(error?.causeDetail || "")}`);
     const unavailable = new CoolifyError(
       503,
       "Depo güvenlik denetimi tamamlanamadı; doğrulama sağlanana kadar yayın durduruldu.",

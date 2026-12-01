@@ -90,6 +90,11 @@ assert.deepEqual([502, 503, 504, 500, 401].map(isTransientStatus), [true, true, 
 const oauth = await readFile(new URL("./gitea-oauth.js", import.meta.url), "utf8");
 assert.match(oauth, /method === "GET" \? await retryIdempotent\(send, \{ signal \}\) : await send\(\)/, "git-upload-pack POST yeniden denenmez");
 assert.match(oauth, /request\(`\/repositories\/\$\{repositoryId\}`, token, \{ retry: true/);
+// Tarama yolundaki GET'ler (depo, commit listesi, içerik, repositoryPath) geçici hatada yeniden denenir; yazma çağrıları denenmez.
+assert.match(oauth, /request\(`\/repos\/\$\{parts\.map\(encodeURIComponent\)\.join\("\/"\)\}`, token, \{ retry: true, timeoutMs: 10_000 \}\)/);
+assert.match(oauth, /request\(`\/repos\/\$\{path\}\/commits\?\$\{query\}`, token, \{ retry: true, timeoutMs: 10_000 \}\)/);
+assert.match(oauth, /request\(`\/repositories\/\$\{encodeURIComponent\(repositoryId\)\}`, token, \{ retry: true, timeoutMs: 10_000 \}\)/);
+assert.doesNotMatch(oauth, /method: "(?:POST|PATCH|DELETE)"[^}]*retry: true/);
 assert.match(oauth, /cloneCache\.remember\(userId, "token"/);
 assert.match(oauth, /invalidateGiteaCloneAccess\(userId\)/g);
 assert.equal((oauth.match(/await invalidateGiteaCloneAccess\(userId\)/g) || []).length, 2, "yeniden bağlama ve bağlantı kesme");
