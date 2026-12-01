@@ -411,13 +411,53 @@ export async function readRepositoryRoot(userId, repoUrl, branch) {
   const { token } = await validToken(userId);
   const repository = await assertRepositoryAccess(userId, repoUrl);
   const path = repository.fullName.split("/").map(encodeURIComponent).join("/");
+  const rawRef = String(branch || repository.defaultBranch || "main");
+  // contents API Gitea 1.21'de her girdi için son-commit bilgisi hesaplar ve büyük depolarda zaman aşımına düşer;
+  // git/trees + git/blobs ucuzdur. Ref dal adı ya da commit SHA olabilir (Gitea ikisini de çözer).
   const optional = async (suffix) => {
+    try { return (await request(`/repos/${path}/git/${suffix}`, token, { retry: true, timeoutMs: 10_000 })).payload; }
     catch (error) {
       if (error instanceof GiteaOAuthError && error.status === 404) return null;
       throw error;
     }
   };
+  const get404 = async (suffix) => {
+    try { return (await request(`/repos/${path}/${suffix}`, token, { retry: true, timeoutMs: 10_000 })).payload; }
+    catch (error) {
+      if (error instanceof GiteaOAuthError && error.status === 404) return null;
+      throw error;
+    }
+  };
+  // "feature/x" gibi eğik çizgili dal adı trees yolunda çözülmez: SHA değilse önce dal (yoksa etiket) commit SHA'sına çevrilir.
+  let ref = encodeURIComponent(rawRef);
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(rawRef)) {
+    const resolved = (await get404(`branches/${encodeURIComponent(rawRef)}`))?.commit?.id
+      || (await get404(`tags/${encodeURIComponent(rawRef)}`))?.commit?.sha;
+    if (!resolved) return { entries: [], readFile: async () => null };
+    ref = encodeURIComponent(String(resolved));
+  }
+  const kind = (item) => (String(item?.mode) === "120000" ? "symlink"
+    : item?.type === "blob" ? "file" : item?.type === "tree" ? "dir" : item?.type === "commit" ? "submodule" : String(item?.type ?? ""));
+  const raw = [];
+  // Sunucu sayfa boyutunu kısabilir (max_response_items): total_count'a kadar sayfalanır, 1000 girdide durur.
+  for (let page = 1; page <= 20 && raw.length < 1000; page += 1) {
+    const tree = await optional(`trees/${ref}?per_page=1000&page=${page}`);
+    const batch = Array.isArray(tree?.tree) ? tree.tree : [];
+    raw.push(...batch);
+    if (!batch.length || !tree.truncated && raw.length >= Number(tree.total_count || 0)) break;
+  }
+  const items = raw.slice(0, 1000);
+  const entries = items.map((item) => ({ name: String(item?.path ?? ""), type: kind(item), size: item?.size }));
+  const MAX_BLOB_BYTES = 1024 * 1024;
   const readFile = async (name) => {
+    const item = items.find((candidate) => candidate?.path === name);
+    if (!item || item.type !== "blob" || String(item.mode) === "120000") return null;
+    const size = Number.isFinite(item.size) ? item.size : null;
+    // Çok büyük blob indirilmez; içeriksiz yük çağıranlarda "çözümlenemedi" (too_large / atla) olarak işlenir.
+    if (size !== null && size > MAX_BLOB_BYTES) return { type: "file", name, size, encoding: "none", content: null };
+    const blob = await optional(`blobs/${encodeURIComponent(item.sha)}`);
+    if (!blob || typeof blob.content !== "string") return null;
+    return { type: "file", name, size: Number.isFinite(blob.size) ? blob.size : size, encoding: blob.encoding === "base64" ? "base64" : String(blob.encoding || ""), content: blob.content, sha: item.sha };
   };
   return { entries, readFile };
 }

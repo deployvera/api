@@ -93,6 +93,8 @@ assert.match(oauth, /request\(`\/repositories\/\$\{repositoryId\}`, token, \{ re
 // Tarama yolundaki GET'ler (depo, commit listesi, içerik, repositoryPath) geçici hatada yeniden denenir; yazma çağrıları denenmez.
 assert.match(oauth, /request\(`\/repos\/\$\{parts\.map\(encodeURIComponent\)\.join\("\/"\)\}`, token, \{ retry: true, timeoutMs: 10_000 \}\)/);
 assert.match(oauth, /request\(`\/repos\/\$\{path\}\/commits\?\$\{query\}`, token, \{ retry: true, timeoutMs: 10_000 \}\)/);
+assert.match(oauth, /request\(`\/repos\/\$\{path\}\/git\/\$\{suffix\}`, token, \{ retry: true, timeoutMs: 10_000 \}\)/, "readRepositoryRoot git/trees + git/blobs kullanır");
+assert.doesNotMatch(oauth.slice(oauth.indexOf("export async function readRepositoryRoot"), oauth.indexOf("export async function", oauth.indexOf("export async function readRepositoryRoot") + 10)), /\/contents/, "yavaş contents API kullanılmaz");
 assert.match(oauth, /request\(`\/repositories\/\$\{encodeURIComponent\(repositoryId\)\}`, token, \{ retry: true, timeoutMs: 10_000 \}\)/);
 assert.doesNotMatch(oauth, /method: "(?:POST|PATCH|DELETE)"[^}]*retry: true/);
 assert.match(oauth, /cloneCache\.remember\(userId, "token"/);

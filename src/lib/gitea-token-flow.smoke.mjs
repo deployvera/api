@@ -64,6 +64,72 @@ try {
   assert.equal(new URL(calls.at(-1).url).searchParams.get("q"), "project");
   assert.equal((await gitea.listRepositoryCommits("alice", 42, "dev"))[0].sha, "a".repeat(40));
   assert.equal(new URL(calls.at(-1).url).searchParams.get("stat"), "false");
+
+  // --- readRepositoryRoot: git/trees + git/blobs (contents API kullanılmaz) ---
+  {
+    const sha = "c".repeat(40);
+    const dockerfile = "FROM node:22\nCMD [\"node\",\"server.js\"]\n";
+    const treeItems = [
+      { path: "Dockerfile", mode: "100644", type: "blob", size: dockerfile.length, sha: "b1" },
+      { path: "src", mode: "040000", type: "tree", sha: "t1" },
+      { path: "vendor", mode: "160000", type: "commit", sha: "m1" },
+      { path: "link", mode: "120000", type: "blob", size: 5, sha: "l1" },
+      { path: "huge.js", mode: "100644", type: "blob", size: 5 * 1024 * 1024, sha: "h1" },
+    ];
+    const rootCalls = [];
+    let treeStatuses = [];
+    const prior = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+      const u = new URL(url);
+      if (u.pathname.includes("/branches/") || u.pathname.includes("/tags/")) {
+        rootCalls.push(u.pathname + u.search);
+        if (u.pathname.endsWith("/branches/feature%2Fx")) return Response.json({ name: "feature/x", commit: { id: sha } });
+        if (u.pathname.endsWith("/tags/v1.0")) return Response.json({ name: "v1.0", commit: { sha } });
+        return Response.json({ message: "nf" }, { status: 404 });
+      }
+      if (u.pathname.includes("/git/trees/") || u.pathname.includes("/git/blobs/") || u.pathname.includes("/contents") || u.pathname.includes("/branches/") || u.pathname.includes("/tags/")) {
+        rootCalls.push(u.pathname + u.search);
+        if (u.pathname.includes("/git/trees/")) {
+          if (u.pathname.endsWith(`/trees/${sha}`)) return treeStatuses.length ? new Response("{}", { status: treeStatuses.shift() }) : Response.json({ sha, tree: treeItems, truncated: false, total_count: treeItems.length, page: 1 });
+          return Response.json({ message: "not found" }, { status: 404 });
+        }
+        if (u.pathname.endsWith("/git/blobs/b1")) return Response.json({ sha: "b1", size: dockerfile.length, encoding: "base64", content: Buffer.from(dockerfile).toString("base64") });
+        return Response.json({ message: "not found" }, { status: 404 });
+      }
+      return prior(url, options);
+    };
+    try {
+      const root = await gitea.readRepositoryRoot("alice", repo.html_url, sha);
+      assert.deepEqual(root.entries.map((e) => [e.name, e.type]), [["Dockerfile", "file"], ["src", "dir"], ["vendor", "submodule"], ["link", "symlink"], ["huge.js", "file"]]);
+      assert.equal(root.entries[0].size, dockerfile.length);
+      assert.ok(rootCalls.every((c) => !c.includes("/contents")), "contents API çağrılmaz");
+      const file = await root.readFile("Dockerfile");
+      assert.deepEqual([file.type, file.name, file.encoding], ["file", "Dockerfile", "base64"]);
+      assert.equal(Buffer.from(file.content, "base64").toString("utf8"), dockerfile);
+      const { decodeContentPayload } = await import("./repository-detection.js");
+      assert.equal(decodeContentPayload(file, 10_000), dockerfile, "decodeContentPayload ile uyumlu");
+      assert.equal(await root.readFile("missing.js"), null, "olmayan dosya");
+      assert.equal(await root.readFile("src"), null, "dizin dosya değildir");
+      assert.equal(await root.readFile("link"), null, "symlink okunmaz");
+      const before = rootCalls.length;
+      const big = await root.readFile("huge.js");
+      assert.equal(rootCalls.length, before, "büyük blob indirilmez");
+      assert.equal(decodeContentPayload(big, 10_000), null);
+      // Eğik çizgili dal adı önce /branches/ ile SHA'ya çözülür; etiket yedeği; SHA için ek çağrı yok.
+      for (const ref of ["feature/x", "v1.0"]) assert.equal((await gitea.readRepositoryRoot("alice", repo.html_url, ref)).entries.length, 5, ref);
+      assert.ok(rootCalls.some((c) => c.endsWith("/branches/feature%2Fx")));
+      const beforeSha = rootCalls.length;
+      await gitea.readRepositoryRoot("alice", repo.html_url, sha);
+      assert.equal(rootCalls.slice(beforeSha).filter((c) => /\/(?:branches|tags)\//.test(c)).length, 0, "SHA için çözümleme çağrısı yok");
+      // Eksik ref / boş depo: 404 -> boş liste.
+      const empty = await gitea.readRepositoryRoot("alice", repo.html_url, "nope");
+      assert.deepEqual(empty.entries, []);
+      assert.equal(await empty.readFile("Dockerfile"), null);
+      // Geçici 504 yeniden denenir.
+      treeStatuses = [504];
+      assert.equal((await gitea.readRepositoryRoot("alice", repo.html_url, sha)).entries.length, 5);
+    } finally { globalThis.fetch = prior; }
+  }
   // Expired OAuth connections rotate access + refresh tokens automatically,
   // so Coolify's stored proxy URL does not need to change.
   Object.assign(globalThis.giteaTestRow, {

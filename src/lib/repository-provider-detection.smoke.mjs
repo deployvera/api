@@ -144,6 +144,14 @@ try {
   globalThis.fetch = async (url) => {
     const u = new URL(url);
     if (u.pathname === "/api/v1/repos/org/project") return Response.json({ id: 42, full_name: "org/project", html_url: "http://gitea.test:81/org/project", private: true, default_branch: "main" });
+    // Gitea kökü git/trees + git/blobs ile okunur (contents API yavaş).
+    if (u.pathname === "/api/v1/repos/org/project/branches/main") return Response.json({ name: "main", commit: { id: "d".repeat(40) } });
+    if (u.pathname === `/api/v1/repos/org/project/git/trees/${"d".repeat(40)}`) {
+      return Response.json({ tree: listing.map((e) => ({ path: e.name, mode: "100644", type: "blob", size: e.size, sha: `sha-${e.name}` })), truncated: false, total_count: listing.length });
+    }
+    const blob = u.pathname.match(/\/git\/blobs\/sha-(.+)$/);
+    if (blob && blob[1] in files) return Response.json({ encoding: "base64", content: Buffer.from(files[blob[1]]).toString("base64"), size: files[blob[1]].length });
+    if (u.pathname.includes("/git/")) return Response.json({ message: "nf" }, { status: 404 });
     return gitHubStyle(u);
   };
   const gt = await gitea.readRepositoryRoot("alice", "http://gitea.test:81/org/project", "main");
