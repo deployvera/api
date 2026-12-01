@@ -159,11 +159,16 @@ assert.equal(ALERT_DEDUPE_SECONDS, 900);
 // Sağlayıcı geneli kod: başka hizmet de aynı pencereyi paylaşır.
 assert.equal(alertDedupeKey("DEPLOY_ENGINE_UNAVAILABLE", "a"), alertDedupeKey("DEPLOY_ENGINE_UNAVAILABLE", "b"));
 // Hizmete özgü kod: hizmet başına ayrı.
+// İzleme servisi: tüm hizmetler tek anahtarı paylaşır, pencere 6 saat; diğer kodlar 15 dk kalır.
+assert.equal(store.get(alertDedupeKey("DEPLOY_ENGINE_UNAVAILABLE", "x")), 900);
 // Redis çökerse süreç içi yedek: yine tekilleştirir.
 const broken = { async set() { throw new Error("redis down"); } };
 let t = 1_000;
 assert.equal(await shouldSendAdminAlert(broken, "X_CODE", "s", { now: () => t }), true);
 assert.equal(await shouldSendAdminAlert(broken, "X_CODE", "s", { now: () => t + 1000 }), false);
 assert.equal(await shouldSendAdminAlert(broken, "X_CODE", "s", { now: () => t + 901_000 }), true);
+assert.equal(await shouldSendAdminAlert(broken, "RESOURCE_MONITOR_UNAVAILABLE", "a", { now: () => t }), true);
+assert.equal(await shouldSendAdminAlert(broken, "RESOURCE_MONITOR_UNAVAILABLE", "b", { now: () => t + 3_600_000 }), false);
+assert.equal(await shouldSendAdminAlert(broken, "RESOURCE_MONITOR_UNAVAILABLE", "b", { now: () => t + 21_601_000 }), true);
 
 console.log("coolify-resilience smoke ok");
