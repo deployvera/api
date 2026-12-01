@@ -1,4 +1,5 @@
 import { withUser } from "./db-context.js";
+import { listBuilds, getBuild, logs, deploymentCommitStatus } from "./deployments.js";
 import { listResourceEnvs } from "./coolify.js";
 import { customerResourceUsage } from "./resource-usage.js";
 
@@ -56,6 +57,8 @@ export const assistantData = {
   // Değerler Coolify'dan yalnız boş/dolu bilgisi için okunur ve burada atılır.
   listEnv: rawEnvs,
   usage: (userId, range) => customerResourceUsage(userId, range),
+  // Panelin "canlı sürüm geride" rozetiyle aynı kaynak (Redis'te 180 sn önbellekli).
+  commitStatus: (userId, deploymentId) => deploymentCommitStatus(userId, deploymentId),
 };
 
 /**

@@ -8,12 +8,23 @@
  *   notice      { code }
  *   error       { code }
  *   done        { stopReason }
+ *   action_proposed { action: { id, kind:"deploy", projects:[{ id, name }], reason, expiresAt } }
+ * Başka her olay (diğer action_*, bilinmeyenler) ve her bilinmeyen alan (turnId dahil) düşer.
+ *
+ * action_proposed yalnız bir ÖNERİDİR: hiçbir şey çalıştırmaz. Panel bunu onay kartı olarak gösterir;
+ * dağıtım yalnız kullanıcı karttaki düğmeye basınca, panelin kendi oturumuyla mevcut
+ * POST /api/deployments/:id/deploy ucundan yapılır (sahiplik ve sınırlar o uçta uygulanır).
  */
 
 export const MAX_EVENT_CHARS = 64 * 1024;
 export const MAX_TEXT_CHARS = 8_000;
 const CODE_SHAPE = /^[a-z0-9_.-]{1,64}$/i;
 const ID_SHAPE = /^[A-Za-z0-9_.:-]{1,100}$/;
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MAX_ACTION_PROJECTS = 10;
+const MAX_REASON_CHARS = 300;
+const MAX_PROJECT_NAME_CHARS = 120;
+const ACTION_KINDS = new Set(["deploy"]);
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/g;
 
 export class SseOverflowError extends Error {
@@ -41,6 +52,39 @@ function toolEvent(raw) {
   return event;
 }
 
+const plainText = (value, max) => (typeof value === "string" ? value.replace(CONTROL_CHARS, " ").trim().slice(0, max) : "");
+
+/** Dağıtım önerisi: alanlar tek tek doğrulanıp yeniden kurulur; tek kusurlu alan tüm olayı düşürür. */
+function actionEvent(raw) {
+  const action = raw.action;
+  if (!isPlainObject(action) || !ACTION_KINDS.has(action.kind)) return null;
+  if (typeof action.id !== "string" || !UUID_SHAPE.test(action.id)) return null;
+  const list = action.projects;
+  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_ACTION_PROJECTS) return null;
+  const projects = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (!isPlainObject(item) || typeof item.id !== "string" || !UUID_SHAPE.test(item.id)) return null;
+    const id = item.id.toLowerCase();
+    const name = plainText(item.name, MAX_PROJECT_NAME_CHARS);
+    if (!name || seen.has(id)) return null;
+    seen.add(id);
+    projects.push({ id, name });
+  }
+  const expires = typeof action.expiresAt === "string" ? new Date(action.expiresAt).getTime() : NaN;
+  if (!Number.isFinite(expires)) return null;
+  return {
+    type: "action_proposed",
+    action: {
+      id: action.id.toLowerCase(),
+      kind: action.kind,
+      projects,
+      reason: plainText(action.reason, MAX_REASON_CHARS),
+      expiresAt: new Date(expires).toISOString(),
+    },
+  };
+}
+
 /** Tek bir ayrıştırılmış olayı süzer; iletilmeyecekse null döner. */
 export function sanitizeEvent(raw) {
   if (!isPlainObject(raw) || typeof raw.type !== "string") return null;
@@ -60,6 +104,8 @@ export function sanitizeEvent(raw) {
       return { type: "error", code: code(raw.code) ?? "internal" };
     case "done":
       return { type: "done", stopReason: code(raw.stopReason) ?? "end_turn" };
+    case "action_proposed":
+      return actionEvent(raw);
     default:
       return null;
   }

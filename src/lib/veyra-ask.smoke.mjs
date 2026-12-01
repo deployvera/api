@@ -287,6 +287,27 @@ function parseSse(text) {
   }
   for (const junk of [null, undefined, 3, "x", [], { type: 5 }, {}]) assert.equal(sanitizeEvent(junk), null);
 
+  // Dağıtım önerisi: yalnız kart için gerekenler, yeniden kurulmuş hâliyle geçer; kusurlu tek alan olayı düşürür.
+  const P1 = "11111111-2222-4333-8444-555555555555";
+  const P2 = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE";
+  const ACT = "0f0e0d0c-0b0a-4908-8706-050403020100";
+  const proposal = (patch = {}) => ({ type: "action_proposed", turnId: "t", action: {
+    id: ACT, kind: "deploy", projects: [{ id: P1, name: "atlas-api", extra: 1 }, { id: P2, name: "web\u202e" }],
+    reason: "Canlı sürüm dalın 3 commit gerisinde.\u0000", expiresAt: "2026-12-01T12:10:00Z", status: "pending", userId: "x", ...patch,
+  } });
+  assert.deepEqual(sanitizeEvent(proposal()), { type: "action_proposed", action: {
+    id: ACT, kind: "deploy", projects: [{ id: P1, name: "atlas-api" }, { id: P2.toLowerCase(), name: "web" }],
+    reason: "Canlı sürüm dalın 3 commit gerisinde.", expiresAt: "2026-12-01T12:10:00.000Z",
+  } });
+  const many = Array.from({ length: 11 }, (_, i) => ({ id: `11111111-2222-4333-8444-${String(i).padStart(12, "0")}`, name: `p${i}` }));
+  for (const [label, patch] of [
+    ["bilinmeyen tür", { kind: "delete" }], ["tür yok", { kind: undefined }], ["kimlik uuid değil", { id: "act_1" }],
+    ["proje yok", { projects: [] }], ["10'dan fazla proje", { projects: many }], ["proje kimliği uuid değil", { projects: [{ id: "../x", name: "a" }] }],
+    ["proje adı boş", { projects: [{ id: P1, name: "\u0000 " }] }], ["yinelenen proje", { projects: [{ id: P1, name: "a" }, { id: P1.toUpperCase(), name: "b" }] }],
+    ["süre yok", { expiresAt: "yarın" }], ["projeler dizi değil", { projects: { id: P1, name: "a" } }],
+  ]) assert.equal(sanitizeEvent(proposal(patch)), null, label);
+  assert.equal(sanitizeEvent(proposal({ reason: "x".repeat(1000) })).action.reason.length, 300);
+
   const seen = [];
   const parser = makeSseParser((value) => seen.push(value));
   const payload = ": ping\r\n\r\nevent: x\r\nid: 4\r\ndata: {\"a\":1}\r\n\r\ndata: {\"b\"\n:inline comment\ndata: :2}\n\ndata: not-json\n\n";

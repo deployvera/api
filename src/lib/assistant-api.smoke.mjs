@@ -5,6 +5,7 @@ const { generateToken, makeRequireAssistantToken } = await import("./assistant-t
 const { redactForAssistant } = await import("./assistant-redaction.js");
 const { sanitizeBuildLog } = await import("./build-log-sanitizer.js");
 const { platformSideFailure, assistantFailure, MAX_FAILURE_LOOKUPS } = await import("./assistant-failure.js");
+const { makeAssistantApi, boundedLog, toEnvKeys, toProject, repositoryName, toCommitStatus, MAX_LOG_BYTES } = await import("./assistant-api.js");
 
 const silent = { error() {} };
 const USER_ID = "11111111-1111-4111-8111-111111111111";
@@ -66,6 +67,11 @@ const data = {
       { uuid: "e3", key: "NULL_ONE", value: null, is_preview: false },
       { uuid: "e4", key: "PREVIEW_ONLY", value: SECRET_VALUE, is_preview: true },
     ];
+  },
+  async commitStatus(userId, id) {
+    calls.push(["commitStatus", userId, id]);
+    return { state: "behind", latest: "ABCDEF1234567890ABCDEF1234567890ABCDEF12", deployed: "1234567", branch: "main", sourceError: null,
+      checkedAt: new Date(NOW).toISOString(), commitMessage: "postgres://u:p4ss@db", author: "leak@example.test" };
   },
   async usage(_userId, range) {
     calls.push(["usage", range]);
@@ -154,6 +160,7 @@ await serve(buildApp(), async (base) => {
   const paths = (id) => [
     `/projects/${id}`, `/projects/${id}/builds`, `/projects/${id}/builds/build-1/log`,
     `/projects/${id}/logs`, `/projects/${id}/env-keys`, `/projects/${id}/usage`,
+    `/projects/${id}/security`, `/projects/${id}/commit-status`,
   ];
   const before = calls.length;
   for (const id of [UNLISTED, FOREIGN, "not-a-uuid", "00000000-0000-0000-0000-000000000000"]) {
@@ -167,6 +174,18 @@ await serve(buildApp(), async (base) => {
   const touched = calls.slice(before).filter((c) => c[0] !== "getProject");
   assert.deepEqual(touched, [], "listelenmeyen/yabancı kimlikte başka hiçbir veri çağrısı yok");
   assert.ok(!calls.slice(before).some((c) => c.includes(FOREIGN)), "listede olmayan kimlik sorguya girmez");
+
+  // ------------------------------------------------ canlı sürüm / dal başı
+  const commit = await get(`/projects/${OWN}/commit-status`);
+  assert.equal(commit.status, 200);
+  assert.deepEqual(commit.json.commitStatus, {
+    state: "behind", liveCommit: "1234567", latestCommit: "abcdef1234567890abcdef1234567890abcdef12", branch: "main",
+    sourceError: null, checkedAt: new Date(NOW).toISOString(),
+  });
+  assert.ok(!commit.text.includes("p4ss") && !commit.text.includes("leak@"), "commit mesajı/yazar yanıta girmez");
+  assert.deepEqual(calls.findLast((c) => c[0] === "commitStatus"), ["commitStatus", USER_ID, OWN], "jetonun hesabı adına okunur");
+  assert.deepEqual(toCommitStatus({ state: "weird", latest: "HEAD", deployed: "<x>", sourceError: "bad code!" }),
+    { state: "unknown", liveCommit: null, latestCommit: null, branch: null, sourceError: null, checkedAt: null });
 
   // ------------------------------------------- günlük yetkisi olmayan jeton
   const limitedAuth = { authorization: `Bearer ${noLogs.token}` };
@@ -443,6 +462,7 @@ await serve(buildApp({ tokenLimiter: (req, res, next) => { limited = req.assista
     assert.equal(usage.status, 200);
     assert.ok((await get(`/projects/${UNLISTED}/env-keys`)).json.envKeys.every((entry) => !("value" in entry)));
     assert.equal((await get(`/projects/${FOREIGN}`)).status, 404, "bilinmeyen proje 404");
+    assert.equal((await get(`/projects/${UNLISTED}/commit-status`)).status, 404, "yönetici jetonu müşteri adına kaynak sağlayıcıya gitmez");
 
     // Günlükler platform jetonunda DB'de allow_logs=true görünse bile kapalı kalır.
     assert.equal((await get(`/projects/${UNLISTED}/logs`)).status, 403);

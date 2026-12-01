@@ -183,6 +183,28 @@ export function toUsage(report, projectId) {
   };
 }
 
+const COMMIT_STATES = new Set(["current", "behind", "ahead", "different", "unknown"]);
+const COMMIT_SHAPE = /^[a-f0-9]{7,40}$/i;
+const SOURCE_ERROR_SHAPE = /^[A-Z0-9_]{1,64}$/;
+
+/**
+ * Canlı sürüm ile dalın son commit'i (deploymentCommitStatus çıktısından açık alan listesi).
+ * Commit mesajı ve yazar bilgisi taşınmaz; yalnız SHA, dal adı ve durum kodu.
+ */
+export function toCommitStatus(status) {
+  const sha = (value) => (typeof value === "string" && COMMIT_SHAPE.test(value) ? value.toLowerCase() : null);
+  const state = COMMIT_STATES.has(status?.state) ? status.state : "unknown";
+  const sourceError = typeof status?.sourceError === "string" && SOURCE_ERROR_SHAPE.test(status.sourceError) ? status.sourceError : null;
+  return {
+    state,
+    liveCommit: sha(status?.deployed),
+    latestCommit: sha(status?.latest),
+    branch: textOrNull(status?.branch)?.slice(0, 200) ?? null,
+    sourceError,
+    checkedAt: isoOrNull(status?.checkedAt),
+  };
+}
+
 function boundedInteger(value, { min, max, fallback }) {
   if (value === undefined) return fallback;
   if (typeof value !== "string" || !/^[0-9]{1,6}$/.test(value)) throw new RequestError(400, "INVALID_QUERY");
@@ -265,6 +287,14 @@ export function makeAssistantApi({
   router.get("/projects/:id/security", route(async (req, res) => {
     const project = await scopedProject(req);
     res.json(toSecurity(await data.latestScan(ownerFor(req, project), project.id)));
+  }));
+
+  // Canlı sürüm dalın gerisinde mi? Kaynak sağlayıcı (GitHub/GitLab/Gitea) hesabın KENDİ bağlantısıyla okunur;
+  // platform (yönetici) jetonu müşteri adına sağlayıcıya gitmesin diye bu uç yalnız kullanıcı jetonuna açıktır.
+  router.get("/projects/:id/commit-status", route(async (req, res) => {
+    if (req.assistant.scope === "platform") throw notFound();
+    const project = await scopedProject(req);
+    res.json({ commitStatus: toCommitStatus(await data.commitStatus(req.assistant.userId, project.id)) });
   }));
 
   router.get("/projects/:id/builds", route(async (req, res) => {
