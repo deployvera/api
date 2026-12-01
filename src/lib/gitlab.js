@@ -5,6 +5,7 @@ import sql from "../config/db.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import { withUser } from "./db-context.js";
 import { generateDeployKey, webhookSecretHash } from "./gitlab-crypto.js";
+import { GitLabError, gitlabRequest, parseResponse, refreshFailure } from "./gitlab-http.js";
 
 export { generateDeployKey, webhookSecretHash } from "./gitlab-crypto.js";
 
@@ -28,7 +29,11 @@ const ORIGIN = trustedOrigin();
 export const isConfigured = () => Boolean(ORIGIN && CLIENT_ID && CLIENT_SECRET && CALLBACK_URL && WEBHOOK_URL);
 export const host = () => ORIGIN ? new URL(ORIGIN).hostname : null;
 
+export { GitLabError };
 
+// Idempotent GET çağrıları geçici hatada (ağ, zaman aşımı, 502/503/504) en çok 3 kez denenir.
+const request = (path, token, options = {}) =>
+  gitlabRequest(ORIGIN, path, token, { retry: !options.method || options.method === "GET", ...options });
 
 async function exchange(params) {
   if (!isConfigured()) throw new GitLabError("GITLAB_NOT_CONFIGURED");
@@ -106,6 +111,12 @@ async function validToken(userId) {
   if (!expires || expires > Date.now() + 60_000) return { token, row };
   const refreshToken = decrypt(row.refresh_token, "gitlab_connections.refresh_token");
   if (!refreshToken) throw new GitLabError("GITLAB_RECONNECT_REQUIRED");
+  let tokens;
+  try {
+    tokens = await exchange({ grant_type: "refresh_token", refresh_token: refreshToken });
+  } catch (error) {
+    throw refreshFailure(error);
+  }
   await saveConnection(userId, tokens, { id: row.gitlab_user_id, username: row.gitlab_username });
   token = tokens.access_token;
   return { token, row: await connection(userId) };

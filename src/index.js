@@ -2177,7 +2177,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
     });
   } catch (error) {
-    }
   }
 });
 
@@ -3383,6 +3382,7 @@ function gitlabErrorResponse(res, error) {
   if (error instanceof gitlab.GitLabError) {
     const status = error.code === "GITLAB_NOT_CONFIGURED" ? 503
       : error.code === "GITLAB_UNAVAILABLE" ? 502
+        : ["GITLAB_REPO_FORBIDDEN", "GITLAB_RECONNECT_REQUIRED"].includes(error.code) ? 403
           : 400;
     return res.status(status).json({ status: "GitLab operation failed", code: error.code });
   }
