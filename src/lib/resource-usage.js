@@ -1,5 +1,6 @@
 import sql from '../config/db.js';
 import {withUser} from './db-context.js';
+import { loadAdminUsage, loadCustomerUsage, SENTINEL_STALE_MS } from './sentinel-metrics.js';
 import { listApplicationNames } from './coolify.js';
 let applicationNamesCache = null;
 async function applicationNames() {
@@ -14,6 +15,7 @@ export function containerSamples(record) {
   const raw=stats(record?.stats);if(!Array.isArray(raw)||raw.length>5000)return [];
   return raw.flatMap(row=>{
     const name=String(row?.n||'').replace(/^\//,'');const cpu=numeric(row?.c),memory=numeric(row?.m);
+    // Sentinel örnekleyicisi konteyner CPU'sunu tüm makineye göre (0-100) normalleştirerek yazar (sampler: cpu / host_cpus).
     if (!name || name.length>300 || cpu===null || cpu>100 || memory===null || memory>4_194_304)return [];
     return [{name,cpuPercent:cpu,memoryMb:memory}];
   });
@@ -38,12 +40,15 @@ export function buildResourceUsageReport(data, inventory) {
     return {id,email:owned[0]?.user_email,resourceCount:owned.length,currentCpuPercent:owned.some(r=>r.current.cpuPercent!==null)?owned.reduce((s,r)=>s+(r.current.cpuPercent||0),0):null,currentMemoryMb:owned.some(r=>r.current.memoryMb!==null)?owned.reduce((s,r)=>s+(r.current.memoryMb||0),0):null,averageCpuPercent:average(timeline,'cpuPercent'),averageMemoryMb:average(timeline,'memoryMb'),peakMemoryMb:peak(timeline,'memoryMb'),timeline};
   });
   const unmapped=latestSamples.filter(sample=>!inventory.some(row=>matchesResource(sample.name,row))).map(sample=>({...sample,label:data.applicationNames?.find(app=>matchesResource(sample.name,{provider_uuid:app.uuid}))?.name||sample.name})).sort((a,b)=>b.cpuPercent-a.cpuPercent);
+  return {range:data.range,intervalMinutes:data.intervalMinutes,latestAt,stale:!latestAt||Date.now()-Date.parse(latestAt)>SENTINEL_STALE_MS,
+    source:'SENTINEL',systemName:String(data.system?.name||'DeployVera'),cpuCount:Number(data.system?.info?.t)||null,
     host:hostPoint(data.latestHost),hostTimeline:data.hostHistory.map(hostPoint),
     resources:resources.sort((a,b)=>(b.current.memoryMb||0)-(a.current.memoryMb||0)),customers:customers.sort((a,b)=>(b.currentMemoryMb||0)-(a.currentMemoryMb||0)),unmapped,
     recordedContainerCpuPercent:latestSamples.reduce((s,r)=>s+r.cpuPercent,0),recordedContainerMemoryMb:latestSamples.reduce((s,r)=>s+r.memoryMb,0)};
 }
 export async function resourceUsageReport(adminId,range='24h') {
   const inventory=await sql`SELECT * FROM admin_resource_inventory(${adminId}::uuid)`;
+  const [data,names]=await Promise.all([loadAdminUsage(adminId,range),applicationNames()]);
   return buildResourceUsageReport({...data,applicationNames:names},inventory);
 }
 
@@ -59,6 +64,7 @@ export function buildCustomerResourceReport(data, inventory, services, userId, s
   };
 }
 export async function customerResourceUsage(userId,range='24h') {
+  const [{inventory,services,sharedIds},data]=await Promise.all([withUser(userId,async tx=>{
     const services=await tx`SELECT s.id,s.user_id,s.label,s.cpu_limit,s.memory_mb,s.status FROM services s JOIN plans p ON p.id=s.plan_id WHERE p.kind='CONTAINER' AND s.status<>'TERMINATED'`;
     const inventory=await tx`
       SELECT d.id AS resource_id,d.service_id,d.user_id,d.name,d.status,coalesce(d.coolify_resource_kind,'APPLICATION')::text AS resource_kind,
@@ -70,4 +76,6 @@ export async function customerResourceUsage(userId,range='24h') {
       WHERE md.coolify_uuid IS NOT NULL`;
     const sharedIds=(await tx`SELECT service_id FROM service_collaborators WHERE user_id=${userId}`).map(row=>row.service_id);
     return {inventory,services,sharedIds};
+  }),loadCustomerUsage(userId,range)]);
+  return buildCustomerResourceReport(data,inventory,services,userId,sharedIds);
 }

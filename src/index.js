@@ -9,6 +9,7 @@ import { requireTurnstile } from "./lib/turnstile.js";
 import { createOtpThrottle, ipPrefix, signupIpPrefixLimit, newsletterIpPrefixLimit, freePlanIpPrefixLimit, reserveNewsletterConfirmOnce, sendThrottled } from "./lib/otp-throttle.js";
 import { isBulkSignupDomain } from "./lib/email-quality.js";
 import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
+import {loadContainerUsage} from "./lib/sentinel-metrics.js";
 import { resourceMonitorFailure } from "./lib/resource-monitor-error.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
@@ -2164,9 +2165,13 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 });
 
+});
 
+/**
+ */
   }
 
+});
 });
 
   try {
@@ -2175,8 +2180,22 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
+    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
+      projectName: String(req.body.projectName || "").trim(),
+      repoUrl: String(req.body.repoUrl || "").trim(),
+      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
+      targetLaunchDate: req.body.targetLaunchDate || null,
     });
+    res.status(201).json({ status: "Design partner pilot started", ...result });
   } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
+    }
+    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
+    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
+    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
 
@@ -3755,6 +3774,7 @@ router.post("/services/:id/deployments", requireAuth, requirePrivilegedAccountUn
   }
 });
 
+const customerBuildUsage=makeBuildResourceUsage({getBuild,loadUsage:(range,options)=>loadContainerUsage(options.containerName,options)});
 router.get("/deployments/:id/builds/:buildId/resource-usage",requireAuth,requirePrivilegedAccountUnlock,deploymentProviderReadLimiter,async(req,res)=>{
  try{res.json({buildUsage:await customerBuildUsage(resourceUserId(req),req.params.id,req.params.buildId)})}
  catch(error){if(error instanceof DeployError)return res.status(404).json({code:error.code});sendResourceMonitorFailure(res,error)}
