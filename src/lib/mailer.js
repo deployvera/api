@@ -32,7 +32,18 @@ const INTERNAL_MODE = process.env.INTERNAL_MODE === "true";
 const HOST = INTERNAL_MODE ? process.env.SMTP_HOST_ALT || process.env.SMTP_HOST : process.env.SMTP_HOST;
 const USER = INTERNAL_MODE ? process.env.MAIL_USER_ALT || process.env.SMTP_USER : process.env.SMTP_USER;
 const PASS = INTERNAL_MODE ? process.env.MAIL_PASS_ALT || process.env.SMTP_PASS : process.env.SMTP_PASS;
+/** "Ad <adres@alan>" ya da çıplak adres verilse de yalnız adresi döndürür (Internal: ortamdaki eski ad yok sayılır). */
+export function bareMailAddress(value) {
+  const raw = String(value ?? "").trim();
+  const angle = raw.match(/<([^<>]+)>/);
+  return (angle ? angle[1] : raw).trim().replace(/^["']|["']$/g, "");
+}
+const FROM = INTERNAL_MODE
+  ? bareMailAddress(process.env.MAIL_FROM_ADDRESS_ALT || process.env.MAIL_FROM)
+  : process.env.MAIL_FROM;
+// Internal: görünen gönderen adı HER ZAMAN INTERNAL_BRAND_NAME'dir; ortamdaki ad ("Remote Internal" vb.) yok sayılır.
 const FROM_NAME = INTERNAL_MODE
+  ? internalBrandName()
   : process.env.MAIL_FROM_NAME || "DeployVera";
 const SMTP_PORT = INTERNAL_MODE ? process.env.SMTP_PORT_ALT || process.env.SMTP_PORT : process.env.SMTP_PORT;
 const SMTP_SECURE = INTERNAL_MODE
@@ -134,6 +145,9 @@ async function sendTracked(kind, options, meta = {}) {
 /** Internal kurulumu: konu, düz metin ve HTML'deki marka adı/bağlantıları kurulumun adıyla değiştirir (gönderimden hemen önce). */
 export function brandInternalMail(options, { brand = internalBrandName(), origin = internalPanelOrigin() } = {}) {
   const rewrite = (value) => internalBrandText(value, { brand, origin });
+  // Gönderen adı her zaman kurulumun adıdır (adres korunur); nodemailer ö gibi harfleri RFC 2047 ile kodlar.
+  const fromAddress = bareMailAddress(options.from && typeof options.from === "object" ? options.from.address : options.from);
+  const sender = fromAddress ? { name: brand, address: fromAddress } : options.from;
     ...options,
     from: sender,
     subject: rewrite(options.subject),
@@ -284,8 +298,24 @@ const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https
 }
 
 /**
+ * Gelen kutusu önizlemesi için gizli ön metin (preheader): gövdenin başlıksız düz metni, <body>'nin ilk öğesi.
+ */
+export function preheaderHtml(bodyHtml) {
+  const text = String(bodyHtml)
+    .replace(/<h1[\s\S]*?<\/h1>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+  if (!text) return "";
+  return `<div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">${text}${"&#847;&zwnj;&nbsp;".repeat(20)}</div>`;
+}
+
+/**
  */
   void theme;
+  const bodyHtml = body(base);
 
   return `<!doctype html>
 <html lang="${normalizeMailLang(lang)}">
@@ -874,6 +904,7 @@ const money = (amount, currency = "TRY") => {
   return currency === "TRY" ? `${value} ₺` : `${value} ${currency}`;
 };
 
+        <tr>
       </table>`;
 
 /** Yeni fatura bildirimi. */
@@ -1289,7 +1320,6 @@ export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, 
   const safeState = String(poolState || "bilinmiyor").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
   const safeAction = String(action || "").replace(/[^a-zA-Z0-9_./: -]/g, "").slice(0, 180);
   const safeError = String(poolError || "").replace(/[\r\n<>]/g, " ").slice(0, 300);
-  const text = `${subject}\n\nHata kodu: ${safeCode}\nMüşteri: ${safeEmail}\nHizmet: ${safeId}\nDurum: ${safeState}\nİşlem: ${safeAction}\n${safeError ? `Not: ${safeError}\n` : ""}\n${adminUrl}`;
     <table role="presentation" style="width:100%;border-collapse:collapse;">
     </table>
     ${safeError ? `<p class="nb-muted" style="margin:14px 0;color:${c.muted};font-size:13px;">${escapeHtml(safeError)}</p>` : ""}

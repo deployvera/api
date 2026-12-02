@@ -6,8 +6,12 @@
 export const MAIL_LANGS = ["tr", "en", "de", "fr", "zh"];
 export const MAIL_FALLBACK_LANG = "en";
 
+/** Örnek Workspace (INTERNAL_MODE) kullanıcıları Türkçe konuşur: dil yoksa varsayılan `tr`, diğer kurulumlarda `en`. */
+export const defaultMailLang = () => (process.env.INTERNAL_MODE === "true" ? "tr" : MAIL_FALLBACK_LANG);
+
 export function normalizeMailLang(lang) {
   const code = String(lang ?? "").trim().toLowerCase().split(/[-_]/)[0];
+  return MAIL_LANGS.includes(code) ? code : defaultMailLang();
 }
 
 /**
@@ -22,5 +26,6 @@ export async function recipientMailLang(to, lang) {
     const [row] = await sql`SELECT preferred_language FROM users WHERE lower(email::text) = lower(${String(to || "")}) LIMIT 1`;
     return normalizeMailLang(row?.preferred_language);
   } catch {
+    return defaultMailLang();
   }
 }
