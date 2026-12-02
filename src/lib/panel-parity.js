@@ -22,7 +22,68 @@ export class ParityError extends Error {
  * /tiramisu/plans kapalıdır. API karşılıkları: müşteri faturaları ve ödeme uçları, yönetim fatura ve
  * plan uçları. Yol, `/api` öneki atılmış router yoludur.
  */
+const INTERNAL_BLOCKED_API_PATH = /^\/(?:invoices|payments|admin\/invoices|admin\/plans|admin\/revenue|services\/trial|services\/free|referrals)(?:\/|$)/;
 
+/**
+ * Internal: hiçbir şey ücretli değildir. Fatura/ödeme/plan uçlarına ek olarak deneme başlatma, ücretsiz paket
+ * etkinleştirme, davet indirimi ve ücretli sipariş (POST /services) kapalıdır; proje açmanın tek yolu
+ * POST /services/internal-project'tir. Yol, `/api` öneki atılmış router yoludur.
+ */
+export function isInternalBlockedApiPath(path, method = "GET") {
+  const p = String(path || "");
+  if (INTERNAL_BLOCKED_API_PATH.test(p)) return true;
+  return String(method).toUpperCase() === "POST" && /^\/services\/?$/.test(p);
+}
+
+const zeroPrice = "0";
+
+/** Plan satırından fiyat, deneme ve ödeme sağlayıcısı alanlarını nötrler (alan silinmez, panel şekli bozulmaz). */
+export function internalScrubPlan(plan) {
+  if (!plan || typeof plan !== "object") return plan;
+  return {
+    ...plan,
+    monthly_price: zeroPrice, yearly_price: zeroPrice, ...("yearly_total" in plan ? { yearly_total: null } : {}),
+    trial_days: 0,
+    paddle_product_id: null, paddle_monthly_price_id: null, paddle_yearly_price_id: null,
+  };
+}
+
+/** Hizmet satırından tutar, indirim, deneme, dönem sonu ve abonelik alanlarını nötrler. */
+export function internalScrubService(service) {
+  if (!service || typeof service !== "object") return service;
+  return {
+    ...service,
+    unit_price: zeroPrice, discount_percent: zeroPrice,
+    is_trial: false, period_ends_at: null,
+    ...("paddle_subscription_id" in service ? { paddle_subscription_id: null } : {}),
+  };
+}
+
+/**
+ * Internal kurulumunda GET /plans, /services, /services/:id ve /me yanıtlarındaki ticari alanları nötrler.
+ * Üretim davranışı değişmez (çağıran yalnız Internal modunda uygular). Yol, `/api` öneki atılmış router yoludur.
+ */
+export function internalScrubCommercialResponse(path, body) {
+  if (!body || typeof body !== "object") return body;
+  const p = String(path || "").replace(/\/+$/, "");
+  if (p === "/plans") {
+    return { ...body, ...(Array.isArray(body.plans) ? { plans: body.plans.filter((plan) => plan?.id !== FREE_PLAN_ID).map(internalScrubPlan) } : {}), founderOffer: null };
+  }
+  if (p === "/services") {
+    return Array.isArray(body.services) ? { ...body, services: body.services.map(internalScrubService) } : body;
+  }
+  if (/^\/services\/[^/]+$/.test(p) && body.service) return { ...body, service: internalScrubService(body.service) };
+  if (p === "/me" && body.user) return { ...body, user: { ...body.user, discount_percent: zeroPrice } };
+  return body;
+}
+
+export function internalScrubCommercialMiddleware(enabled) {
+  return (req, res, next) => {
+    if (!enabled() || req.method !== "GET" || !/^\/(?:plans|services|me)(?:\/[^/]+)?\/?$/.test(req.path)) return next();
+    const sendJson = res.json.bind(res);
+    res.json = (body) => sendJson(internalScrubCommercialResponse(req.path, body));
+    return next();
+  };
 }
 
 /* ---------------- Plan özellikleri (dağıtım oluşturma) ---------------- */

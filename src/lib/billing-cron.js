@@ -6,6 +6,7 @@ import { withUser } from "./db-context.js";
 import { sendComplimentaryExpiryMail } from "./mailer.js";
 import { maskRecipient } from "./email-outbox.js";
 import { processPaidDomainRegistrations } from "./domain-registrations.js";
+import { internalMode } from "./internal-mode.js";
 
 /**
  * Faturalama döngüsü: yenileme faturaları + vade takibi.
@@ -217,8 +218,23 @@ async function remindExpiringComplimentaryServices() {
 /** Tek bir döngü: yenile → hatırlat → askıya al (normal + deneme). Sıra
  * bilinçli: önce bugünün faturası kesilir, sonra dünden kalan hatırlatılır,
  * en son ödenmeyenler askıya alınır. */
+export async function runBillingCycle({ internal = internalMode() } = {}) {
   const startedAt = Date.now();
   const locked = await withBillingCycleLock(async () => {
+    if (internal) {
+      /*
+       * Örnek Workspace: hiçbir şey ücretli değildir. Yenileme faturası, ödeme/deneme hatırlatması, vade ya da
+       * deneme/bağış süresi dolumu nedeniyle askıya alma ve alan adı kaydı çalışmaz. Süresi dolan GEÇİCİ HESAPLAR
+       * ayrı bir görevle (scheduleInternalAccountExpiry) durdurulur; yalnızca bakım işleri burada kalır.
+       */
+      await sql`SELECT journey_prune_events()`;
+      const [{ cleanup_stale_unverified_users: staleUsersDeleted }] = await sql`
+        SELECT cleanup_stale_unverified_users(NOW() - interval '72 hours')
+      `;
+      return {
+        cancelled: 0, renewed: 0, reminded: 0, suspended: 0, trialsSuspended: 0,
+      };
+    }
     const cancelled = await expireInitialOrders();
     const renewed = await renewDueServices();
     const suspended = await suspendOverdueServices();

@@ -95,6 +95,12 @@ const sendSmtpMail = createGuardedSmtpSender({
 });
 
 
+/** Internal kurulumunda hiç gönderilmeyen ticari e-posta türleri (fatura, ödeme, deneme, yükseltme, davet indirimi). */
+const INTERNAL_COMMERCIAL_MAIL_KINDS = new Set([
+  "first_deploy_review", "referral_invite_prompt", "referral_joined",
+]);
+export const isInternalCommercialMailKind = (kind) => INTERNAL_COMMERCIAL_MAIL_KINDS.has(String(kind));
+
 /**
  * Merkezi izleme sarmalayıcısı: her gönderimin sonucu email_outbox'a düşer
  * (adres yok; hash + alan adı + sabit hata kodu). Davranış değişmez: hata aynen
@@ -103,6 +109,11 @@ const sendSmtpMail = createGuardedSmtpSender({
  */
 async function sendTracked(kind, options, meta = {}) {
   if (INTERNAL_MODE) {
+    // Workspacede hiçbir şey ücretli değildir: fatura, ödeme, deneme, yükseltme ve davet e-postaları son kapıda düşer.
+    if (isInternalCommercialMailKind(kind)) {
+      emailOutbox.record({ kind, to: options.to, code: "INTERNAL_COMMERCIAL_MAIL_SUPPRESSED", ...meta });
+      return { skipped: true, reason: "internal_commercial_mail" };
+    }
     // Yönlendirilemeyen sentetik adrese (<kullanıcı>@users.invalid) posta gitmez.
     if (isUndeliverableAddress(options.to)) {
       emailOutbox.record({ kind, to: options.to, code: "MAIL_ADDRESS_UNDELIVERABLE", ...meta });
@@ -863,7 +874,6 @@ const money = (amount, currency = "TRY") => {
   return currency === "TRY" ? `${value} ₺` : `${value} ${currency}`;
 };
 
-        <tr>
       </table>`;
 
 /** Yeni fatura bildirimi. */
@@ -993,6 +1003,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
     ...(validAttachments.length > 0 ? { attachments: validAttachments } : {}),
   }, meta);
 
+  if (info?.skipped) return { delivered: false };
   console.log(`[mail] ${subject} → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true };
 }

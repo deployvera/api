@@ -18,6 +18,8 @@ let inFlight = false;
 
 export function freemiumUpsellConfig(env = process.env) {
   return {
+    // Örnek Workspace'de yükseltme/davet e-postası yoktur: hiçbir şey ücretli değildir.
+    enabled: String(env.FREEMIUM_UPSELL_ENABLED ?? "true").toLowerCase() !== "false" && env.INTERNAL_MODE !== "true",
   };
 }
 
@@ -28,7 +30,8 @@ export async function loadUpsellContext(db, userId, lang) {
     const [row] = await db`SELECT project_name FROM freemium_upsell_context(${userId})`;
     out.project = row?.project_name ? String(row.project_name) : "";
   } catch { /* bağlam yoksa genel metin kullanılır */ }
-  return out;
+  try {
+    const [row] = await db`SELECT ${db(col)} AS price FROM plans WHERE id = ${UPGRADE_PLAN_ID}`;
 }
 
 /**

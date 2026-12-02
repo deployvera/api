@@ -92,6 +92,8 @@ export async function createInternalProject(userId, { planId, label }) {
   if (projectLabel.length < 2 || projectLabel.length > 120) {
     throw new OrderError("INVALID_PROJECT_LABEL", "Proje adı 2-120 karakter olmalı");
   }
+  // Workspacede "ücretsiz paket" kavramı yoktur; ücretli özellik kapıları (Starter+) hiçbir projede devreye girmesin.
+  if (planId === "container-free") throw new OrderError("PLAN_NOT_FOUND", "Kaynak profili bulunamadı");
   const plan = await findPlan(planId);
   if (!plan) throw new OrderError("PLAN_NOT_FOUND", "Kaynak profili bulunamadı");
   const [{ country }] = await withUser(userId, (tx) => tx`SELECT country FROM users`);

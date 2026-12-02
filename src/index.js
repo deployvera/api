@@ -115,6 +115,7 @@ import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
+import { internalScrubCommercialMiddleware, isInternalBlockedApiPath, signupProfileProblem, suspendedAppealProblem } from "./lib/panel-parity.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
 import * as admin from "./lib/admin.js";
 import * as adminPush from "./lib/admin-push.js";
@@ -568,8 +569,11 @@ app.use((req, res, next) => {
 const router = Router({ caseSensitive: true });
 // Panel-API eşdeğerliği: Internal (iç kurulum) panelinde faturalar ve planlar kapalı (internal-access.ts);
 // aynı uçlar doğrudan çağrıda da yokmuş gibi davranır.
+router.use((req, res, next) => (internalMode() && isInternalBlockedApiPath(req.path, req.method)
   ? res.status(404).json({ status: "Not found" })
   : next()));
+// Internal: fiyat, deneme, indirim ve abonelik alanları yanıtlarda nötrlenir (alan silinmez); panel zaten göstermez.
+router.use(internalScrubCommercialMiddleware(internalMode));
 // Veyra salt okunur API'si: yalnız asistan jetonu, tarayıcı CORS'u yok (sunucudan sunucuya).
 const assistantTokenStore = makeAssistantTokenStore({ sql, withUser });
 // Veyra "ask" proxy'si (docs/veyra-ask.md). VEYRA_ENABLED açıkken eksik/hatalı ayar burada, açılışta durdurur.
