@@ -171,7 +171,7 @@ import {
 } from "./lib/account-domains.js";
 import { applyAutoSetup, checkTarget, lookupDnsProvider, startDomainConnect } from "./lib/dns-auto-setup.js";
 import { DnsProviderError } from "./lib/dns-providers.js";
-import { CustomDomainError } from "./lib/custom-domains.js";
+import * as coolifyApi from "./lib/coolify.js";
 import {
   claimIdempotencyRequest,
   completeIdempotencyRequest,
@@ -2228,7 +2228,18 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 /**
  */
   }
+}
 
+// Ağır raporlar: veritabanında onlarca saniye sürüyor; 5 dk önbellek + tek uçuş (src/lib/report-cache.js).
+// 5 dk'dan eski değer bir haftaya kadar (süreç belleğinden) anında döner ve arka planda yenilenir (refreshing: true).
+// Panelin sunduğu gün seçenekleri ayrıca Redis'e şifreli ve 24 saat süreli yazılır (src/lib/report-cache-store.js):
+// dağıtımdan sonraki ilk açılış da beklemez. Rapor IP/e-posta içerdiği için Redis süresi kısa tutulur.
+// ?fresh=1 elle yenileme içindir.
+const ADMIN_REPORT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+const ADMIN_REPORT_PERSIST_SECONDS = 24 * 60 * 60;
+const ADMIN_REPORT_PERSISTED_KEY = /^(audience|growth):(7|14|30|90)$/;
+const ADMIN_REPORT_WARMUP_DELAY_MS = 20_000;
+const ADMIN_REPORT_WARMUP_DAYS = 30;
 });
 });
 
@@ -2720,6 +2731,7 @@ router.get("/domains/registrations", requireAuth, domainReadLimiter, async (req,
 
 router.post(
   "/domains/registrations",
+  requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, domainOrderLimiter, reqBody(["domain", "years", "currency"]),
   async (req, res) => {
     let idempotencyClaim = null;
     try {
@@ -3933,6 +3945,7 @@ router.patch("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccoun
  }catch(error){previewAuthFailure(res,error)}
 });
 
+router.patch("/deployments/:id/exposure", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["exposure"]), async (req, res) => {
   try {
     res.json({ status: "Access updated", deployment: await setDeploymentExposure(resourceUserId(req), req.params.id, req.body.exposure) });
   } catch (error) { deployErrorResponse(res, error); }
@@ -3944,11 +3957,13 @@ router.get("/deployments/:id/public-port", requireAuth, requirePrivilegedAccount
   try { res.json({ publicPort: await publicPorts.get(resourceUserId(req), req.params.id), available: publicPorts.available() }); }
   catch (error) { deployErrorResponse(res, error); }
 });
+router.put("/deployments/:id/public-port", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["targetPort"]), async (req, res) => {
   try {
     res.json({ status: "Public port assigned", publicPort: await publicPorts.assign(resourceUserId(req), req.params.id, req.body) });
   }
   catch (error) { deployErrorResponse(res, error); }
 });
+router.delete("/deployments/:id/public-port", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try { res.json({ status: "Public port released", released: await publicPorts.release(resourceUserId(req), req.params.id) }); }
   catch (error) { deployErrorResponse(res, error); }
 });
@@ -3964,6 +3979,7 @@ router.put("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAcco
 });
 
 /** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
+router.post("/deployments/:id/domain/verification", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["domain"]), tokenDomainBodyGuard, async (req, res) => {
   try {
     const verification = await prepareCustomDomainVerification(
       resourceUserId(req),
@@ -3977,6 +3993,7 @@ router.put("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAcco
   }
 });
 
+router.patch("/deployments/:id/domain", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["domain"]), tokenDomainGuard, requireApproval, async (req, res) => {
   try {
     const deployment = await setCustomDomain(resourceUserId(req), req.params.id, req.body.domain, { includeWww: req.body.includeWww });
     res.json({ status: "Custom domain updated", deployment: patDeployment(req, deployment) });
@@ -3993,6 +4010,7 @@ router.get("/domains/connections", requireAuth, deploymentProviderReadLimiter, a
   }
 });
 
+router.post("/domains/connections/:deploymentId/check", requireAuth, publicExposureAdminOnly, deploymentMutationLimiter, async (req, res) => {
   try {
     res.json(await checkCustomDomainConnection(resourceUserId(req), req.params.deploymentId));
   } catch (error) {
@@ -4027,16 +4045,19 @@ router.get("/account-domains", requireAuth, domainReadLimiter, async (req, res) 
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.post("/account-domains", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["domain"]), async (req, res) => {
   try {
     res.status(201).json({ domain: await createAccountDomain(resourceUserId(req), req.body.domain, { baseLabel: req.body.baseLabel }) });
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.post("/account-domains/:id/verify", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try {
     res.json({ domain: await verifyAccountDomain(resourceUserId(req), req.params.id) });
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.patch("/account-domains/:id", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try {
     const hasAutoAssign = req.body && "autoAssign" in req.body;
     const hasBaseLabel = req.body && "baseLabel" in req.body;
@@ -4051,6 +4072,7 @@ router.get("/account-domains", requireAuth, domainReadLimiter, async (req, res) 
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.delete("/account-domains/:id", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try {
     await deleteAccountDomain(resourceUserId(req), req.params.id);
     res.status(204).end();
@@ -4108,11 +4130,13 @@ router.post("/dns/check", requireAuth, dnsCheckLimiter, reqBody(["target"]), asy
   } catch (error) { dnsErrorResponse(res, error); }
 });
 
+router.post("/dns/domain-connect/start", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["target"]), async (req, res) => {
   try {
     res.json(await startDomainConnect(resourceUserId(req), req.body));
   } catch (error) { dnsErrorResponse(res, error); }
 });
 
+router.post("/account-domains/:id/assign", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["deploymentId"]), async (req, res) => {
   try {
     res.json(await assignAccountSubdomain(resourceUserId(req), req.params.id, {
       deploymentId: req.body.deploymentId, label: req.body.label,
@@ -4120,6 +4144,7 @@ router.post("/dns/check", requireAuth, dnsCheckLimiter, reqBody(["target"]), asy
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.delete("/deployments/:id/domain", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, requireApproval, async (req, res) => {
   try {
     const deployment = await removeCustomDomain(resourceUserId(req), req.params.id);
     res.json({ status: "Custom domain removed", deployment: patDeployment(req, deployment) });
