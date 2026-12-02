@@ -117,6 +117,7 @@ import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as coolifyClient from "./lib/coolify.js";
 import { makeBridgeItemOwners } from "./lib/bridge-item-owners.js";
+import { scheduleAccessPoller, sqlAccessStore } from "./lib/access-poller.js";
 import { internalScrubCommercialMiddleware, isInternalBlockedApiPath, signupProfileProblem, suspendedAppealProblem } from "./lib/panel-parity.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
 import * as admin from "./lib/admin.js";
@@ -2241,11 +2242,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 // Panelin sunduğu gün seçenekleri ayrıca Redis'e şifreli ve 24 saat süreli yazılır (src/lib/report-cache-store.js):
 // dağıtımdan sonraki ilk açılış da beklemez. Rapor IP/e-posta içerdiği için Redis süresi kısa tutulur.
 // ?fresh=1 elle yenileme içindir.
-const ADMIN_REPORT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
-const ADMIN_REPORT_PERSIST_SECONDS = 24 * 60 * 60;
-const ADMIN_REPORT_PERSISTED_KEY = /^(audience|growth):(7|14|30|90)$/;
-const ADMIN_REPORT_WARMUP_DELAY_MS = 20_000;
-const ADMIN_REPORT_WARMUP_DAYS = 30;
 });
 });
 
@@ -2263,6 +2259,7 @@ const ADMIN_REPORT_WARMUP_DAYS = 30;
 
 
 
+
 });
 
   try {
@@ -2272,8 +2269,6 @@ const ADMIN_REPORT_WARMUP_DAYS = 30;
 });
 
   try {
-});
-
   }
 });
 
@@ -5091,7 +5086,6 @@ router.post("/feedback/dismiss", requireAuth, async (req, res) => {
   }
 });
 
-  try {
   } catch (error) {
   }
 });
@@ -5134,6 +5128,11 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleDeploymentRiskMonitor();
   scheduleSuspendedResourceSweep();
   scheduleInternalAccountExpiry();
+  scheduleAccessPoller({
+    enabled: internalMode(),
+    store: sqlAccessStore(sql),
+    runExclusive: (intervalMs, work) => runExclusiveTick(redisClient, "access-poll", intervalMs, work),
+  });
   // Askıdaki hesaplar: 23. gün uyarı, 30. gün veri silme (fatura hariç; hesap askıda kalır). db/193.
   scheduleSuspendedAccountPurge({ runExclusive: (task) => runExclusiveTick(redisClient, "suspended-account-purge", 6 * 60 * 60_000, task) });
   scheduleRiskGraceEnforcement();

@@ -9,6 +9,8 @@
 export const PM2_ACTIONS = Object.freeze(["restart", "reload", "stop", "start"]);
 export const WINSVC_ACTIONS = Object.freeze(["start", "stop", "restart"]);
 export const PM2_KINDS = Object.freeze(["pm2", "winsvc"]);
+/** Köprünün sunabildiği türler; `access` (Traefik erişim günlüğü) süreç yönetimi değildir, yalnız erişim haritası kullanır. */
+export const BRIDGE_KINDS = Object.freeze([...PM2_KINDS, "access"]);
 export const PM2_TIMEOUT_MS = 5000;
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$/;
 const WINSVC_NAME_PATTERN = /^[A-Za-z0-9_.\- ]{1,256}$/;
@@ -150,22 +152,44 @@ export const readPm2Logs = async (name, lines, options = {}) => {
   return bridgeCall("GET", `/processes/${safeName}/logs?lines=${validateLines(lines)}`, options);
 };
 
+/** Erişim haritası: köprüden JSON GET. Hata → Pm2ProxyError (adres/jeton sızmaz). */
+export async function bridgeGet(host, path, { fetchImpl = fetch } = {}) {
+  const response = await bridgeFetch(host, "GET", path, fetchImpl);
+  if (response.status === 400) throw new Pm2ProxyError("PM2_INVALID_REQUEST", 400);
+  if (!response.ok) throw new Pm2ProxyError("PM2_BRIDGE_UNAVAILABLE", 503);
+  try { return await response.json(); } catch { throw new Pm2ProxyError("PM2_BRIDGE_UNAVAILABLE", 503); }
+}
+
+/** Köprünün açık türleri (BRIDGE_KINDS ile süzülür). /info öncesi köprü → ["pm2"]. Ulaşılamazsa Pm2ProxyError. */
+export async function bridgeKinds(host, { fetchImpl = fetch } = {}) {
+  const response = await bridgeFetch(host, "GET", "/info", fetchImpl);
+  if (response.status === 404) return ["pm2"];
+  if (!response.ok) throw new Pm2ProxyError("PM2_BRIDGE_UNAVAILABLE", 503);
+  const body = await response.json().catch(() => null);
+  return Array.isArray(body?.kinds) ? body.kinds.filter((kind) => BRIDGE_KINDS.includes(kind)) : ["pm2"];
+}
+
 /**
  * Yönetilebilen makineler: [{ id, name, kinds, reachable }]. Her köprü ayrı ve eşzamanlı sorulur (5 sn);
  * biri ulaşılamazsa diğerleri etkilenmez. Adres ve jeton döndürülmez.
  */
 export async function listPm2Hosts({ env = process.env, fetchImpl = fetch } = {}) {
   const hosts = pm2Hosts(env);
+  return (await Promise.all(hosts.map(async (host) => {
     const base = { id: host.id, name: host.name };
     try {
       const response = await bridgeFetch(host, "GET", "/info", fetchImpl);
       if (response.status === 404) return { ...base, kinds: ["pm2"], reachable: true }; // /info öncesi köprü: kimlik doğrulandı, yalnız pm2
       if (!response.ok) return { ...base, kinds: [], reachable: false };
       const body = await response.json().catch(() => null);
+      const all = Array.isArray(body?.kinds) ? body.kinds.filter((kind) => BRIDGE_KINDS.includes(kind)) : ["pm2"];
+      const kinds = all.filter((kind) => PM2_KINDS.includes(kind));
+      if (all.length && !kinds.length) return null; // yalnız erişim günlüğü köprüsü: süreç yönetimi ekranında yok
       return { ...base, kinds, reachable: true };
     } catch {
       return { ...base, kinds: [], reachable: false };
     }
+  }))).filter(Boolean);
 }
 
 /** Express yanıtı: köprü hatası → { status, code }. */
