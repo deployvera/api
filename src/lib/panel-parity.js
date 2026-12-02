@@ -36,12 +36,16 @@ export function isInternalBlockedApiPath(path, method = "GET") {
 }
 
 const zeroPrice = "0";
+// Paket adları (Starter, Pro...) Workspacede gösterilmez; yanıtlarda nötr adlarla değiştirilir.
+const NEUTRAL_PLAN_NAME = { tr: "Kaynak profili", en: "Resource profile", de: "Ressourcenprofil", fr: "Profil de ressources", zh: "资源配置" };
+const NEUTRAL_SERVICE_PLAN_NAME = { tr: "Proje", en: "Project", de: "Projekt", fr: "Projet", zh: "项目" };
 
 /** Plan satırından fiyat, deneme ve ödeme sağlayıcısı alanlarını nötrler (alan silinmez, panel şekli bozulmaz). */
 export function internalScrubPlan(plan) {
   if (!plan || typeof plan !== "object") return plan;
   return {
     ...plan,
+    name: NEUTRAL_PLAN_NAME,
     monthly_price: zeroPrice, yearly_price: zeroPrice, ...("yearly_total" in plan ? { yearly_total: null } : {}),
     trial_days: 0,
     paddle_product_id: null, paddle_monthly_price_id: null, paddle_yearly_price_id: null,
@@ -53,6 +57,7 @@ export function internalScrubService(service) {
   if (!service || typeof service !== "object") return service;
   return {
     ...service,
+    ...("plan_name" in service ? { plan_name: NEUTRAL_SERVICE_PLAN_NAME } : {}),
     unit_price: zeroPrice, discount_percent: zeroPrice,
     is_trial: false, period_ends_at: null,
     ...("paddle_subscription_id" in service ? { paddle_subscription_id: null } : {}),

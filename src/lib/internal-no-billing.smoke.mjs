@@ -30,6 +30,7 @@ const plans = parity.internalScrubCommercialResponse("/plans", {
   status: "ok", founderOffer: { total: 10 },
   plans: [
     { id: "container-free", monthly_price: "0", trial_days: 0 },
+    { id: "container-starter", name: { tr: "Starter", en: "Starter" }, monthly_price: "199.00", yearly_price: "1900.00", yearly_total: "1900.00", trial_days: 14, paddle_product_id: "pro_1", paddle_monthly_price_id: "pri_1", paddle_yearly_price_id: "pri_2", cpu_limit: "1" },
   ],
 });
 assert.equal(plans.founderOffer, null);
@@ -39,7 +40,10 @@ assert.equal(plans.plans[0].yearly_total, null);
 assert.equal(plans.plans[0].trial_days, 0);
 assert.equal(plans.plans[0].paddle_product_id, null);
 assert.equal(plans.plans[0].cpu_limit, "1");
+assert.ok(!/starter/i.test(JSON.stringify(plans.plans[0].name)), "paket adı sızmamalı");
+const svc = { id: "s1", plan_name: { tr: "Starter", en: "Starter" }, unit_price: "199.00", discount_percent: "20", is_trial: true, period_ends_at: "2026-12-30T00:00:00Z", paddle_subscription_id: "sub_1", label: "ERP", app_quota: 10 };
 assert.deepEqual(parity.internalScrubCommercialResponse("/services", { services: [svc] }).services[0],
+  { ...svc, plan_name: { tr: "Proje", en: "Project", de: "Projekt", fr: "Projet", zh: "项目" }, unit_price: "0", discount_percent: "0", is_trial: false, period_ends_at: null, paddle_subscription_id: null });
 assert.equal(parity.internalScrubCommercialResponse("/services/s1", { service: svc, deployments: [] }).service.is_trial, false);
 assert.equal(parity.internalScrubCommercialResponse("/me", { user: { discount_percent: "15", email: "a@b" } }).user.discount_percent, "0");
 assert.deepEqual(parity.internalScrubCommercialResponse("/deployments", { x: 1 }), { x: 1 });
