@@ -2,6 +2,8 @@
  * Şirket içi, sade kurulum anahtarı. Bu bayrak yalnızca sunucuda güvenlik
  * kararları için kullanılır; paneldeki görünürlük ayarına güvenilmez.
  */
+import { pm2Hosts } from "./pm2-proxy.js";
+
 export const internalMode = () => process.env.INTERNAL_MODE === "true";
 
 export const internalAllowedEmailDomain = () => String(process.env.INTERNAL_ALLOWED_EMAIL_DOMAIN || "acme.example")
@@ -20,6 +22,7 @@ export const internalBrandName = (env = process.env) =>
 
 
 /** pm2 köprüsü yapılandırılmış mı (panel yalnız bunu görür; adres/jeton asla dışarı çıkmaz). */
+export const internalPm2Enabled = (env = process.env) => pm2Hosts(env).length > 0;
 
 /** E-posta bağlantılarının işaret edeceği panel adresi. */
 export const internalPanelOrigin = (env = process.env) =>
