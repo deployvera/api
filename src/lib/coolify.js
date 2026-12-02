@@ -632,6 +632,7 @@ export function buildResourceLimits(cpus, memoryMb, diskGb, pool = {}) {
     is_raw_compose_deployment_enabled: false,
     inject_build_args_to_dockerfile: false,
     use_build_secrets: true,
+    docker_images_to_keep: ROLLBACK_IMAGES_TO_KEEP,
   };
 }
 
