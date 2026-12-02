@@ -157,6 +157,7 @@ export class DeployError extends Error {
   }
 }
 
+
 export { repositoryCloneUrl };
 
 // Coolify katmanındaki Compose kapısı sahip/kaynak bilgisini buradan alır (tetikleyiciler
@@ -391,6 +392,7 @@ async function reserveCapacity(userId, service) {
     `;
     const [{ deployments, reservations }] = await tx`
       SELECT
+        (SELECT count(*)::int FROM deployments WHERE service_id = ${service.id} AND NOT adopted) AS deployments,
         (SELECT count(*)::int FROM deployment_capacity_reservations
          WHERE service_id = ${service.id} AND expires_at > NOW()) AS reservations
     `;
@@ -434,6 +436,7 @@ async function consumeCapacity(tx, reservationId) {
 async function applyServiceResourceShare(userId, service, deploymentCount) {
   const share = deploymentResourceShare(service, deploymentCount);
   const rows = await withUser(userId, (tx) => tx`
+    FROM deployments WHERE service_id = ${service.id} AND NOT adopted ORDER BY created_at
   `);
   for (const row of rows) {
     if (row.resource_kind !== "APPLICATION") continue;
@@ -477,6 +480,7 @@ export async function reconcileServiceResources(userId, serviceId) {
   if (!service || service.plan_kind !== "CONTAINER") return 0;
   if (serviceResourcePoolMutationsBlocked(service)) return 0;
   const [{ count }] = await withUser(userId, (tx) => tx`
+    SELECT count(*)::int AS count FROM deployments WHERE service_id = ${service.id} AND NOT adopted
   `);
   if (!count) return 0;
   await applyServiceResourceShare(userId, service, count);
@@ -1028,6 +1032,7 @@ export async function updateDeployment(userId, deploymentId, input) {
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   const repoChanged = repoUrl !== deployment.repo_url;
   const branchChanged = branch !== deployment.branch;
+  if ((repoChanged || branchChanged) && deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
 
   if ((repoChanged || branchChanged) && ["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken depo veya dal değiştirilemez");
@@ -1121,6 +1126,7 @@ export async function updateDeployment(userId, deploymentId, input) {
 export async function updateAdminPublicDeploymentSource(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
 
   const name = normalizeDeploymentName(input.name);
   const repoUrl = normalizeRepoUrl(input.repoUrl);
@@ -1214,6 +1220,7 @@ async function findSourceMigration(userId, deploymentId) {
 export async function startAdminGiteaSourceMigration(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken kaynak geçirilemez");
   }
@@ -1326,6 +1333,7 @@ export async function getAdminSourceMigration(userId, deploymentId) {
 export async function completeAdminSourceMigration(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   const migration = await getAdminSourceMigration(userId, deploymentId);
   if (!migration) throw new DeployError("SOURCE_MIGRATION_NOT_FOUND", "Açık kaynak geçişi bulunamadı");
   if (migration.status !== "READY") {
@@ -1401,6 +1409,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
 
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   if (deployment.service_id === targetServiceId) return deployment;
   if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
     throw new DeployError("DEPLOYMENT_MOVE_BLOCKED", "Derleme sürerken dağıtım taşınamaz");
@@ -1814,6 +1823,7 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertServiceOperable(deployment);
+  if (deployment.adopted && deployment.coolify_resource_kind !== "SERVICE") throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   if(deployment.coolify_resource_kind === "SERVICE") {
     // Native Compose services have no application settings/cache endpoint.
     await coolify.startResource("SERVICE",deployment.coolify_app_uuid);
@@ -1830,6 +1840,7 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
 export async function applyRuntimeEnvironment(userId, deploymentId) {
   const deployment=await findDeployment(userId,deploymentId);
   if(!deployment)throw new DeployError("DEPLOYMENT_NOT_FOUND","Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   assertServiceOperable(deployment);
   if(deployment.coolify_resource_kind==="SERVICE")throw new DeployError("ENV_RUNTIME_UNSUPPORTED","Bu kaynak için yeniden dağıtımı kullanın");
   const lock=await acquireServiceMutationLocks([deployment.service_id]);
@@ -2104,6 +2115,7 @@ async function refreshGiteaPushWebhook(userId, deployment) {
 export async function setAutoDeploy(userId, deploymentId, enabled) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   if (enabled && (deployment.quarantined_at || String(deployment.last_error || "").startsWith("RUNTIME_"))) {
     throw new DeployError("DEPLOYMENT_QUARANTINED", "Güvenlik incelemesi nedeniyle kilitlenmiş dağıtımda otomatik dağıtım açılamaz");
   }
@@ -2338,6 +2350,7 @@ export async function getDeploymentBuildSettings(userId, deploymentId) {
 export async function updateDeploymentBuildSettings(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
   const lock = await acquireServiceMutationLocks([deployment.service_id]);
   let slot = false, restoreAuto = false, before = null, envs = [], application = null, changed = false, buildPackChanged = false;
@@ -2392,6 +2405,7 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   if (String(deployment.coolify_resource_kind || "APPLICATION") !== "APPLICATION" || !deployment.coolify_app_uuid) {
     throw new DeployError("EXPOSURE_UNSUPPORTED", "Bu kaynak türünde erişim modu değiştirilemiyor");
   }
@@ -2468,6 +2482,7 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
 export async function prepareCustomDomainVerification(userId, deploymentId, input, { includeWww: requestedWww, resolver, reuseChallenge = false, existingChallengeOnly = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   assertCustomDomainEligible(deployment);
 
   let canonical;
@@ -2569,6 +2584,7 @@ export async function prepareCustomDomainVerification(userId, deploymentId, inpu
 export async function setCustomDomain(userId, deploymentId, input, { includeWww: requestedWww, ownershipProven = false, resolver, dryRun = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   assertCustomDomainEligible(deployment);
   const requested = parseIncludeWww(requestedWww);
 
@@ -2647,6 +2663,7 @@ export async function setCustomDomain(userId, deploymentId, input, { includeWww:
 export async function removeCustomDomain(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   // Askıdaki/deneme durumundaki bir hizmet de alan adını serbest
   // bırakabilmeli; kaldırma kaynağı ayağa kaldıran bir işlem değildir.
   assertCustomDomainTarget(deployment);
@@ -2856,6 +2873,7 @@ async function runLifecycleAction(deployment, dependencies, action) {
  */
 export async function stopAllForService(userId, serviceId) {
   const rows = await withUser(userId, (tx) => tx`
+    SELECT id, status FROM deployments WHERE service_id = ${serviceId} AND NOT adopted
   `);
   const targets = rows.filter((d) => !["STOPPED", "FAILED"].includes(d.status));
 
@@ -2878,6 +2896,13 @@ export async function stopAllForService(userId, serviceId) {
  * Denetim: suspension/collaborator-projects-not-stopped.
  */
 export async function stopAllForAccount(accountId) {
+  const listed = await sql`SELECT id, user_id FROM admin_list_account_deployments(${accountId}::uuid)`;
+  // Yönetici bağladığı ortak servisler (adopted) hesap askıya alınınca/süresi dolunca durdurulmaz.
+  const rows = [];
+  for (const row of listed) {
+    const found = await findDeployment(row.user_id, row.id).catch(() => null);
+    if (!found?.adopted) rows.push(row);
+  }
   const results = await Promise.allSettled(rows.map((d) => control(d.user_id, d.id, "stop")));
   results.forEach((result, index) => {
     if (result.status === "rejected") {
@@ -2987,6 +3012,7 @@ async function syncResourceMove(userId, initial) {
     }
     await moveLinkedResources(coolify, current.resource_move_dependencies || [], true);
     await coolify.moveApplication(current.coolify_app_uuid, current.resource_move_source_environment_uuid);
+    const [{ count }] = await withUser(userId, tx => tx`SELECT count(*)::int AS count FROM deployments WHERE service_id=${source.id} AND NOT adopted`);
     const share = deploymentResourceShare(source, count + 1);
     await coolify.setApplicationResourceLimits(current.coolify_app_uuid, share);
     await withUser(userId, tx => tx`UPDATE deployments SET service_id=${source.id},
@@ -3262,8 +3288,15 @@ export async function syncAllDeployments() {
   return owners.length;
 }
 
+export async function removeDeployment(userId, deploymentId, { detachAdopted = false } = {}) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted) {
+    // Bağlı kaynak asla Coolify'dan silinmez. Hizmet sonlandırma/hesap temizliği yalnız panel satırını kaldırır.
+    if (!detachAdopted) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
+    await withUser(userId, (tx) => tx`DELETE FROM deployments WHERE id = ${deploymentId} AND adopted = true`);
+    return;
+  }
   const serviceLock = await acquireServiceMutationLocks([deployment.service_id]);
 
   try {
@@ -3661,6 +3694,7 @@ async function assertCommitOnConfiguredBranch(userId, deployment, sha) {
 export async function deployRepositoryCommit(userId, deploymentId, ref) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   assertServiceOperable(deployment);
   await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
@@ -3728,6 +3762,7 @@ export async function deployRepositoryCommit(userId, deploymentId, ref) {
 export async function rollbackBuild(userId, deploymentId, buildId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   assertServiceOperable(deployment);
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
     throw new DeployError("ROLLBACK_UNSUPPORTED", "Bu kaynak türünde eski sürüme dönüş desteklenmiyor");
@@ -3890,6 +3925,7 @@ export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
   if (isBuildLimitKey(key)) throw new DeployError("ENV_KEY_RESERVED", "Bu değişken adı platform tarafından yönetilir");
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
 
     .find(env => env.key === key && !env.is_preview);
   let scope;
@@ -3905,6 +3941,7 @@ export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
 export async function removeEnvVar(userId, deploymentId, envUuid) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
 
   try {
     const envs = await coolify.listResourceEnvs(
@@ -3947,6 +3984,7 @@ export async function setEnvBulk(userId, deploymentId, vars) {
 
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
 
   for (const entry of vars) {
     try { validateDatabaseProtocol(String(entry?.key??"").trim(),entry?.value); }

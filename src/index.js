@@ -115,6 +115,7 @@ import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
+import * as coolifyClient from "./lib/coolify.js";
 import { internalScrubCommercialMiddleware, isInternalBlockedApiPath, signupProfileProblem, suspendedAppealProblem } from "./lib/panel-parity.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
 import * as admin from "./lib/admin.js";
@@ -2230,8 +2231,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 });
 });
-function scheduleAdminReportWarmup() {
-  setTimeout(() => void adminReportWarmup.warm(), ADMIN_REPORT_WARMUP_DELAY_MS).unref();
 
   try {
   } catch (error) {
@@ -3310,6 +3309,7 @@ router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requ
     }
     await removeAllManagedDatabasesForService(resourceUserId(req), req.params.id);
     const deployments = await listDeployments(resourceUserId(req), req.params.id);
+    for (const deployment of deployments) await removeDeployment(resourceUserId(req), deployment.id, { detachAdopted: true });
     // Dağıtımlar silinince Coolify yalnız boş bir üst proje bırakır. Hizmet
     // kalıcı kapatılmadan önce o projeyi de temizle; başarısız olursa hizmeti
     // TERMINATED yapmayarak güvenli biçimde yeniden denemeye izin ver.
@@ -3355,6 +3355,7 @@ function deployErrorResponse(res, error) {
     else if (["DEPLOYMENT_NOT_FOUND", "BUILD_NOT_FOUND", "COMMIT_NOT_FOUND"].includes(error.code)) status = 404;
     else if (error.code === "GITHUB_RATE_LIMITED") status = 429;
     else if (["GITLAB_NOT_CONFIGURED", "GITHUB_NOT_CONFIGURED", "GITEA_NOT_CONFIGURED"].includes(error.code)) status = 503;
+    else if (["BUILD_IN_PROGRESS", "BUILD_NOT_RUNNING", "CUSTOM_DOMAIN_IN_USE", "SOURCE_MUTATION_BLOCKED", "REPOSITORY_CHANGE_UNSUPPORTED", "DEPLOYMENT_MOVE_BLOCKED", "DEPLOYMENT_MOVE_UNSUPPORTED", "ROLLBACK_BUILD_INVALID", "ROLLBACK_IMAGE_UNAVAILABLE", "COMMIT_DEPLOY_UNSUPPORTED", "QUOTA_EXCEEDED", "GITEA_AUTODEPLOY_UNSUPPORTED", "PUBLIC_PORT_QUOTA", "PUBLIC_PORT_UNAVAILABLE", "ADOPTED_RESOURCE_PROTECTED"].includes(error.code)) status = 409;
     return res.status(status).json({ status: error.message, code: error.code, ...(Array.isArray(error.issues) ? { issues: error.issues } : {}), ...rateLimitExtras(res, error) });
   }
   if (error.name === "CoolifyError") {

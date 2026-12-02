@@ -393,6 +393,12 @@ export const listApplications = () =>
     return Array.isArray(applications) ? applications : [];
   });
 
+/** Coolify'daki tüm Compose servisleri (n8n, GlitchTip, Uptime Kuma ...). Yalnız okuma: Internal "mevcut kaynağı bağla" listesi. */
+export const listServices = async () => {
+  const services = await request("/services");
+  return Array.isArray(services) ? services : [];
+};
+
 /**
  * `application` verilirse (listeden gelen nesne, source_id içeren) getApplication atlanır.
  * Önbellekteki kaynak listesinde bağlı kaynak yoksa (yeni oluşturulmuş olabilir) liste
