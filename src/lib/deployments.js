@@ -14,6 +14,7 @@ import { runtimeFailureConfirmed } from "./runtime-failure-confirmation.js";
 import { buildTrigger } from "./build-trigger.js";
 import { buildTriggerSources } from "./build-trigger-store.js";
 import crypto from "crypto";
+import { internalDefaultAppDomain, internalShortUrlsEnabled } from "./internal-app-host.js";
 import { withUser } from "./db-context.js";
 import { findService, listDeployments } from "./services.js";
 import { releaseEvidence } from "./release-evidence.js";
@@ -689,6 +690,24 @@ async function planComposeCreation({ userId, input, sourceLocation, branch, repo
   return { location: composeLocationFor(file), service, port: service ? (ports.length === 1 ? ports[0] : Number(input.port)) : null, sha: checked.sha };
 }
 
+/**
+ * Internal kipinde (INTERNAL_APP_BASE_DOMAIN tanımlıysa) uygulamanın varsayılan adresi: proje (hizmet) adı
+ * ve uygulama adından kısa, okunur bir host. Tanımsızsa null döner ve eski davranış korunur.
+ * Çakışma denetimi Coolify'daki tüm adresleri ve bu hizmetin kayıtlı adreslerini kapsar.
+ */
+async function internalShortDomain(userId, service, appName) {
+  if (!internalShortUrlsEnabled()) return null;
+  const [own, applications] = await Promise.all([
+    withUser(userId, (tx) => tx`SELECT domain, custom_domain FROM deployments WHERE service_id = ${service.id}`),
+    coolify.listApplications().catch(() => []),
+  ]);
+  const existingHosts = [
+    ...own.flatMap((row) => [row.domain, row.custom_domain]),
+    ...applications.map((application) => application?.fqdn),
+  ];
+  return internalDefaultAppDomain({ projectName: service.label, appName, firstApp: own.length === 0, existingHosts });
+}
+
 export async function createDeployment(userId, serviceId, input, { publicOnly = false } = {}) {
   const sourceLocation = sourceLocationFor(input, buildPack);
   let initialEnv;
@@ -844,6 +863,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
       : null;
 
     const slug = buildSlug(input.name || repoUrl.split("/").pop());
+    const domain = (await internalShortDomain(userId, service, input.name || repoUrl.split("/").pop())) ?? coolify.managedDomainFor(slug);
     const composeFields = composePlan
       ? { composeLocation: composePlan.location, composeDomains: composePlan.service ? [{ name: composePlan.service, domain: `https://${domain}:${composePlan.port}` }] : [] }
       : {};
