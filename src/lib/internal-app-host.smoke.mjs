@@ -86,3 +86,13 @@ assert.equal(plan[0].from, "http://nud9zt.192.168.51.92.sslip.io");
 assert.throws(() => planShortNames([], { env: {} }));
 
 console.log("internal-app-host smoke ok");
+
+// managedDomainFor: genel kip https, Internal kipinde INTERNAL_APP_SCHEME (varsayılan http)
+{
+  const { managedDomainFor } = await import("./coolify.js");
+  assert.equal(managedDomainFor("x", "apps.example.com"), "https://x.apps.example.com");
+  process.env.INTERNAL_MODE = "true";
+  assert.equal(managedDomainFor("x", "lan.example"), "http://x.lan.example");
+  process.env.INTERNAL_APP_SCHEME = "https";
+  assert.equal(managedDomainFor("x", "lan.example"), "https://x.lan.example");
+}
