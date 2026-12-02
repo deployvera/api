@@ -250,6 +250,13 @@ dotenv.config();
 
 // Çıkışta erişim tokenını da anında kapatan Redis denetimi. Bağımlılık
 // burada bağlanır ki `session.js` tek başına kripto testlerinde kullanılabilsin.
+// Örnek Workspace: süresi dolmuş / devre dışı geçici hesapların erişim jetonları da anında reddedilir
+// (kısa Redis önbelleği; yanıt kodu SESSION_REVOKED, yenileme ise ACCOUNT_EXPIRED/ACCOUNT_DISABLED döner).
+const internalAccountGate = makeAccessGate({ sql, redis: redisClient });
+setAccessTokenRevocationLookup(async (payload) => {
+  if (await isAccessTokenRevoked(payload)) return true;
+  return internalMode() ? Boolean(await internalAccountGate.blockedReason(payload.sub)) : false;
+});
 setUserActivityTouch((userId) => sql`SELECT auth_touch_user_activity(${userId}::uuid)`);
 setPatStore(patStore);
 setCoolifyRiskContainmentHandler(containDeploymentRisk);
@@ -411,6 +418,7 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
     const operation = req.params.operation.join("/");
     if (!cloneOperation(req.method, operation, req.query.service)
       || !/^[0-9a-f-]{36}$/i.test(req.params.userId) || !/^[1-9][0-9]*$/.test(req.params.repositoryId)) return res.sendStatus(404);
+    if (!req.get("Authorization")) return res.set("WWW-Authenticate", `Basic realm="${internalMode() ? internalBrandName() : "DeployVera"} Git"`).sendStatus(401);
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), 300_000);
     res.on("close", () => abort.abort());
@@ -436,6 +444,7 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
         const reconnect = ["GITEA_RECONNECT_REQUIRED", "GITEA_NOT_CONNECTED"].includes(error?.code);
         if (isTransientGiteaError(error)) unavailable();
         else res.status(error instanceof giteaOAuth.GiteaOAuthError ? 403 : 502).type("text/plain").send(
+          reconnect ? `GITEA_RECONNECT_REQUIRED: Reconnect your Gitea account in ${internalMode() ? internalBrandName() : "DeployVera"} and retry the deployment.` : "Git repository access failed.",
         );
       }
       else res.destroy();
@@ -518,6 +527,7 @@ app.get(/^\/api\/connector\/git\/repo\.git\/(.+)$/, async (req, res) => {
       }
     }
     if (!token) {
+      res.set("WWW-Authenticate", `Basic realm="${internalMode() ? internalBrandName() : "DeployVera"} Connector"`);
       throw new ConnectorPilotError("CONNECTOR_CLONE_UNAUTHORIZED", "Ayna kimliği gerekli", 401);
     }
     const asset = await connectorMirrorAsset(token, req.params[0]);
@@ -537,6 +547,9 @@ app.use(/^\/api\/deployments\/[^/]+\/workspace$/, requireAuth, express.json({lim
 app.use(express.json({ limit: "64kb" }));
 app.use(userActivityMiddleware);
 app.use(trafficTelemetryMiddleware());
+// Örnek Workspace: Veyra/asistan yolları yok sayılır (404) ve JSON yanıtlarındaki kullanıcı metinleri markalanır.
+app.use(internalVeyraBlockMiddleware);
+app.use(internalBrandResponseMiddleware);
 // Sunucu/sağlayıcı hata kodlarını (5xx) kullanıcıya yanıt verilirken yöneticiye de gönder. Bildirim
 // aynı isteğin hata yanıtından tetiklenir; tekrar deneme zamanlayıcısına bağlı
 // değildir ve e-postaya ham sağlayıcı metni/secret eklenmez.
@@ -1041,8 +1054,21 @@ router.post("/webhooks/gitea/deploy", giteaDeployWebhookLimiter, async (req, res
 const loginIpLimiter = rateLimit({ name: "login-ip", max: 30, windowSeconds: 900, keyFrom: clientIp });
 const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSeconds: 900, keyFrom: normalizedEmail });
 
+// Örnek Workspace: giriş tanımlayıcısı e-posta ya da kullanıcı adıdır; alan `email` (yedek: username/identifier).
+const internalLoginIdentifier = (req, _res, next) => {
+  if (internalMode() && req.body && !req.body.email) req.body.email = req.body.username ?? req.body.identifier;
+  next();
+};
+
+  const { password, remember = false } = req.body;
+  let email = String(req.body.email).trim();
 
   try {
+    if (internalMode() && !email.includes("@")) {
+      // Kullanıcı adı → e-posta; bulunamazsa olduğu gibi aranır ve aynı INVALID_CREDENTIALS yanıtı döner.
+      const [found] = await sql`SELECT auth_email_for_username(${email}) AS email`;
+      if (found?.email) email = found.email;
+    }
     const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
 
     if (!user || !await bcrypt.compare(password, user.password)) {
@@ -1053,6 +1079,18 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
         status: "Invalid email or password",
         code: "INVALID_CREDENTIALS",
       });
+    }
+
+    if (internalMode()) {
+      const blocked = await internalAccountGate.blockedReason(user.id);
+      if (blocked) {
+        void logLogin(user.id, user.email, { success: false, reason: blocked, ...deviceInfoFrom(req) })
+          .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
+        return res.status(403).json({
+          status: blocked === "ACCOUNT_EXPIRED" ? "Account has expired" : "Account is disabled",
+          code: blocked,
+        });
+      }
     }
 
     // Panelin "doğrulama ekranına yönlendir" ile "hesap askıda" durumlarını
@@ -1191,6 +1229,7 @@ const newsletterConfirmLimiter = rateLimit({ name: "newsletter-confirm", max: 20
 router.get("/newsletter/confirm", newsletterConfirmLimiter, (req, res) => {
   const attr = (value) => String(value ?? "").slice(0, 300).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   res.set({ "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" });
+  res.send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${attr(internalMode() ? internalBrandName() : "DeployVera")}</title><body style="font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem"><h1>Confirm subscription / Aboneliği onayla</h1><form method="post" action=""><input type="hidden" name="email" value="${attr(req.query.e)}"><input type="hidden" name="token" value="${attr(req.query.t)}"><button type="submit" style="padding:.7rem 1.2rem;font-size:1rem">Confirm / Onayla</button></form></body>`);
 });
 router.post("/newsletter/confirm", newsletterConfirmLimiter, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
   const email = normalizeNewsletterEmail(req.query.e ?? req.body?.email);
@@ -1238,6 +1277,7 @@ router.post(
     }
   },
 );
+
 
   const {
     email: rawEmail,
@@ -1652,6 +1692,19 @@ router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
 
   try {
     const result = await rotateSession(refreshToken, deviceInfoFrom(req));
+
+    // Örnek Workspace: süresi dolmuş / devre dışı geçici hesap yenileyemez; oturumları da kapanır.
+    if (internalMode() && result.user?.id && ![REFRESH_OUTCOME.INVALID, REFRESH_OUTCOME.REUSED].includes(result.outcome)) {
+      const blocked = await internalAccountGate.blockedReason(result.user.id);
+      if (blocked) {
+        clearRefreshCookie(res);
+        await revokeAllSessions(result.user.id);
+        return res.status(403).json({
+          status: blocked === "ACCOUNT_EXPIRED" ? "Account has expired" : "Account is disabled",
+          code: blocked,
+        });
+      }
+    }
 
     switch (result.outcome) {
       case REFRESH_OUTCOME.INVALID:
@@ -2173,6 +2226,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 });
 });
+function scheduleAdminReportWarmup() {
+  setTimeout(() => void adminReportWarmup.warm(), ADMIN_REPORT_WARMUP_DELAY_MS).unref();
 
   try {
   } catch (error) {
@@ -2180,25 +2235,10 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
-    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
-      projectName: String(req.body.projectName || "").trim(),
-      repoUrl: String(req.body.repoUrl || "").trim(),
-      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
-      targetLaunchDate: req.body.targetLaunchDate || null,
     });
-    res.status(201).json({ status: "Design partner pilot started", ...result });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
-    }
-    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
-    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
-    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
-
 
 
 
@@ -4769,6 +4809,38 @@ function scheduleSuspendedResourceSweep() {
   setInterval(() => void run(), SUSPENDED_SWEEP_INTERVAL_MS).unref();
 }
 
+/** Örnek Workspace: süresi dolan geçici hesapların çalışan uygulamalarını durdurur (veri silinmez). 10 dk, tek örnek kilitli. */
+const INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS = Number(process.env.INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS || 10 * 60_000);
+function scheduleInternalAccountExpiry() {
+  if (!internalMode()) return;
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runExclusiveTick(redisClient, "internal-account-expiry", INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS, async () => {
+        const result = await stopExpiredInternalAccounts({
+          sql,
+          revokeAccess: async (userId) => {
+            await internalAccountGate.invalidate(userId);
+            await Promise.all([revokeAllSessions(userId), revokeAllAccessTokensForUser(userId), revokeAllAgentCredentials(userId)]);
+          },
+          stopDeployments: stopAllForService,
+          stopDatabases: stopAllManagedDatabasesForService,
+          stopAccountDeployments: stopAllForAccount,
+        });
+        if (result.checked) console.info(`[internal-accounts] süre dolum: kontrol=${result.checked} durdurulan=${result.stopped} hata=${result.failed}`);
+      });
+    } catch (error) {
+      console.error(`[internal-accounts] süre dolum turu başarısız: ${error.message}`);
+    } finally {
+      running = false;
+    }
+  };
+  void run();
+  setInterval(() => void run(), INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS).unref();
+}
+
 function scheduleDeploymentRiskMonitor() {
   if (!DEPLOYMENT_RISK_SCAN_ENABLED) {
     console.log("[deployment-risk] periyodik tarama kapalı (DEPLOYMENT_RISK_SCAN_ENABLED=false)");
@@ -5025,6 +5097,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleDeploymentMonitor();
   scheduleDeploymentRiskMonitor();
   scheduleSuspendedResourceSweep();
+  scheduleInternalAccountExpiry();
   // Askıdaki hesaplar: 23. gün uyarı, 30. gün veri silme (fatura hariç; hesap askıda kalır). db/193.
   scheduleSuspendedAccountPurge({ runExclusive: (task) => runExclusiveTick(redisClient, "suspended-account-purge", 6 * 60 * 60_000, task) });
   scheduleRiskGraceEnforcement();

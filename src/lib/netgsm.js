@@ -1,3 +1,5 @@
+import { internalBrandName } from "./internal-mode.js";
+
 const ENDPOINT = "https://api.netgsm.com.tr/sms/rest/v2/otp";
 
 export const netgsmConfigured = (env = process.env) =>
@@ -24,7 +26,9 @@ export async function sendNetgsmOtp({ to, otp, fetchImpl = fetch, env = process.
     },
     body: JSON.stringify({
       msgheader: env.NETGSM_MSGHEADER,
+      msg: `${internalBrandName(env)} dogrulama kodunuz: ${otp}`,
       no: netgsmNumber(to),
+      appname: internalBrandName(env),
     }),
     signal: AbortSignal.timeout(10_000),
   });

@@ -13,3 +13,60 @@ export function isInternalEmail(email) {
   const normalized = String(email || "").trim().toLowerCase();
   return normalized.endsWith(`@${internalAllowedEmailDomain()}`);
 }
+
+/** Internal kurulumunun ürün adı. Kullanıcıya görünen hiçbir metinde başka marka adı geçmez. */
+export const internalBrandName = (env = process.env) =>
+  String(env.INTERNAL_BRAND_NAME || "").trim() || "Örnek Workspace";
+
+
+/** pm2 köprüsü yapılandırılmış mı (panel yalnız bunu görür; adres/jeton asla dışarı çıkmaz). */
+
+/** E-posta bağlantılarının işaret edeceği panel adresi. */
+export const internalPanelOrigin = (env = process.env) =>
+  String(env.PANEL_URL || String(env.CORS_ORIGIN || "").split(",")[0].trim() || "http://localhost:5173")
+    .trim().replace(/\/+$/, "");
+
+/** Yönetici açımlı hesaplarda e-posta verilmezse yazılan, yönlendirilemeyen adres. */
+export const SYNTHETIC_EMAIL_DOMAIN = "users.invalid";
+export const isUndeliverableAddress = (address) => /@[^@\s]+\.invalid$/i.test(String(address || "").trim());
+
+/**
+ * Giden metinlerde (e-posta konu/gövde/alt bilgi) eski marka adlarını kurulumun adıyla değiştirir.
+ * Şablonlar çok dilli ve çok sayıda; son kapı olarak gönderimden hemen önce uygulanır.
+ * DeployVera/Veyra/Vera adı ve deployvera.com bağlantıları Internal kurulumunda hiçbir kullanıcı metninde kalmaz.
+ */
+export function internalBrandText(value, { brand = internalBrandName(), origin = internalPanelOrigin() } = {}) {
+  if (typeof value !== "string" || !value) return value;
+  const host = origin.replace(/^https?:\/\//i, "");
+  return value
+    .replace(/https?:\/\/(?:[a-z0-9-]+\.)*deployvera\.com/gi, origin)
+    .replace(/(?:[a-z0-9-]+\.)*deployvera\.com/gi, host)
+}
+
+/** Yanıt gövdesinde yalnız bu anahtarların metinleri markalanır; kimlik/alan adı/DNS kaydı gibi işlevsel değerlere dokunulmaz. */
+
+  if (!body || typeof body !== "object" || depth > 6) return body;
+  if (Object.getPrototypeOf(body) !== Object.prototype) return body;
+  const out = {};
+  for (const [key, value] of Object.entries(body)) {
+  }
+  return out;
+}
+
+/** Express ara katmanı: Internal modunda JSON yanıtlarının kullanıcı metinlerini markalar. */
+export function internalBrandResponseMiddleware(req, res, next) {
+  if (!internalMode()) return next();
+  const sendJson = res.json.bind(res);
+  const options = { brand: internalBrandName(), origin: internalPanelOrigin() };
+  res.json = (body) => sendJson(internalBrandResponse(body, options));
+  return next();
+}
+
+/** Veyra / yapay zekâ asistanı yolları Internal kurulumunda yoktur. İstek yolu `/api` önekiyle gelir. */
+const INTERNAL_VEYRA_PATH = /^\/api\/(?:assistant|veyra|admin\/veyra)(?:\/|$)/;
+export const isInternalVeyraPath = (path) => INTERNAL_VEYRA_PATH.test(String(path || ""));
+export function internalVeyraBlockMiddleware(req, res, next) {
+  return internalMode() && isInternalVeyraPath(req.path)
+    ? res.status(404).json({ status: "Not found" })
+    : next();
+}

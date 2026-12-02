@@ -13,6 +13,7 @@ import { upgradeOfferCopy, upgradeOfferFollowupCopy, upgradeOfferText, offerSign
 import { onboardingNudgeMail } from "./onboarding-nudge-copy.js";
 import { marketingBlockReason } from "./email-quality.js";
 import sqlDefault from "../config/db.js";
+import { internalBrandName, internalBrandText, internalPanelOrigin, isUndeliverableAddress } from "./internal-mode.js";
 
 const publicAppOrigin = () => PANEL;
 
@@ -79,6 +80,8 @@ const ALLOWED_DOMAINS = (process.env.MAIL_ALLOWED_DOMAINS || "")
   .filter(Boolean);
 
 function isDeliverable(to) {
+  // Internal: yönetici açımlı hesapların sentetik (.invalid) adresine posta gitmez.
+  if (INTERNAL_MODE && isUndeliverableAddress(to)) return false;
   if (ALLOWED_DOMAINS.length === 0) return true;
   const domain = String(to).split("@")[1]?.toLowerCase();
   return Boolean(domain && ALLOWED_DOMAINS.includes(domain));
@@ -99,6 +102,14 @@ const sendSmtpMail = createGuardedSmtpSender({
  * `meta`: { userId, context, retryOf } (kişisel olmayan başvurular).
  */
 async function sendTracked(kind, options, meta = {}) {
+  if (INTERNAL_MODE) {
+    // Yönlendirilemeyen sentetik adrese (<kullanıcı>@users.invalid) posta gitmez.
+    if (isUndeliverableAddress(options.to)) {
+      emailOutbox.record({ kind, to: options.to, code: "MAIL_ADDRESS_UNDELIVERABLE", ...meta });
+      return { skipped: true, reason: "undeliverable_address" };
+    }
+    options = brandInternalMail(options);
+  }
   try {
     const info = await sendSmtpMail(options);
     emailOutbox.record({ kind, to: options.to, messageId: info?.messageId, ...meta });
@@ -107,6 +118,17 @@ async function sendTracked(kind, options, meta = {}) {
     emailOutbox.record({ kind, to: options.to, error, ...meta });
     throw error;
   }
+}
+
+/** Internal kurulumu: konu, düz metin ve HTML'deki marka adı/bağlantıları kurulumun adıyla değiştirir (gönderimden hemen önce). */
+export function brandInternalMail(options, { brand = internalBrandName(), origin = internalPanelOrigin() } = {}) {
+  const rewrite = (value) => internalBrandText(value, { brand, origin });
+    ...options,
+    from: sender,
+    subject: rewrite(options.subject),
+    text: rewrite(options.text),
+    html: rewrite(options.html),
+  };
 }
 
 /** Gönderilemeyen (yapılandırma/izin listesi) durumları da kayda geçirir; true dönerse çağıran erken çıkar. */
@@ -242,8 +264,11 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // public/brand/misc/ klasöründe de yayımlanmalıdır; kaynak kopyası bu depoda
 // assets/brand/ altında durur. Kendi sunucusunda çalışan kurulum MAIL_LOGO_URL
 // ile kendi adresini verebilir.
+// Internal kurulumunda DeployVera simgesi kullanılmaz: MAIL_LOGO_URL verilmediyse logo hiç gösterilmez.
+const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https://deployvera.com/brand/misc/deployvera-email-icon-nova-88.png");
 
 /** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
 
