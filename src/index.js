@@ -2227,21 +2227,18 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   try {
     res.json({
     });
+  } catch {
   }
 });
 
 });
 
 /**
- */
+ * Kaynak izleme (Sentinel örnekleri) arızası: neden API günlüğüne ve yönetici e-postasındaki nota gider (res.locals üzerinden,
+ * bkz. res.json sarmalayıcısı); müşteriye yalnız hata kodu döner. Son 6 saatte hiç örnek yoksa
+ * (NO_RECENT_DATA) ya da veritabanı okunamazsa buraya gelinir.
   }
-}
 
-// Ağır raporlar: veritabanında onlarca saniye sürüyor; 5 dk önbellek + tek uçuş (src/lib/report-cache.js).
-// 5 dk'dan eski değer bir haftaya kadar (süreç belleğinden) anında döner ve arka planda yenilenir (refreshing: true).
-// Panelin sunduğu gün seçenekleri ayrıca Redis'e şifreli ve 24 saat süreli yazılır (src/lib/report-cache-store.js):
-// dağıtımdan sonraki ilk açılış da beklemez. Rapor IP/e-posta içerdiği için Redis süresi kısa tutulur.
-// ?fresh=1 elle yenileme içindir.
 });
 });
 
@@ -2258,8 +2255,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 
 
-
-
 });
 
   try {
@@ -2269,6 +2264,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+});
+
   }
 });
 
@@ -3360,6 +3357,7 @@ function deployErrorResponse(res, error) {
   if (error instanceof ComposeRejectedError) {
     return res.status(422).json({ status: "Compose configuration rejected", code: "COMPOSE_INVALID", issues: error.issues });
   }
+  if (error instanceof DeployError || error?.name === "PublicGitError") {
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
     // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
     // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
@@ -3368,7 +3366,10 @@ function deployErrorResponse(res, error) {
     else if (["DEPLOYMENT_NOT_FOUND", "BUILD_NOT_FOUND", "COMMIT_NOT_FOUND"].includes(error.code)) status = 404;
     else if (error.code === "GITHUB_RATE_LIMITED") status = 429;
     else if (["GITLAB_NOT_CONFIGURED", "GITHUB_NOT_CONFIGURED", "GITEA_NOT_CONFIGURED"].includes(error.code)) status = 503;
+    else if (["GITLAB_UNAVAILABLE", "GITLAB_SETUP_FAILED", "GITHUB_UNAVAILABLE", "GITHUB_RESULT_LIMIT", "GITEA_UNAVAILABLE", "GITEA_RESULT_LIMIT", "GITEA_SETUP_FAILED", "PUBLIC_GIT_UNREACHABLE", "PUBLIC_GIT_TIMEOUT"].includes(error.code)) status = 502;
+    else if (["GITLAB_REPO_FORBIDDEN", "GITLAB_RECONNECT_REQUIRED", "GITHUB_REPO_FORBIDDEN", "GITHUB_REAUTH_REQUIRED", "GITHUB_NOT_CONNECTED", "GITHUB_RECONNECT_REQUIRED", "GITEA_REPO_FORBIDDEN", "GITEA_WEBHOOK_FORBIDDEN", "GITEA_NOT_CONNECTED", "GITEA_RECONNECT_REQUIRED", "REPO_HOST_FORBIDDEN", "PUBLIC_GIT_HOST_FORBIDDEN", "PUBLIC_GIT_AUTH_REQUIRED", "CUSTOM_DOMAIN_TRIAL_FORBIDDEN", "CUSTOM_DOMAIN_FREE_FORBIDDEN", "AUTO_DEPLOY_FREE_FORBIDDEN", "PREVIEW_AUTH_FREE_FORBIDDEN", "PUBLIC_PORT_FREE_FORBIDDEN", "CLIENT_IP_MODE_FREE_FORBIDDEN", "CLIENT_IP_MODE_UNAVAILABLE", "DEPLOYMENT_QUARANTINED"].includes(error.code)) status = 403;
     else if (["BUILD_IN_PROGRESS", "BUILD_NOT_RUNNING", "CUSTOM_DOMAIN_IN_USE", "SOURCE_MUTATION_BLOCKED", "REPOSITORY_CHANGE_UNSUPPORTED", "DEPLOYMENT_MOVE_BLOCKED", "DEPLOYMENT_MOVE_UNSUPPORTED", "ROLLBACK_BUILD_INVALID", "ROLLBACK_IMAGE_UNAVAILABLE", "COMMIT_DEPLOY_UNSUPPORTED", "QUOTA_EXCEEDED", "GITEA_AUTODEPLOY_UNSUPPORTED", "PUBLIC_PORT_QUOTA", "PUBLIC_PORT_UNAVAILABLE", "ADOPTED_RESOURCE_PROTECTED"].includes(error.code)) status = 409;
+    else if (["CUSTOM_DOMAIN_DNS_NOT_READY", "CUSTOM_DOMAIN_OWNERSHIP_REQUIRED", "CUSTOM_DOMAIN_OWNERSHIP_NOT_READY", "COMMIT_INVALID", "COMMIT_NOT_ON_BRANCH", "COMPOSE_INVALID", "PUBLIC_GIT_BRANCH_NOT_FOUND"].includes(error.code)) status = 422;
     return res.status(status).json({ status: error.message, code: error.code, ...(Array.isArray(error.issues) ? { issues: error.issues } : {}), ...rateLimitExtras(res, error) });
   }
   if (error.name === "CoolifyError") {

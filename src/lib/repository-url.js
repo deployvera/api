@@ -1,3 +1,5 @@
+import { blockedHost } from "./public-git.js";
+
 const defaultError = (code, message) => Object.assign(new Error(message), { code });
 
 export function configuredRepositoryOrigin(name) {
@@ -33,6 +35,11 @@ export function repositoryCloneUrl(repoUrl) {
   return internalGiteaCloneUrl(repoUrl) || repoUrl;
 }
 
+/**
+ * `allowAnyHost` (yalnız Internal kurulumu): herkese açık herhangi bir http(s) Git sunucusu kabul edilir;
+ * erişilebilirlik ayrıca `git ls-remote` ile doğrulanır (public-git.js). Üretimde bu seçenek verilmez.
+ */
+export function normalizeRepositoryUrl(input, { gitlabHost, errorFactory = defaultError, allowAnyHost = false } = {}) {
   const value = String(input || "").trim();
   if (!value) throw errorFactory("REPO_REQUIRED", "Depo adresi gerekli");
 
@@ -53,7 +60,10 @@ export function repositoryCloneUrl(repoUrl) {
     (internalOrigin && url.origin === internalOrigin.origin) ||
     (giteaOrigin && url.origin === giteaOrigin.origin),
   );
+  if (allowAnyHost && blockedHost(hostname)) throw errorFactory("REPO_HOST_FORBIDDEN", "Bu adres depo olarak kullanılamaz");
+  const customPublicHost = allowAnyHost && !isInternalGitea && !allowedHosts.has(hostname) && ["http:", "https:"].includes(url.protocol);
   if (
+    !isInternalGitea && !customPublicHost &&
     (url.protocol !== "https:" || !allowedHosts.has(hostname) || url.port)
   ) {
     throw errorFactory("REPO_HOST_FORBIDDEN", "Yalnız desteklenen Git sağlayıcıları kullanılabilir");
@@ -67,6 +77,7 @@ export function repositoryCloneUrl(repoUrl) {
   }
 
   const repositoryPath = segments.join("/").replace(/\.git$/i, "");
+  return isInternalGitea || customPublicHost
     ? `${url.origin}/${repositoryPath}`
     : `https://${hostname}/${repositoryPath}`;
 }

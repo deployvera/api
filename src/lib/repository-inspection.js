@@ -33,6 +33,12 @@ export async function repositoryBranches(userId, { repoUrl, source = "public" })
     const repo = await gitea.assertRepositoryAccess(userId, url.toString());
     return gitea.listRepositoryBranches(userId, repo.id);
   }
+  // Internal: GitHub/GitLab dışındaki herkese açık depolar `git ls-remote` ile okunur (kimlik bilgisi yok).
+  if (source === "public" && process.env.INTERNAL_MODE === "true") {
+    const { lsRemotePublic } = await import("./public-git.js");
+    const { repositoryCloneUrl } = await import("./repository-url.js");
+    return (await lsRemotePublic(repositoryCloneUrl(url.toString()))).branches;
+  }
   return [];
 }
 

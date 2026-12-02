@@ -64,6 +64,7 @@ import {
   repositoryCloneUrl,
 } from "./repository-url.js";
 import { internalMode } from "./internal-mode.js";
+import { lsRemotePublic, PublicGitError } from "./public-git.js";
 import { isNoopStatusChange } from "./status-noop.js";
 import { createStableSyncGate } from "./monitor-sync-gate.js";
 import { abuseFlaggedForAdminMail, CONTAINED_ERROR_RE } from "./abuse-signals/process-signatures.js";
@@ -196,6 +197,8 @@ export function normalizeRepoUrl(input) {
   return normalizeRepositoryUrl(input, {
     gitlabHost: gitlab.host(),
     errorFactory: (code, message) => new DeployError(code, message),
+    // Internal kurulumunda herkese açık herhangi bir http(s) Git sunucusu (ls-remote ile doğrulanır).
+    allowAnyHost: internalMode(),
   });
 }
 
@@ -814,6 +817,21 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
       throw error;
     }
   }
+  // Internal: GitHub/GitLab dışındaki herkese açık depolar (iç Gitea dahil) `git ls-remote` ile doğrulanır; dal belirtilmediyse
+  // varsayılan dal kullanılır. Üretimde bu dal çalışmaz (normalizeRepoUrl başka sunucuyu zaten reddeder).
+  let publicGitDefaultBranch = null;
+  const publicHost = new URL(repoUrl).hostname.toLowerCase();
+  const customPublicGit = source === "public" && internalMode() && (internalGiteaSource || !["github.com", "gitlab.com", gitlab.host()].includes(publicHost));
+  if (customPublicGit) {
+    try {
+      const checked = await lsRemotePublic(repositoryCloneUrl(repoUrl), { branch: input.branch ? normalizeBranch(input.branch) : undefined });
+      publicGitDefaultBranch = checked.defaultBranch ?? (checked.branches.includes("main") ? "main" : checked.branches[0]);
+    } catch (error) {
+      if (error instanceof PublicGitError) throw new DeployError(error.code, error.message);
+      throw error;
+    }
+  }
+  if (source === "public" && !internalGiteaSource && !customPublicGit) {
     try {
       const host = new URL(repoUrl).hostname.toLowerCase();
       if (host === "github.com") await github.assertPublicRepository(repoUrl);
@@ -3061,7 +3079,6 @@ export async function syncStatus(userId, deploymentId) {
   const evidence = releaseEvidence(list);
   // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
   if (!isService) void captureTerminalBuilds(deployment, list);
-  if (!isService && latest) await withUser(userId, tx => tx`
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
   `);
