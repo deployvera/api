@@ -571,6 +571,10 @@ app.use((req, res, next) => {
 const router = Router({ caseSensitive: true });
 // Panel-API eşdeğerliği: Internal (iç kurulum) panelinde faturalar ve planlar kapalı (internal-access.ts);
 // aynı uçlar doğrudan çağrıda da yokmuş gibi davranır.
+// Örnek Workspace: kendi kendine kayıt YOKTUR; hesapları yalnız yönetici açar (geçici şifreyle). Her ortamda,
+// hiçbir ortam değişkeniyle açılamaz. Kayıt, OTP doğrulama/yeniden gönderme (kayıt akışı) ve bülten kaydı
+// sınırlayıcılardan ve Turnstile'dan ÖNCE 403 SIGNUP_DISABLED döner.
+router.use(["/register", "/verify-otp", "/resend-otp", "/newsletter"], internalSignupLock);
 router.use((req, res, next) => (internalMode() && isInternalBlockedApiPath(req.path, req.method)
   ? res.status(404).json({ status: "Not found" })
   : next()));
@@ -1284,6 +1288,7 @@ router.post(
   },
 );
 
+// Kayıt kapısı en üstte (internalSignupLock); bu noktada ayrıca bir şey gerekmez.
 
   const {
     email: rawEmail,

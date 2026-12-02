@@ -16,8 +16,17 @@ export class InternalAccountError extends Error {
 
 export const USERNAME_PATTERN = /^[a-z0-9._-]{3,32}$/;
 export const MAX_DURATION_DAYS = 365;
+/** Açık bitiş tarihi için üst sınır (yaklaşık 10 yıl); süre boş bırakılırsa hesap süresizdir. */
+export const MAX_EXPIRY_DAYS = 3650;
+export const ACCOUNT_ROLES = ["user", "admin"];
 const DAY_MS = 86_400_000;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function normalizeRole(value, fallback = "user") {
+  if (value === undefined || value === null || value === "") return fallback;
+  if (!ACCOUNT_ROLES.includes(value)) throw new InternalAccountError("INVALID_ROLE");
+  return value;
+}
 
 export function normalizeUsername(value) {
   const username = String(value ?? "").trim().toLowerCase();
@@ -38,26 +47,45 @@ function futureDate(value, now) {
   const date = new Date(text);
   // Yalnız ISO-8601 biçimi; "12/31" gibi belirsiz metinler reddedilir.
   if (!/^\d{4}-\d{2}-\d{2}/.test(text) || Number.isNaN(date.getTime())) throw new InternalAccountError("INVALID_EXPIRY");
+  if (date.getTime() <= now.getTime() || date.getTime() > now.getTime() + MAX_EXPIRY_DAYS * DAY_MS) {
     throw new InternalAccountError("INVALID_EXPIRY");
   }
   return date;
 }
 
+/** Oluşturma: durationDays ile expiresAt'ten en çok biri. Hiçbiri yoksa hesap süresizdir (null). */
 export function resolveCreateExpiry({ durationDays, expiresAt } = {}, now = new Date()) {
+  const hasDays = durationDays !== undefined && durationDays !== null && durationDays !== "";
+  const hasDate = expiresAt !== undefined && expiresAt !== null && expiresAt !== "";
   if (hasDays && hasDate) throw new InternalAccountError("INVALID_EXPIRY");
   if (hasDate) return futureDate(expiresAt, now);
+  if (hasDays) return new Date(now.getTime() + dayCount(durationDays) * DAY_MS);
+  return null;
 }
 
 /**
+ * PATCH gövdesi: extendDays | expiresAt (tarih ya da null = süresiz) | disabled | role'den TAM biri.
+ * -> { setExpiry, expiresAt, setDisabled, disabled, setRole, role }. extendDays, süresi dolmuş hesapta "şimdiden" sayar.
  */
 export function resolvePatch(body, currentExpiresAt, now = new Date()) {
+  const keys = ["extendDays", "expiresAt", "disabled", "role"].filter((key) => (
+    key === "expiresAt" ? body?.[key] !== undefined : body?.[key] !== undefined && body[key] !== null
+  ));
+  const base = { setExpiry: false, expiresAt: null, setDisabled: false, disabled: false, setRole: false, role: null };
+  if (keys.length !== 1) throw new InternalAccountError("INVALID_EXPIRY", 400, "Exactly one of extendDays, expiresAt, disabled, role is required");
+  if (keys[0] === "role") return { ...base, setRole: true, role: normalizeRole(body.role) };
   if (keys[0] === "disabled") {
     if (typeof body.disabled !== "boolean") throw new InternalAccountError("INVALID_EXPIRY", 400, "disabled must be boolean");
+    return { ...base, setDisabled: true, disabled: body.disabled };
   }
   if (keys[0] === "expiresAt") {
+    if (body.expiresAt === null || body.expiresAt === "") return { ...base, setExpiry: true };
+    return { ...base, setExpiry: true, expiresAt: futureDate(body.expiresAt, now) };
   }
   const days = dayCount(body.extendDays);
   const current = currentExpiresAt ? new Date(currentExpiresAt).getTime() : 0;
+  const start = Math.max(Number.isFinite(current) ? current : 0, now.getTime());
+  return { ...base, setExpiry: true, expiresAt: new Date(start + days * DAY_MS) };
 }
 
 const PASSWORD_ALPHABET = {
@@ -94,6 +122,8 @@ export function serializeAccount(row, now = new Date()) {
     username: row.username ?? null,
     email: row.email,
     name: row.name ?? null,
+    role: row.role === "admin" ? "admin" : "user",
+    passwordPending: Boolean(row.must_change_password),
     expiresAt,
     status: accountStatus({ expiresAt, disabled: Boolean(row.account_disabled) }, now),
     createdAt: iso(row.created_at),
@@ -126,6 +156,7 @@ export function makeInternalAccountService({ sql, hashPassword, afterAccessChang
       else if (!EMAIL_PATTERN.test(email) || email.length > 254 || email.endsWith(".invalid")) throw new InternalAccountError("INVALID_EMAIL");
       const at = now();
       const expiresAt = resolveCreateExpiry(body, at);
+      const role = normalizeRole(body.role);
       const temporaryPassword = generateTemporaryPassword();
       // Kullanıcı adı çakışması, e-posta çakışmasından önce ve kesin olarak bildirilir.
       const [existing] = await sql`SELECT auth_email_for_username(${username}) AS email`;
@@ -134,6 +165,7 @@ export function makeInternalAccountService({ sql, hashPassword, afterAccessChang
       try {
         [{ admin_create_internal_account: id }] = await sql`
           SELECT admin_create_internal_account(
+            ${adminId}::uuid, ${username}, ${name}, ${email}, ${await hashPassword(temporaryPassword)}, ${expiresAt}, ${role}
           )`;
       } catch (error) {
         if (error?.code === "23505") {
@@ -145,15 +177,25 @@ export function makeInternalAccountService({ sql, hashPassword, afterAccessChang
       return { account: serializeAccount(await one(id), now()), temporaryPassword };
     },
 
+    async update(id, body = {}, { actorId = null } = {}) {
+      // Yönetici kendi hesabını (rol, devre dışı, süre) bu uçtan değiştiremez: kendini kilitleyemez.
+      if (actorId && actorId === id) throw new InternalAccountError("SELF_CHANGE_FORBIDDEN", 409);
       const current = await one(id);
       if (!current) throw notFound();
       const patch = resolvePatch(body, current.account_expires_at, now());
       const [{ admin_update_internal_account: changed }] = await sql`
         SELECT admin_update_internal_account(
+          ${id}::uuid, ${patch.setExpiry}, ${patch.expiresAt}, ${patch.setDisabled}, ${patch.disabled},
+          ${patch.setRole}, ${patch.role}
         )`;
       if (!changed) throw notFound();
+      // Rol jetonun içinde taşınır: rol değişince oturumlar da düşer.
+      await afterAccessChange(id, { revokeSessions: (patch.setDisabled && patch.disabled) || patch.setRole });
+      return { account: serializeAccount(await one(id), now()), patch, previous: serializeAccount(current, now()) };
     },
 
+    async resetPassword(id, { actorId = null } = {}) {
+      if (actorId && actorId === id) throw new InternalAccountError("SELF_CHANGE_FORBIDDEN", 409);
       if (!(await one(id))) throw notFound();
       const temporaryPassword = generateTemporaryPassword();
       const [{ admin_reset_internal_account_password: changed }] = await sql`

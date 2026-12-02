@@ -20,6 +20,15 @@ export function isInternalEmail(email) {
 export const internalBrandName = (env = process.env) =>
   String(env.INTERNAL_BRAND_NAME || "").trim() || "Örnek Workspace";
 
+/**
+ * Örnek Workspace'de kendi kendine kayıt YOKTUR; hesapları yalnız yönetici açar. Bu kapı bir ortam değişkenine
+ * bağlı değildir (eski kaçış bayrağı kaldırıldı): Internal kipinde kayıt akışının tüm uçları 403 SIGNUP_DISABLED döner.
+ */
+export function internalSignupLock(_req, res, next) {
+  return internalMode()
+    ? res.status(403).json({ status: "Self sign-up is disabled", code: "SIGNUP_DISABLED" })
+    : next();
+}
 
 /** pm2 köprüsü yapılandırılmış mı (panel yalnız bunu görür; adres/jeton asla dışarı çıkmaz). */
 export const internalPm2Enabled = (env = process.env) => pm2Hosts(env).length > 0;

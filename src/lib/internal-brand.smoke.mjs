@@ -20,6 +20,7 @@ const ok = (name) => console.log(`✓ ${name}`);
 
 assert.equal(mode.internalBrandName(), "Örnek Workspace");
 assert.equal(mode.internalBrandName({ INTERNAL_BRAND_NAME: " Workspace X " }), "Workspace X");
+assert.equal(mode.internalSelfSignupEnabled, undefined, "INTERNAL_SELF_SIGNUP kaçış kapısı kaldırıldı");
 assert.equal(mode.internalPm2Enabled({ PM2_BRIDGE_URL: "http://x", PM2_BRIDGE_TOKEN: "t" }), true);
 assert.equal(mode.internalPm2Enabled({ PM2_BRIDGE_URL: "http://x" }), false);
 ok("brand helpers and env defaults");
