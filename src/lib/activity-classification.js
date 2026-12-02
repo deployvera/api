@@ -36,6 +36,7 @@ const actionRulesSource = [
   [/^\/me\/access-tokens\/[^/]+$/, "ACCESS_TOKEN_REVOKE"],
   [/^\/assistant-tokens$/, "ASSISTANT_TOKEN_CREATE"],
   [/^\/assistant-tokens\/[^/]+$/, "ASSISTANT_TOKEN_REVOKE"],
+  [/^\/my\/host-services\/action$/, "HOST_SERVICE_ACTION"],
   [/^\/me$/, "PROFILE_UPDATE"],
 ];
 
@@ -55,6 +56,7 @@ export function activityAction(path) {
 }
 
 export function activityTarget(req, path = requestPath(req)) {
+  if (req.activityTarget?.type) return { type: String(req.activityTarget.type), id: req.activityTarget.id ?? null };
   const firstId = path.split("/").filter(Boolean)[1] ?? null;
   const id = req.params?.id ?? req.params?.deploymentId ?? req.params?.serviceId ?? firstId;
   if (path.startsWith("/deployments/")) return { type: "deployment", id };
