@@ -67,6 +67,7 @@ export async function findPlan(planId) {
 export function listServices(userId) {
   return withUser(userId, (tx) => tx`
     SELECT s.*, (s.user_id <> ${userId}::uuid) AS shared_access, EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS payment_overdue, p.name AS plan_name, p.category AS plan_category, p.kind AS plan_kind,
+           (SELECT count(*) FROM deployments d WHERE d.service_id = s.id AND NOT d.adopted) AS deployment_count
     FROM services s
     JOIN plans p ON p.id = s.plan_id
     -- Kaynakları silinmiş/kalıcı kapatılmış abonelikler ticari ve denetim
@@ -92,6 +93,8 @@ export async function createInternalProject(userId, { planId, label }) {
   if (projectLabel.length < 2 || projectLabel.length > 120) {
     throw new OrderError("INVALID_PROJECT_LABEL", "Proje adı 2-120 karakter olmalı");
   }
+  // Workspacede "ücretsiz paket" kavramı yoktur; ücretli özellik kapıları (Starter+) hiçbir projede devreye girmesin.
+  if (planId === "container-free") throw new OrderError("PLAN_NOT_FOUND", "Kaynak profili bulunamadı");
   const plan = await findPlan(planId);
   if (!plan) throw new OrderError("PLAN_NOT_FOUND", "Kaynak profili bulunamadı");
   const [{ country }] = await withUser(userId, (tx) => tx`SELECT country FROM users`);

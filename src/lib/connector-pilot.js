@@ -28,6 +28,18 @@ export class ConnectorPilotError extends Error {
 
 export const isEnabled = () => process.env.CONNECTOR_PILOT_ENABLED === "true";
 
+// Connector sahibinin hesabı engelli mi? (Örnek Workspace: süresi dolmuş / kapatılmış geçici hesap.)
+// Engel kodu ya da null; hata fırlatırsa istek reddedilir (kapalı başarısız).
+let ownerBlockLookup = async () => null;
+export function setConnectorOwnerBlockLookup(lookup) {
+  ownerBlockLookup = typeof lookup === "function" ? lookup : async () => null;
+}
+async function requireOwnerAllowed(userId) {
+  if (await ownerBlockLookup(userId)) {
+    throw new ConnectorPilotError("CONNECTOR_OWNER_BLOCKED", "Connector sahibinin hesabı kapalı", 403);
+  }
+}
+
 function requireEnabled() {
   if (!isEnabled()) {
     throw new ConnectorPilotError("CONNECTOR_PILOT_DISABLED", "Connector pilotu etkin değil", 404);
@@ -202,9 +214,11 @@ export async function authenticateUpload(headers, body, ip = null) {
     throw new ConnectorPilotError("CONNECTOR_CLOCK_SKEW", "Connector saati sunucuyla eşleşmiyor", 401);
   }
   const [connector] = await sql`
+    SELECT id, user_id, repository_url, branch, signing_public_key, last_request_ts
     FROM connector_pilot WHERE id = ${connectorId} AND enrolled_at IS NOT NULL AND revoked_at IS NULL
   `;
   if (!connector?.signing_public_key) throw new ConnectorPilotError("CONNECTOR_UNKNOWN", "Connector bulunamadı", 401);
+  await requireOwnerAllowed(connector.user_id);
   let verified = false;
   try {
     verified = crypto.verify(
@@ -295,9 +309,11 @@ export async function acceptBundle(connector, body, { commit, ip = null } = {}) 
 export async function mirrorAsset(token, requestedPath) {
   requireEnabled();
   const [connector] = await sql`
+    SELECT id, user_id, last_sync_at FROM connector_pilot
     WHERE clone_token_hash = ${sha256(String(token || ""))} AND revoked_at IS NULL
   `;
   if (!connector?.last_sync_at) throw new ConnectorPilotError("CONNECTOR_MIRROR_NOT_FOUND", "Ayna henüz hazır değil", 404);
+  await requireOwnerAllowed(connector.user_id);
 
   const relative = String(requestedPath || "").replace(/^\/+/, "");
   if (!relative || relative.includes("\\") || relative.split("/").some((part) => !part || part === "." || part === "..")) {

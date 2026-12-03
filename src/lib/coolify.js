@@ -1,4 +1,5 @@
 import { applicationAccessSettings } from "./service-network.js";
+import { internalAppScheme } from "./internal-app-host.js";
 import { assertComposeDeployable, composeDeploymentsEnabled, ComposeRejectedError } from "./compose-guard.js";
 import { inspectRepositoryRisk, RepositoryRiskScanError } from "./repository-risk-policy.js";
 import { notifyAdminDeploymentRiskOnce } from "./deployment-risk-notification.js";
@@ -66,6 +67,9 @@ export function applicationIsRunning(application) {
  */
 export const managedDomainFor = (slug, baseDomain = BASE_DOMAIN) => {
   const base = String(baseDomain || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  // Internal (şirket içi) kipinde Let's Encrypt yoktur; şemayı INTERNAL_APP_SCHEME (varsayılan http) belirler.
+  const scheme = process.env.INTERNAL_MODE === "true" ? internalAppScheme() : "https";
+  return base ? `${scheme}://${slug}.${base}` : null;
 };
 
 /** Geçici (yeniden denenebilir) sağlayıcı durumları: ağ/zaman aşımı (0), 429 ve 5xx kapıları. */
@@ -388,6 +392,12 @@ export const listApplications = () =>
     const applications = await request("/applications");
     return Array.isArray(applications) ? applications : [];
   });
+
+/** Coolify'daki tüm Compose servisleri (n8n, GlitchTip, Uptime Kuma ...). Yalnız okuma: Internal "mevcut kaynağı bağla" listesi. */
+export const listServices = async () => {
+  const services = await request("/services");
+  return Array.isArray(services) ? services : [];
+};
 
 /**
  * `application` verilirse (listeden gelen nesne, source_id içeren) getApplication atlanır.

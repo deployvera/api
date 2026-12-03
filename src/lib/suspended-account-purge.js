@@ -30,6 +30,7 @@ export async function purgeService(userId, service, deps) {
   }
   await deps.removeAllManagedDatabasesForService(userId, service.service_id);
   const deployments = await deps.listDeployments(userId, service.service_id);
+  for (const deployment of deployments) await deps.removeDeployment(userId, deployment.id, { detachAdopted: true });
   if (service.coolify_project_uuid) await deps.removeServiceProject(service.coolify_project_uuid);
   const terminated = await deps.terminateService(userId, service.service_id);
   if (!terminated) throw new Error("hizmet sonlandırılamadı");

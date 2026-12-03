@@ -80,6 +80,7 @@ import {
   verifySuspendedSupportToken,
   requireAuth,
   setAccessTokenRevocationLookup,
+  setAgentAccountBlockLookup,
   setUserActivityTouch,
   setPatStore,
 } from "./lib/session.js";
@@ -116,6 +117,10 @@ import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
+import * as coolifyClient from "./lib/coolify.js";
+import { makeBridgeItemOwners } from "./lib/bridge-item-owners.js";
+import { scheduleAccessPoller, sqlAccessStore } from "./lib/access-poller.js";
+import { internalScrubCommercialMiddleware, isInternalBlockedApiPath, signupProfileProblem, suspendedAppealProblem } from "./lib/panel-parity.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
 import * as admin from "./lib/admin.js";
 import * as adminPush from "./lib/admin-push.js";
@@ -170,7 +175,7 @@ import {
 } from "./lib/account-domains.js";
 import { applyAutoSetup, checkTarget, lookupDnsProvider, startDomainConnect } from "./lib/dns-auto-setup.js";
 import { DnsProviderError } from "./lib/dns-providers.js";
-import { CustomDomainError } from "./lib/custom-domains.js";
+import * as coolifyApi from "./lib/coolify.js";
 import {
   claimIdempotencyRequest,
   completeIdempotencyRequest,
@@ -193,6 +198,7 @@ import {
   ConnectorPilotError,
   enroll as enrollConnector,
   mirrorAsset as connectorMirrorAsset,
+  setConnectorOwnerBlockLookup,
 } from "./lib/connector-pilot.js";
 import {
   configuredInfrastructureTargetsForPush,
@@ -251,6 +257,15 @@ dotenv.config();
 
 // Çıkışta erişim tokenını da anında kapatan Redis denetimi. Bağımlılık
 // burada bağlanır ki `session.js` tek başına kripto testlerinde kullanılabilsin.
+// Örnek Workspace: süresi dolmuş / devre dışı geçici hesapların erişim jetonları da anında reddedilir
+// (kısa Redis önbelleği; yanıt kodu SESSION_REVOKED, yenileme ise ACCOUNT_EXPIRED/ACCOUNT_DISABLED döner).
+const internalAccountGate = makeAccessGate({ sql, redis: redisClient });
+setAccessTokenRevocationLookup(async (payload) => {
+  if (await isAccessTokenRevoked(payload)) return true;
+  return internalMode() ? Boolean(await internalAccountGate.blockedReason(payload.sub)) : false;
+});
+setAgentAccountBlockLookup(async (userId) => (internalMode() ? internalAccountGate.blockedReason(userId) : null));
+setConnectorOwnerBlockLookup(async (userId) => (internalMode() ? internalAccountGate.blockedReason(userId) : null));
 setUserActivityTouch((userId) => sql`SELECT auth_touch_user_activity(${userId}::uuid)`);
 setPatStore(patStore);
 setCoolifyRiskContainmentHandler(containDeploymentRisk);
@@ -412,6 +427,7 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
     const operation = req.params.operation.join("/");
     if (!cloneOperation(req.method, operation, req.query.service)
       || !/^[0-9a-f-]{36}$/i.test(req.params.userId) || !/^[1-9][0-9]*$/.test(req.params.repositoryId)) return res.sendStatus(404);
+    if (!req.get("Authorization")) return res.set("WWW-Authenticate", `Basic realm="${internalMode() ? internalBrandName() : "DeployVera"} Git"`).sendStatus(401);
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), 300_000);
     res.on("close", () => abort.abort());
@@ -437,6 +453,7 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
         const reconnect = ["GITEA_RECONNECT_REQUIRED", "GITEA_NOT_CONNECTED"].includes(error?.code);
         if (isTransientGiteaError(error)) unavailable();
         else res.status(error instanceof giteaOAuth.GiteaOAuthError ? 403 : 502).type("text/plain").send(
+          reconnect ? `GITEA_RECONNECT_REQUIRED: Reconnect your Gitea account in ${internalMode() ? internalBrandName() : "DeployVera"} and retry the deployment.` : "Git repository access failed.",
         );
       }
       else res.destroy();
@@ -519,6 +536,7 @@ app.get(/^\/api\/connector\/git\/repo\.git\/(.+)$/, async (req, res) => {
       }
     }
     if (!token) {
+      res.set("WWW-Authenticate", `Basic realm="${internalMode() ? internalBrandName() : "DeployVera"} Connector"`);
       throw new ConnectorPilotError("CONNECTOR_CLONE_UNAUTHORIZED", "Ayna kimliği gerekli", 401);
     }
     const asset = await connectorMirrorAsset(token, req.params[0]);
@@ -538,6 +556,9 @@ app.use(/^\/api\/deployments\/[^/]+\/workspace$/, requireAuth, express.json({lim
 app.use(express.json({ limit: "64kb" }));
 app.use(userActivityMiddleware);
 app.use(trafficTelemetryMiddleware());
+// Örnek Workspace: Veyra/asistan yolları yok sayılır (404) ve JSON yanıtlarındaki kullanıcı metinleri markalanır.
+app.use(internalVeyraBlockMiddleware);
+app.use(internalBrandResponseMiddleware);
 // Sunucu/sağlayıcı hata kodlarını (5xx) kullanıcıya yanıt verilirken yöneticiye de gönder. Bildirim
 // aynı isteğin hata yanıtından tetiklenir; tekrar deneme zamanlayıcısına bağlı
 // değildir ve e-postaya ham sağlayıcı metni/secret eklenmez.
@@ -556,8 +577,15 @@ app.use((req, res, next) => {
 const router = Router({ caseSensitive: true });
 // Panel-API eşdeğerliği: Internal (iç kurulum) panelinde faturalar ve planlar kapalı (internal-access.ts);
 // aynı uçlar doğrudan çağrıda da yokmuş gibi davranır.
+// Örnek Workspace: kendi kendine kayıt YOKTUR; hesapları yalnız yönetici açar (geçici şifreyle). Her ortamda,
+// hiçbir ortam değişkeniyle açılamaz. Kayıt, OTP doğrulama/yeniden gönderme (kayıt akışı) ve bülten kaydı
+// sınırlayıcılardan ve Turnstile'dan ÖNCE 403 SIGNUP_DISABLED döner.
+router.use(["/register", "/verify-otp", "/resend-otp", "/newsletter"], internalSignupLock);
+router.use((req, res, next) => (internalMode() && isInternalBlockedApiPath(req.path, req.method)
   ? res.status(404).json({ status: "Not found" })
   : next()));
+// Internal: fiyat, deneme, indirim ve abonelik alanları yanıtlarda nötrlenir (alan silinmez); panel zaten göstermez.
+router.use(internalScrubCommercialMiddleware(internalMode));
 // Veyra salt okunur API'si: yalnız asistan jetonu, tarayıcı CORS'u yok (sunucudan sunucuya).
 const assistantTokenStore = makeAssistantTokenStore({ sql, withUser });
 // Veyra "ask" proxy'si (docs/veyra-ask.md). VEYRA_ENABLED açıkken eksik/hatalı ayar burada, açılışta durdurur.
@@ -1042,8 +1070,37 @@ router.post("/webhooks/gitea/deploy", giteaDeployWebhookLimiter, async (req, res
 const loginIpLimiter = rateLimit({ name: "login-ip", max: 30, windowSeconds: 900, keyFrom: clientIp });
 const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSeconds: 900, keyFrom: normalizedEmail });
 
+// Örnek Workspace: giriş tanımlayıcısı e-posta ya da kullanıcı adıdır; alan `email` (yedek: username/identifier).
+const internalLoginIdentifier = (req, _res, next) => {
+  if (internalMode() && req.body && !req.body.email) req.body.email = req.body.username ?? req.body.identifier;
+  next();
+};
+
+// Internal: kullanıcı adı, hesap başına sınırlayıcıdan ÖNCE e-postaya çözülür; böylece "ali" ve hesabın
+// e-postası aynı deneme kovasını paylaşır. IP sınırlayıcısından sonra çalışır (sel, veritabanına inmez).
+// Eşleşme yoksa değer olduğu gibi kalır; yanıt değişmez.
+const internalResolveLoginUsername = async (req, _res, next) => {
+  try {
+    const raw = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    if (internalMode() && raw && !raw.includes("@")) {
+      const [found] = await sql`SELECT auth_email_for_username(${raw}) AS email`;
+      if (found?.email) req.body.email = found.email;
+    }
+  } catch (error) {
+    console.warn(`[auth] kullanıcı adı çözülemedi: ${error.message}`);
+  }
+  next();
+};
+
+  const { password, remember = false } = req.body;
+  let email = String(req.body.email).trim();
 
   try {
+    if (internalMode() && !email.includes("@")) {
+      // Kullanıcı adı → e-posta; bulunamazsa olduğu gibi aranır ve aynı INVALID_CREDENTIALS yanıtı döner.
+      const [found] = await sql`SELECT auth_email_for_username(${email}) AS email`;
+      if (found?.email) email = found.email;
+    }
     const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
 
     if (!user || !await bcrypt.compare(password, user.password)) {
@@ -1054,6 +1111,18 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
         status: "Invalid email or password",
         code: "INVALID_CREDENTIALS",
       });
+    }
+
+    if (internalMode()) {
+      const blocked = await internalAccountGate.blockedReason(user.id);
+      if (blocked) {
+        void logLogin(user.id, user.email, { success: false, reason: blocked, ...deviceInfoFrom(req) })
+          .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
+        return res.status(403).json({
+          status: blocked === "ACCOUNT_EXPIRED" ? "Account has expired" : "Account is disabled",
+          code: blocked,
+        });
+      }
     }
 
     // Panelin "doğrulama ekranına yönlendir" ile "hesap askıda" durumlarını
@@ -1192,6 +1261,7 @@ const newsletterConfirmLimiter = rateLimit({ name: "newsletter-confirm", max: 20
 router.get("/newsletter/confirm", newsletterConfirmLimiter, (req, res) => {
   const attr = (value) => String(value ?? "").slice(0, 300).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   res.set({ "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" });
+  res.send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${attr(internalMode() ? internalBrandName() : "DeployVera")}</title><body style="font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem"><h1>Confirm subscription / Aboneliği onayla</h1><form method="post" action=""><input type="hidden" name="email" value="${attr(req.query.e)}"><input type="hidden" name="token" value="${attr(req.query.t)}"><button type="submit" style="padding:.7rem 1.2rem;font-size:1rem">Confirm / Onayla</button></form></body>`);
 });
 router.post("/newsletter/confirm", newsletterConfirmLimiter, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
   const email = normalizeNewsletterEmail(req.query.e ?? req.body?.email);
@@ -1239,6 +1309,8 @@ router.post(
     }
   },
 );
+
+// Kayıt kapısı en üstte (internalSignupLock); bu noktada ayrıca bir şey gerekmez.
 
   const {
     email: rawEmail,
@@ -1654,6 +1726,19 @@ router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
   try {
     const result = await rotateSession(refreshToken, deviceInfoFrom(req));
 
+    // Örnek Workspace: süresi dolmuş / devre dışı geçici hesap yenileyemez; oturumları da kapanır.
+    if (internalMode() && result.user?.id && ![REFRESH_OUTCOME.INVALID, REFRESH_OUTCOME.REUSED].includes(result.outcome)) {
+      const blocked = await internalAccountGate.blockedReason(result.user.id);
+      if (blocked) {
+        clearRefreshCookie(res);
+        await revokeAllSessions(result.user.id);
+        return res.status(403).json({
+          status: blocked === "ACCOUNT_EXPIRED" ? "Account has expired" : "Account is disabled",
+          code: blocked,
+        });
+      }
+    }
+
     switch (result.outcome) {
       case REFRESH_OUTCOME.INVALID:
         clearRefreshCookie(res);
@@ -1967,6 +2052,14 @@ const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 
 
   try {
     const { userId, credential } = await consumeChangeChallenge(req.body.changeToken);
+    // Workspace: ilk girişten sonra kapatılan ya da süresi dolan hesabın elindeki değişim jetonu şifre
+    // koyup oturum alamaz; girişteki kodlarla reddedilir.
+    if (internalMode()) {
+      const blocked = await internalAccountGate.blockedReason(userId);
+      if (blocked) {
+        return res.status(403).json({ status: blocked === "ACCOUNT_EXPIRED" ? "Account has expired" : "Account is disabled", code: blocked });
+      }
+    }
     await forceSetPassword(userId, req.body.password, credential);
 
     const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
@@ -2158,8 +2251,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
-});
-
   try {
     res.json({
     });
@@ -2168,12 +2259,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 });
 
-/**
- */
   }
-
-});
-// Açılışta varsayılan (30 gün) raporları önceden hesaplar; dağıtımdan sonraki ilk açılış beklemesin (src/lib/report-warmup.js).
 });
 
   try {
@@ -2189,13 +2275,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 
 
-
 });
-
-  try {
 });
-
-  try {
 });
 
   try {
@@ -2722,6 +2803,7 @@ router.get("/domains/registrations", requireAuth, domainReadLimiter, async (req,
 
 router.post(
   "/domains/registrations",
+  requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, domainOrderLimiter, reqBody(["domain", "years", "currency"]),
   async (req, res) => {
     let idempotencyClaim = null;
     try {
@@ -3311,6 +3393,7 @@ router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requ
     }
     await removeAllManagedDatabasesForService(resourceUserId(req), req.params.id);
     const deployments = await listDeployments(resourceUserId(req), req.params.id);
+    for (const deployment of deployments) await removeDeployment(resourceUserId(req), deployment.id, { detachAdopted: true });
     // Dağıtımlar silinince Coolify yalnız boş bir üst proje bırakır. Hizmet
     // kalıcı kapatılmadan önce o projeyi de temizle; başarısız olursa hizmeti
     // TERMINATED yapmayarak güvenli biçimde yeniden denemeye izin ver.
@@ -3348,6 +3431,7 @@ function deployErrorResponse(res, error) {
   if (error instanceof ComposeRejectedError) {
     return res.status(422).json({ status: "Compose configuration rejected", code: "COMPOSE_INVALID", issues: error.issues });
   }
+  if (error instanceof DeployError || error?.name === "PublicGitError") {
     // Panel bu iki koddan "ödeme yapılması gerekiyor" uyarısını ve
     // başlat/yeniden dağıt düğmelerinin kapalı kalması gerektiğini anlıyor;
     // diğer doğrulama hatalarından (400) ayırt edilsin diye 402 dönüyor.
@@ -3356,6 +3440,10 @@ function deployErrorResponse(res, error) {
     else if (["DEPLOYMENT_NOT_FOUND", "BUILD_NOT_FOUND", "COMMIT_NOT_FOUND"].includes(error.code)) status = 404;
     else if (error.code === "GITHUB_RATE_LIMITED") status = 429;
     else if (["GITLAB_NOT_CONFIGURED", "GITHUB_NOT_CONFIGURED", "GITEA_NOT_CONFIGURED"].includes(error.code)) status = 503;
+    else if (["GITLAB_UNAVAILABLE", "GITLAB_SETUP_FAILED", "GITHUB_UNAVAILABLE", "GITHUB_RESULT_LIMIT", "GITEA_UNAVAILABLE", "GITEA_RESULT_LIMIT", "GITEA_SETUP_FAILED", "PUBLIC_GIT_UNREACHABLE", "PUBLIC_GIT_TIMEOUT"].includes(error.code)) status = 502;
+    else if (["GITLAB_REPO_FORBIDDEN", "GITLAB_RECONNECT_REQUIRED", "GITHUB_REPO_FORBIDDEN", "GITHUB_REAUTH_REQUIRED", "GITHUB_NOT_CONNECTED", "GITHUB_RECONNECT_REQUIRED", "GITEA_REPO_FORBIDDEN", "GITEA_WEBHOOK_FORBIDDEN", "GITEA_NOT_CONNECTED", "GITEA_RECONNECT_REQUIRED", "REPO_HOST_FORBIDDEN", "PUBLIC_GIT_HOST_FORBIDDEN", "PUBLIC_GIT_AUTH_REQUIRED", "CUSTOM_DOMAIN_TRIAL_FORBIDDEN", "CUSTOM_DOMAIN_FREE_FORBIDDEN", "AUTO_DEPLOY_FREE_FORBIDDEN", "PREVIEW_AUTH_FREE_FORBIDDEN", "PUBLIC_PORT_FREE_FORBIDDEN", "CLIENT_IP_MODE_FREE_FORBIDDEN", "CLIENT_IP_MODE_UNAVAILABLE", "DEPLOYMENT_QUARANTINED"].includes(error.code)) status = 403;
+    else if (["BUILD_IN_PROGRESS", "BUILD_NOT_RUNNING", "CUSTOM_DOMAIN_IN_USE", "SOURCE_MUTATION_BLOCKED", "REPOSITORY_CHANGE_UNSUPPORTED", "DEPLOYMENT_MOVE_BLOCKED", "DEPLOYMENT_MOVE_UNSUPPORTED", "ROLLBACK_BUILD_INVALID", "ROLLBACK_IMAGE_UNAVAILABLE", "COMMIT_DEPLOY_UNSUPPORTED", "QUOTA_EXCEEDED", "GITEA_AUTODEPLOY_UNSUPPORTED", "PUBLIC_PORT_QUOTA", "PUBLIC_PORT_UNAVAILABLE", "ADOPTED_RESOURCE_PROTECTED"].includes(error.code)) status = 409;
+    else if (["CUSTOM_DOMAIN_DNS_NOT_READY", "CUSTOM_DOMAIN_OWNERSHIP_REQUIRED", "CUSTOM_DOMAIN_OWNERSHIP_NOT_READY", "COMMIT_INVALID", "COMMIT_NOT_ON_BRANCH", "COMPOSE_INVALID", "PUBLIC_GIT_BRANCH_NOT_FOUND"].includes(error.code)) status = 422;
     return res.status(status).json({ status: error.message, code: error.code, ...(Array.isArray(error.issues) ? { issues: error.issues } : {}), ...rateLimitExtras(res, error) });
   }
   if (error.name === "CoolifyError") {
@@ -3933,6 +4021,7 @@ router.patch("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccoun
  }catch(error){previewAuthFailure(res,error)}
 });
 
+router.patch("/deployments/:id/exposure", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["exposure"]), async (req, res) => {
   try {
     res.json({ status: "Access updated", deployment: await setDeploymentExposure(resourceUserId(req), req.params.id, req.body.exposure) });
   } catch (error) { deployErrorResponse(res, error); }
@@ -3944,11 +4033,13 @@ router.get("/deployments/:id/public-port", requireAuth, requirePrivilegedAccount
   try { res.json({ publicPort: await publicPorts.get(resourceUserId(req), req.params.id), available: publicPorts.available() }); }
   catch (error) { deployErrorResponse(res, error); }
 });
+router.put("/deployments/:id/public-port", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["targetPort"]), async (req, res) => {
   try {
     res.json({ status: "Public port assigned", publicPort: await publicPorts.assign(resourceUserId(req), req.params.id, req.body) });
   }
   catch (error) { deployErrorResponse(res, error); }
 });
+router.delete("/deployments/:id/public-port", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try { res.json({ status: "Public port released", released: await publicPorts.release(resourceUserId(req), req.params.id) }); }
   catch (error) { deployErrorResponse(res, error); }
 });
@@ -3964,6 +4055,7 @@ router.put("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAcco
 });
 
 /** Ücretli/bağış hizmetlerinde çıplak alan adı ve www birlikte etkinleşir. */
+router.post("/deployments/:id/domain/verification", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["domain"]), tokenDomainBodyGuard, async (req, res) => {
   try {
     const verification = await prepareCustomDomainVerification(
       resourceUserId(req),
@@ -3977,6 +4069,7 @@ router.put("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAcco
   }
 });
 
+router.patch("/deployments/:id/domain", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["domain"]), tokenDomainGuard, requireApproval, async (req, res) => {
   try {
     const deployment = await setCustomDomain(resourceUserId(req), req.params.id, req.body.domain, { includeWww: req.body.includeWww });
     res.json({ status: "Custom domain updated", deployment: patDeployment(req, deployment) });
@@ -3993,6 +4086,7 @@ router.get("/domains/connections", requireAuth, deploymentProviderReadLimiter, a
   }
 });
 
+router.post("/domains/connections/:deploymentId/check", requireAuth, publicExposureAdminOnly, deploymentMutationLimiter, async (req, res) => {
   try {
     res.json(await checkCustomDomainConnection(resourceUserId(req), req.params.deploymentId));
   } catch (error) {
@@ -4027,16 +4121,19 @@ router.get("/account-domains", requireAuth, domainReadLimiter, async (req, res) 
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.post("/account-domains", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["domain"]), async (req, res) => {
   try {
     res.status(201).json({ domain: await createAccountDomain(resourceUserId(req), req.body.domain, { baseLabel: req.body.baseLabel }) });
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.post("/account-domains/:id/verify", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try {
     res.json({ domain: await verifyAccountDomain(resourceUserId(req), req.params.id) });
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.patch("/account-domains/:id", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try {
     const hasAutoAssign = req.body && "autoAssign" in req.body;
     const hasBaseLabel = req.body && "baseLabel" in req.body;
@@ -4051,6 +4148,7 @@ router.get("/account-domains", requireAuth, domainReadLimiter, async (req, res) 
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.delete("/account-domains/:id", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try {
     await deleteAccountDomain(resourceUserId(req), req.params.id);
     res.status(204).end();
@@ -4108,11 +4206,13 @@ router.post("/dns/check", requireAuth, dnsCheckLimiter, reqBody(["target"]), asy
   } catch (error) { dnsErrorResponse(res, error); }
 });
 
+router.post("/dns/domain-connect/start", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["target"]), async (req, res) => {
   try {
     res.json(await startDomainConnect(resourceUserId(req), req.body));
   } catch (error) { dnsErrorResponse(res, error); }
 });
 
+router.post("/account-domains/:id/assign", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["deploymentId"]), async (req, res) => {
   try {
     res.json(await assignAccountSubdomain(resourceUserId(req), req.params.id, {
       deploymentId: req.body.deploymentId, label: req.body.label,
@@ -4120,6 +4220,7 @@ router.post("/dns/check", requireAuth, dnsCheckLimiter, reqBody(["target"]), asy
   } catch (error) { accountDomainErrorResponse(res, error); }
 });
 
+router.delete("/deployments/:id/domain", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, requireApproval, async (req, res) => {
   try {
     const deployment = await removeCustomDomain(resourceUserId(req), req.params.id);
     res.json({ status: "Custom domain removed", deployment: patDeployment(req, deployment) });
@@ -4814,6 +4915,40 @@ function scheduleSuspendedResourceSweep() {
   setInterval(() => void run(), SUSPENDED_SWEEP_INTERVAL_MS).unref();
 }
 
+/** Örnek Workspace: süresi dolan geçici hesapların çalışan uygulamalarını durdurur (veri silinmez). 10 dk, tek örnek kilitli. */
+const INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS = Number(process.env.INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS || 10 * 60_000);
+function scheduleInternalAccountExpiry() {
+  if (!internalMode()) return;
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runExclusiveTick(redisClient, "internal-account-expiry", INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS, async () => {
+        const result = await stopExpiredInternalAccounts({
+          sql,
+          revokeAccess: async (userId) => {
+            await internalAccountGate.invalidate(userId);
+            await Promise.all([revokeAllSessions(userId), revokeAllAccessTokensForUser(userId), revokeAllAgentCredentials(userId)]);
+          },
+          // Yalnız ACTIVE değil, hesabın TÜM hizmetleri: askıdaki/iptal hizmette çalışan veritabanı da durdurulur.
+          listServices: (userId) => withUser(userId, (tx) => tx`SELECT id FROM services WHERE user_id = ${userId}`),
+          stopDeployments: stopAllForService,
+          stopDatabases: stopAllManagedDatabasesForService,
+          stopAccountDeployments: stopAllForAccount,
+        });
+        if (result.checked) console.info(`[internal-accounts] süre dolum: kontrol=${result.checked} durdurulan=${result.stopped} hata=${result.failed}`);
+      });
+    } catch (error) {
+      console.error(`[internal-accounts] süre dolum turu başarısız: ${error.message}`);
+    } finally {
+      running = false;
+    }
+  };
+  void run();
+  setInterval(() => void run(), INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS).unref();
+}
+
 function scheduleDeploymentRiskMonitor() {
   if (!DEPLOYMENT_RISK_SCAN_ENABLED) {
     console.log("[deployment-risk] periyodik tarama kapalı (DEPLOYMENT_RISK_SCAN_ENABLED=false)");
@@ -5028,7 +5163,6 @@ router.post("/feedback/dismiss", requireAuth, async (req, res) => {
   }
 });
 
-  try {
   } catch (error) {
   }
 });
@@ -5070,6 +5204,12 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleDeploymentMonitor();
   scheduleDeploymentRiskMonitor();
   scheduleSuspendedResourceSweep();
+  scheduleInternalAccountExpiry();
+  scheduleAccessPoller({
+    enabled: internalMode(),
+    store: sqlAccessStore(sql),
+    runExclusive: (intervalMs, work) => runExclusiveTick(redisClient, "access-poll", intervalMs, work),
+  });
   // Askıdaki hesaplar: 23. gün uyarı, 30. gün veri silme (fatura hariç; hesap askıda kalır). db/193.
   scheduleSuspendedAccountPurge({ runExclusive: (task) => runExclusiveTick(redisClient, "suspended-account-purge", 6 * 60 * 60_000, task) });
   scheduleRiskGraceEnforcement();

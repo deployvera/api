@@ -22,5 +22,7 @@ assert.equal(request.url, "https://api.netgsm.com.tr/sms/rest/v2/otp");
 assert.equal(request.options.headers.Authorization, `Basic ${Buffer.from("8500000000:secret").toString("base64")}`);
 assert.deepEqual(JSON.parse(request.options.body), {
   msgheader: "INTERNAL",
+  msg: "Örnek Workspace dogrulama kodunuz: 123456",
   no: "5551112233",
+  appname: "Örnek Workspace",
 });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 process.env.SESSION_SECRET = "pat-smoke-secret-that-is-long-enough-123";
 const pat = await import("./personal-access-tokens.js");
+const { requireAuth, setPatStore, setAgentAccountBlockLookup } = await import("./session.js");
 
 // --- Saf parçalar ---
 const token = pat.generatePatToken();
@@ -147,6 +148,20 @@ const store = { lookup: async () => good, touch: async () => { touched += 1; } }
   assert.equal(r.res.statusCode, 503); assert.equal(r.res.body.code, "AUTH_UNAVAILABLE"); assert.equal(r.nextCalled, false);
   const unwired = await call({ store: null });
   assert.equal(unwired.res.statusCode, 503); assert.equal(unwired.nextCalled, false);
+}
+// Internal: kapatılmış / süresi dolmuş hesabın anahtarı reddedilir; durum okunamazsa 503
+{
+  setAgentAccountBlockLookup(async (userId) => (userId === "user-1" ? "ACCOUNT_DISABLED" : null));
+  const disabled = await call({ store });
+  assert.equal(disabled.res.statusCode, 401); assert.equal(disabled.res.body.code, "ACCOUNT_DISABLED"); assert.equal(disabled.nextCalled, false);
+  setAgentAccountBlockLookup(async () => "ACCOUNT_EXPIRED");
+  const expired = await call({ store });
+  assert.equal(expired.res.statusCode, 401); assert.equal(expired.res.body.code, "ACCOUNT_EXPIRED");
+  setAgentAccountBlockLookup(async () => { throw new Error("redis"); });
+  const failing = await call({ store });
+  assert.equal(failing.res.statusCode, 503); assert.equal(failing.res.body.code, "AUTH_UNAVAILABLE"); assert.equal(failing.nextCalled, false);
+  setAgentAccountBlockLookup(null);
+  assert.equal((await call({ store })).nextCalled, true);
 }
 // hız sınırı hatası -> 503; sınır aşımı -> devam yok
 {
