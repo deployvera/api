@@ -450,3 +450,12 @@ assert.equal(client.ROLLBACK_IMAGES_TO_KEEP, 1);
   }
 }
 console.log("✓ yeni uygulamalar yalnız bir önceki sürümün imajını saklar");
+// Limit değişiklikleri (PATCH) saklama sayısını da 1'de tutmalı; aksi halde plan değişimi 2'ye çeker.
+assert.equal(client.buildResourceLimits(1, 512, 10).docker_images_to_keep, client.ROLLBACK_IMAGES_TO_KEEP);
+{
+  const coolifySource = readFileSync(join(here, "coolify.js"), "utf8");
+  const start = coolifySource.indexOf("export async function setApplicationResourceLimits(");
+  assert.ok(start > 0, "setApplicationResourceLimits missing");
+  const body = coolifySource.slice(start, coolifySource.indexOf("\n  });", start));
+}
+console.log("✓ limit değişiklikleri de yalnız bir önceki sürümün imajını saklar");
