@@ -46,6 +46,14 @@ export function setAccessTokenRevocationLookup(lookup) {
   accessTokenRevocationLookup = typeof lookup === "function" ? lookup : async () => false;
 }
 
+// Ajan anahtarı (dvp_) ve OAuth jetonu (dvo_) sahibinin hesabı engelli mi? (Örnek Workspace: süresi dolmuş /
+// kapatılmış geçici hesap.) Engel kodunu ya da null döner; hata fırlatırsa istek reddedilir.
+let agentAccountBlockLookup = async () => null;
+
+export function setAgentAccountBlockLookup(lookup) {
+  agentAccountBlockLookup = typeof lookup === "function" ? lookup : async () => null;
+}
+
 const ACTIVITY_TOUCH_INTERVAL_MS = 60_000;
 const activityTouchLast = new Map();
 let userActivityTouch = () => {};
@@ -172,6 +180,18 @@ async function authenticatePat(req, res, next, token) {
     // Arama başarısızsa asla "izin ver" yok; yalnız önek günlüğe yazılır.
     console.error(`[auth] erişim anahtarı doğrulanamadı (${patDisplayPrefix(parsed)}):`, error.message);
     return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
+  }
+
+  // Hesap durumu periyodik işi beklemeden her istekte denetlenir (kısa önbellekli).
+  let blocked;
+  try {
+    blocked = await agentAccountBlockLookup(record.userId);
+  } catch (error) {
+    console.error(`[auth] erişim anahtarı sahibinin durumu denetlenemedi (${patDisplayPrefix(parsed)}):`, error.message);
+    return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
+  }
+  if (blocked) {
+    return res.status(401).json({ status: blocked === "ACCOUNT_EXPIRED" ? "Account has expired" : "Account is disabled", code: blocked });
   }
 
   // Paylaşımlı hizmet katmanı (router.use) rota eşleşmeden requireAuth'u çağırır; o aşamada

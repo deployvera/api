@@ -250,6 +250,10 @@ export function makeAccessGate({ sql, redis, ttlSeconds = 30, now = () => Date.n
  * deps: { sql, revokeAccess(userId), listServices(userId), stopDeployments(userId, serviceId),
  *         stopDatabases(userId, serviceId), stopAccountDeployments(userId), audit(adminId, action, targetId, detail), logger }
  */
+/** allSettled dizisindeki reddedilenlerin sayısı; dizi değilse 0. */
+export const countRejected = (outcomes) =>
+  Array.isArray(outcomes) ? outcomes.filter((outcome) => outcome?.status === "rejected").length : 0;
+
 export async function stopExpiredInternalAccounts(deps, { limit = 50 } = {}) {
   const logger = deps.logger ?? console;
   const rows = await deps.sql`SELECT * FROM admin_internal_accounts_to_stop(${limit})`;
@@ -258,8 +262,22 @@ export async function stopExpiredInternalAccounts(deps, { limit = 50 } = {}) {
     try {
       await deps.revokeAccess(row.id);
       const services = await deps.listServices(row.id);
+      let rejected = 0;
+      // Yardımcılar kaynak başına allSettled sonucu döndürür; dıştaki allSettled yalnız yardımcının kendisinin
+      // çökmesini yakalar. İkisi de sayılır: durdurulamayan kaynak varsa hesap işaretlenmez, sonraki turda yeniden denenir.
+      const count = (settled) => {
+        for (const outer of settled) {
+          if (outer.status === "rejected") rejected += 1;
+          else rejected += countRejected(outer.value);
+        }
+      };
       for (const { id: serviceId } of services) {
+        count(await Promise.allSettled([deps.stopDeployments(row.id, serviceId), deps.stopDatabases(row.id, serviceId)]));
       }
+      rejected += countRejected(await deps.stopAccountDeployments(row.id));
+      if (rejected) throw new Error(`${rejected} kaynak durdurulamadı`);
+      // Denetim kaydı işaretten ÖNCE yazılır: kayıt başarısız olursa hesap işaretlenmez ve sonraki turda
+      // yeniden denenir (en kötü durumda kayıt iki kez yazılır, hiç kaybolmaz).
       if (row.created_by_admin_id) {
         await deps.audit(row.created_by_admin_id, "INTERNAL_ACCOUNT_EXPIRED_STOP", row.id, {
           username: row.username, expiredAt: iso(row.account_expires_at), serviceIds: services.map((s) => s.id),
@@ -267,6 +285,8 @@ export async function stopExpiredInternalAccounts(deps, { limit = 50 } = {}) {
       } else {
         logger.warn(`[internal-accounts] ${row.id} süresi doldu, uygulamalar durduruldu (denetim sahibi yok)`);
       }
+      await deps.sql`SELECT admin_mark_internal_account_stopped(${row.id}::uuid)`;
+      result.stopped += 1;
     } catch (error) {
       result.failed += 1;
       logger.warn(`[internal-accounts] süresi dolan hesap durdurulamadı (${row.id}): ${error?.message ?? error}`);

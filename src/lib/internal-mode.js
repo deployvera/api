@@ -53,14 +53,25 @@ export function internalBrandText(value, { brand = internalBrandName(), origin =
   return value
     .replace(/https?:\/\/(?:[a-z0-9-]+\.)*deployvera\.com/gi, origin)
     .replace(/(?:[a-z0-9-]+\.)*deployvera\.com/gi, host)
+    // Yalnız ürün adları (büyük harfli yazımları) değişir: "veyra-bot" proje adı, vera.yilmaz@… adresi ya da
+    // "Vera" kişi adı gibi kullanıcı verisine dokunulmaz.
+    .replace(/\bDeploy[Vv]era\b|\bDEPLOYVERA\b|\bVeyra\b|\bVEYRA\b/g, brand);
 }
 
 /** Yanıt gövdesinde yalnız bu anahtarların metinleri markalanır; kimlik/alan adı/DNS kaydı gibi işlevsel değerlere dokunulmaz. */
+// "detail" ve "log" bilinçli olarak yok: denetim ayrıntısı ve derleme/çalışma günlüğü kullanıcı verisidir.
+const BRANDED_RESPONSE_KEYS = new Set(["status", "message", "error", "reason", "title", "description", "hint", "lead"]);
 
+/** Yalnız ileti anahtarlarının DOĞRUDAN metin değerleri markalanır; altlarındaki nesne/dizi içeriği markalanmaz. */
+export function internalBrandResponse(body, options, depth = 0) {
   if (!body || typeof body !== "object" || depth > 6) return body;
+  if (Array.isArray(body)) return body.map((item) => internalBrandResponse(item, options, depth + 1));
   if (Object.getPrototypeOf(body) !== Object.prototype) return body;
   const out = {};
   for (const [key, value] of Object.entries(body)) {
+    out[key] = typeof value === "string"
+      ? (BRANDED_RESPONSE_KEYS.has(key) ? internalBrandText(value, options) : value)
+      : internalBrandResponse(value, options, depth + 1);
   }
   return out;
 }

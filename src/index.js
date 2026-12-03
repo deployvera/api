@@ -80,6 +80,7 @@ import {
   verifySuspendedSupportToken,
   requireAuth,
   setAccessTokenRevocationLookup,
+  setAgentAccountBlockLookup,
   setUserActivityTouch,
   setPatStore,
 } from "./lib/session.js";
@@ -197,6 +198,7 @@ import {
   ConnectorPilotError,
   enroll as enrollConnector,
   mirrorAsset as connectorMirrorAsset,
+  setConnectorOwnerBlockLookup,
 } from "./lib/connector-pilot.js";
 import {
   configuredInfrastructureTargetsForPush,
@@ -262,6 +264,8 @@ setAccessTokenRevocationLookup(async (payload) => {
   if (await isAccessTokenRevoked(payload)) return true;
   return internalMode() ? Boolean(await internalAccountGate.blockedReason(payload.sub)) : false;
 });
+setAgentAccountBlockLookup(async (userId) => (internalMode() ? internalAccountGate.blockedReason(userId) : null));
+setConnectorOwnerBlockLookup(async (userId) => (internalMode() ? internalAccountGate.blockedReason(userId) : null));
 setUserActivityTouch((userId) => sql`SELECT auth_touch_user_activity(${userId}::uuid)`);
 setPatStore(patStore);
 setCoolifyRiskContainmentHandler(containDeploymentRisk);
@@ -1069,6 +1073,22 @@ const loginAccountLimiter = rateLimit({ name: "login-account", max: 10, windowSe
 // Örnek Workspace: giriş tanımlayıcısı e-posta ya da kullanıcı adıdır; alan `email` (yedek: username/identifier).
 const internalLoginIdentifier = (req, _res, next) => {
   if (internalMode() && req.body && !req.body.email) req.body.email = req.body.username ?? req.body.identifier;
+  next();
+};
+
+// Internal: kullanıcı adı, hesap başına sınırlayıcıdan ÖNCE e-postaya çözülür; böylece "ali" ve hesabın
+// e-postası aynı deneme kovasını paylaşır. IP sınırlayıcısından sonra çalışır (sel, veritabanına inmez).
+// Eşleşme yoksa değer olduğu gibi kalır; yanıt değişmez.
+const internalResolveLoginUsername = async (req, _res, next) => {
+  try {
+    const raw = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    if (internalMode() && raw && !raw.includes("@")) {
+      const [found] = await sql`SELECT auth_email_for_username(${raw}) AS email`;
+      if (found?.email) req.body.email = found.email;
+    }
+  } catch (error) {
+    console.warn(`[auth] kullanıcı adı çözülemedi: ${error.message}`);
+  }
   next();
 };
 
@@ -2032,6 +2052,14 @@ const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 
 
   try {
     const { userId, credential } = await consumeChangeChallenge(req.body.changeToken);
+    // Workspace: ilk girişten sonra kapatılan ya da süresi dolan hesabın elindeki değişim jetonu şifre
+    // koyup oturum alamaz; girişteki kodlarla reddedilir.
+    if (internalMode()) {
+      const blocked = await internalAccountGate.blockedReason(userId);
+      if (blocked) {
+        return res.status(403).json({ status: blocked === "ACCOUNT_EXPIRED" ? "Account has expired" : "Account is disabled", code: blocked });
+      }
+    }
     await forceSetPassword(userId, req.body.password, credential);
 
     const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
@@ -2223,9 +2251,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
-});
-
-router.get("/security-notices", requireAuth, rateLimit({
   try {
     res.json({
     });
@@ -4906,6 +4931,8 @@ function scheduleInternalAccountExpiry() {
             await internalAccountGate.invalidate(userId);
             await Promise.all([revokeAllSessions(userId), revokeAllAccessTokensForUser(userId), revokeAllAgentCredentials(userId)]);
           },
+          // Yalnız ACTIVE değil, hesabın TÜM hizmetleri: askıdaki/iptal hizmette çalışan veritabanı da durdurulur.
+          listServices: (userId) => withUser(userId, (tx) => tx`SELECT id FROM services WHERE user_id = ${userId}`),
           stopDeployments: stopAllForService,
           stopDatabases: stopAllManagedDatabasesForService,
           stopAccountDeployments: stopAllForAccount,

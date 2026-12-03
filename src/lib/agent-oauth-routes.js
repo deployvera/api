@@ -1,6 +1,7 @@
 import express, { Router } from "express";
 import sql from "../config/db.js";
 import { sendAgentAccessGrantedMail } from "./mailer.js";
+import { internalBrandName, internalMode } from "./internal-mode.js";
 import {
   OAUTH_ACCESS_TTL_SECONDS, OAUTH_GRANT_DAYS, OAUTH_DEFAULT_GRANT_DAYS, OAUTH_MAX_ACTIVE_GRANTS,
   agentOAuthEnabled, authorizationServerMetadata, buildRedirect, canonicalResource, generateAccessToken,
@@ -213,6 +214,7 @@ export function createAgentOAuthSessionRouter({ requireAuth, requireAccountReaut
           ...(verifiedDomain ? { verified: true, verified_domain: verifiedDomain } : { verified: false }),
         },
         scopes: v.requestedScopes,
+        resourceName: internalMode() ? `${internalBrandName()} MCP` : "DeployVera MCP",
         grantDays: OAUTH_GRANT_DAYS,
         ...(await adminWithoutMfa(req.user.id) ? { mfaRequired: true } : {}),
       });

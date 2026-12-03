@@ -26,8 +26,12 @@ assert.equal(mode.internalPm2Enabled({ PM2_BRIDGE_URL: "http://x" }), false);
 ok("brand helpers and env defaults");
 
 // Metin yeniden yazımı: bağlantı, ad, e-posta alanı.
+const rewritten = mode.internalBrandText("DeployVera - Veyra https://deployvera.com/clientarea ve api.deployvera.com");
 assert.ok(!FORBIDDEN.test(rewritten), rewritten);
 assert.ok(rewritten.includes("https://workspace.internal.example/clientarea"));
+// Kullanıcı verisi bozulmaz: "Vera" adlı kişi, "veyra-bot" adlı proje olduğu gibi kalır.
+assert.equal(mode.internalBrandText("Hoş geldiniz, Vera"), "Hoş geldiniz, Vera");
+assert.equal(mode.internalBrandText("veyra-bot başarısız"), "veyra-bot başarısız");
 ok("brand text rewrite removes names and deployvera.com links");
 
 // Çok dilli şablonlar: gönderimden hemen önceki kapı + şablonun kendi iskeleti.
@@ -75,6 +79,7 @@ const response = mode.internalBrandResponse({
 assert.equal(response.status, "Reconnect in Örnek Workspace");
 assert.equal(response.message, "Örnek Workspace says hi");
 assert.equal(response.records[0].name, "_deployvera.example.com");
+assert.equal(response.nested.detail, "DeployVera log", "detail/log kullanıcı verisi taşır, markalanmaz");
 ok("json response branding touches message keys only");
 
 // Veyra / asistan yolları Internal'da 404.

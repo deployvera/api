@@ -63,6 +63,7 @@ assert.ok(policyAt > 0 && policyAt < loginBlock.indexOf("completeLogin(req, res,
 assert.match(loginBlock, /code: "PASSWORD_CHANGE_REQUIRED"[\s\S]{0,200}changeToken/);
 const passwordReset = await read("./password-reset.js");
 assert.match(passwordReset, /if \(row\.must_change_password\) \{\s*return \{ expired: true, mustChange: true/);
+assert.match(index, /router\.post\("\/login\/change-password"[\s\S]{0,700}internalAccountGate\.blockedReason\(userId\)[\s\S]{0,300}forceSetPassword\(userId, req\.body\.password, credential\)/);
 assert.match(passwordReset, /await revokePasswordSessions\(userId\)/);
 const accounts = await read("./internal-accounts.js");
 assert.match(accounts, /async resetPassword[\s\S]{0,800}afterAccessChange\(id, \{ revokeSessions: true \}\)/, "sıfırlama oturumları düşürür");
