@@ -29,6 +29,7 @@ import { loadVeyraConfig, VEYRA_TIMEOUT_MS } from "./lib/veyra-config.js";
 import { makeVeyraAskRouter, buildVeyraLimiters } from "./lib/veyra-ask.js";
 import { makeInternalTokenProvider } from "./lib/veyra-internal-token.js";
 import { makeStreamGate } from "./lib/veyra-stream-gate.js";
+import {SHARE_ROLES,shareCapabilities} from "./lib/deployment-share-policy.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
 import {makePublicPorts} from "./lib/public-ports.js";
@@ -2172,6 +2173,7 @@ router.post("/password-policy", requireAuth, async (req, res) => {
   }
 
 });
+// Açılışta varsayılan (30 gün) raporları önceden hesaplar; dağıtımdan sonraki ilk açılış beklemesin (src/lib/report-warmup.js).
 });
 
   try {
@@ -2180,25 +2182,10 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
-    const purchaseProfile = await getBillingProfile(req.user.id);
-    assertPurchaseProfileComplete(purchaseProfile);
-    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
-      projectName: String(req.body.projectName || "").trim(),
-      repoUrl: String(req.body.repoUrl || "").trim(),
-      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
-      targetLaunchDate: req.body.targetLaunchDate || null,
     });
-    res.status(201).json({ status: "Design partner pilot started", ...result });
   } catch (error) {
-    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
-      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
-    }
-    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
-    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
-    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
   }
 });
-
 
 
 
@@ -2265,6 +2252,10 @@ router.get("/plans", async (req, res) => {
 // Resolve only an authorized resource owner; authentication/MFA/audit keep the real actor.
 router.use(makeSharedServiceMiddleware({authenticate:requireAuth,resolve:async(actor,kind,id,method)=>{
  const [row]=await withUser(actor,tx=>tx`SELECT shared_resource_owner(${kind},${id}::uuid,${method}) AS owner`);
+ if(row?.owner||kind!=='deployments')return row?.owner??null;
+ // Proje paylaşımı (migration 208): sahip + rol; rol denetimi ara katmanda yapılır.
+ const [share]=await withUser(actor,tx=>tx`SELECT owner,role FROM deployment_share_access(${id}::uuid,${method})`);
+ return share?.owner?{owner:share.owner,role:share.role}:null;
 }}));
 
 // Derinlemesine savunma: erişim jetonu rota eşleşmesinden sonra da yalnız KENDİ kaynak kimliğine dokunabilir.
@@ -2275,6 +2266,60 @@ const resolveSharedOwner = async (actor, kind, id, method) => {
 const tokenResourceGuard = makeTokenResourceGuard({ authenticate: requireAuth, resolve: resolveSharedOwner });
 router.param("id", tokenResourceGuard);
 router.param("deploymentId", tokenResourceGuard);
+
+// Proje paylaşımı (migration 208, docs/ops/deployment-sharing.md). Paylaşımı yalnız proje sahibi
+// yönetir; SQL işlevleri sahipliği gerçek aktörle yeniden denetler.
+const shareLimiter=rateLimit({name:"deployment-share",max:30,windowSeconds:60,keyFrom:req=>req.user.id});
+const SHARE_GRANT_ERRORS={NOT_OWNER:[404,"RESOURCE_NOT_FOUND"],USER_NOT_FOUND:[404,"SHARE_USER_NOT_FOUND"],SELF:[400,"SHARE_SELF"],INVALID_ROLE:[400,"SHARE_INVALID_ROLE"],LIMIT:[409,"SHARE_LIMIT"]};
+const isProjectOwner=req=>resourceUserId(req)===req.user.id&&!req.deploymentShareRole;
+router.get("/shared-deployments",requireAuth,async(req,res)=>{
+  try{
+    const rows=await withUser(req.user.id,tx=>tx`SELECT * FROM deployment_shares_for_me()`);
+    res.json({status:"ok",deployments:rows.map(r=>({id:r.id,name:r.name,status:r.status,domain:r.domain,role:r.role,ownerEmail:r.owner_email,sharedAt:r.shared_at}))});
+  }catch{res.status(503).json({code:"SHARE_UNAVAILABLE"});}
+});
+router.get("/deployments/:id/access",requireAuth,(req,res)=>{
+  const role=req.deploymentShareRole||(resourceUserId(req)===req.user.id?"OWNER":"MANAGER");
+  res.json({status:"ok",...shareCapabilities(role)});
+});
+router.get("/deployments/:id/shares",requireAuth,async(req,res)=>{
+  if(!isProjectOwner(req))return res.status(403).json({code:"SHARE_OWNER_ONLY"});
+  try{
+    const rows=await withUser(req.user.id,tx=>tx`SELECT * FROM deployment_share_list(${req.params.id}::uuid)`);
+    res.json({status:"ok",shares:rows.map(r=>({userId:r.user_id,email:r.email,name:r.name,role:r.role,createdAt:r.created_at,updatedAt:r.updated_at}))});
+  }catch{res.status(503).json({code:"SHARE_UNAVAILABLE"});}
+});
+router.put("/deployments/:id/shares",requireAuth,requirePrivilegedAccountUnlock,shareLimiter,async(req,res)=>{
+  if(!isProjectOwner(req))return res.status(403).json({code:"SHARE_OWNER_ONLY"});
+  const email=typeof req.body?.email==="string"?req.body.email.trim():"";
+  const role=req.body?.role;
+  if(!email||email.length>254||!email.includes("@"))return res.status(400).json({code:"SHARE_INVALID_EMAIL"});
+  if(!SHARE_ROLES.includes(role))return res.status(400).json({code:"SHARE_INVALID_ROLE"});
+  try{
+    const [row]=await withUser(req.user.id,tx=>tx`SELECT deployment_share_grant(${req.params.id}::uuid,${email},${role}) AS result`);
+    const result=row?.result;
+    if(result==="OK")return res.json({status:"ok"});
+    const [status,code]=SHARE_GRANT_ERRORS[result]||[503,"SHARE_UNAVAILABLE"];
+    res.status(status).json({code});
+  }catch{res.status(503).json({code:"SHARE_UNAVAILABLE"});}
+});
+// Paylaşılan kişi kendi erişimini bırakır (rol politikası tüm rollere yalnız bu yolu açar).
+router.delete("/deployments/:id/shares/me",requireAuth,shareLimiter,async(req,res)=>{
+  try{
+    const [row]=await withUser(req.user.id,tx=>tx`SELECT deployment_share_revoke(${req.params.id}::uuid,${req.user.id}::uuid) AS removed`);
+    if(!row?.removed)return res.status(404).json({code:"SHARE_NOT_FOUND"});
+    res.json({status:"ok"});
+  }catch{res.status(503).json({code:"SHARE_UNAVAILABLE"});}
+});
+router.delete("/deployments/:id/shares/:userId",requireAuth,requirePrivilegedAccountUnlock,shareLimiter,async(req,res)=>{
+  if(!isProjectOwner(req))return res.status(403).json({code:"SHARE_OWNER_ONLY"});
+  if(!/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(req.params.userId))return res.status(400).json({code:"INVALID_RESOURCE_ID"});
+  try{
+    const [row]=await withUser(req.user.id,tx=>tx`SELECT deployment_share_revoke(${req.params.id}::uuid,${req.params.userId}::uuid) AS removed`);
+    if(!row?.removed)return res.status(404).json({code:"SHARE_NOT_FOUND"});
+    res.json({status:"ok"});
+  }catch{res.status(503).json({code:"SHARE_UNAVAILABLE"});}
+});
 
 router.get("/services", requireAuth, async (req, res) => {
   try {

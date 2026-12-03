@@ -1,4 +1,5 @@
 import{AsyncLocalStorage}from'node:async_hooks';
+import{deploymentSubpath,shareRoleAllows}from'./deployment-share-policy.js';
 const scope=new AsyncLocalStorage();
 export const authenticatedResourceActor=()=>scope.getStore()?.actorId;
 // İstek erişim jetonuyla (PAT/OAuth) geldiyse true: yönetici istisnaları jetona uygulanmaz.
@@ -29,7 +30,17 @@ export function makeSharedServiceMiddleware({authenticate,resolve}){
   if(resource.invalid)return res.status(400).json({code:'INVALID_RESOURCE_ID'});
   return authenticate(req,res,async()=>{
    try{
+    // resolve sahip kimliği ya da {owner,role} döner; role yalnız proje paylaşımında doludur.
+    const resolved=await resolve(req.user.id,resource.kind,resource.id,req.method);
+    const owner=resolved&&typeof resolved==='object'?resolved.owner:resolved;
+    const role=resolved&&typeof resolved==='object'?resolved.role??null:null;
     if(!owner)return res.status(404).json({code:'RESOURCE_NOT_FOUND'});
+    if(role){
+     // Proje paylaşımı yalnız o dağıtıma ve rolün izin verdiği uç noktalara açılır (varsayılan ret).
+     if(resource.kind!=='deployments')return res.status(404).json({code:'RESOURCE_NOT_FOUND'});
+     if(!shareRoleAllows(role,req.method,deploymentSubpath(req.path)))return res.status(403).json({code:'SHARE_ROLE_FORBIDDEN'});
+     req.deploymentShareRole=role;
+    }
     // Kişisel erişim anahtarı yalnız sahibinin KENDİ kaynaklarına erişir (paylaşım yok).
     req.resourceOwnerId=owner;
     req.sharedResourceChecked={kind:resource.kind,id:resource.id};
