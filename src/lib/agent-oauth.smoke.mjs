@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   validateRedirectUri, redirectUriMatches, verifyPkce, pkceChallengeFor, isPrivateAddress, isCimdClientId,
   resolvePublicAddress, makeGuardedLookup, fetchClientMetadata, validateClientMetadata, narrowScopes, parseRequestedScopes,
+  canonicalResource, resourceMatches, validateRegistration, knownClientFamily, fallbackClientName, DCR_FALLBACK_CLIENT_NAME, verifiedClientDomain, authorizationServerMetadata, generateAccessToken, parseOauthAccessToken,
   generateRefreshToken, parseRefreshToken, buildRedirect, hashSecret,
 } from "./agent-oauth.js";
 import {
@@ -94,6 +95,15 @@ assert.equal(resourceMatches("https://evil.example.com/mcp"), false);
 assert.equal(resourceMatches("http://mcp.deployvera.com/mcp"), false);
 assert.equal(resourceMatches("http://127.0.0.1:18001/mcp", "http://127.0.0.1:18001/mcp"), true); // geliştirme: döngü adresinde düz http
 assert.equal(resourceMatches("http://127.0.0.1:18001/mcp"), false);
+const lanResource = "http://mcp.workspace.192.168.10.47.sslip.io/mcp";
+const strictResourceEnv = { INTERNAL_MODE: "false", DEPLOYVERA_ALLOW_HTTP: "false" };
+assert.equal(resourceMatches("http://evil.example.com/mcp", "http://evil.example.com/mcp", strictResourceEnv), false);
+assert.equal(canonicalResource(lanResource, strictResourceEnv), null);
+assert.equal(resourceMatches(lanResource, lanResource, strictResourceEnv), false);
+for (const env of [{ INTERNAL_MODE: "true" }, { DEPLOYVERA_ALLOW_HTTP: "true" }]) {
+  assert.equal(canonicalResource(lanResource, env), lanResource);
+  assert.equal(resourceMatches(lanResource, lanResource, env), true);
+}
 assert.equal(resourceMatches(undefined), false);
 
 // --- DCR ---

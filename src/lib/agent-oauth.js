@@ -111,13 +111,20 @@ export function verifyPkce(verifier, challenge) {
 }
 
 // --- Kaynak (RFC 8707) ---
+export function canonicalResource(value, env = process.env) {
   if (typeof value !== "string" || value.length > 500) return null;
   try {
     const url = new URL(value);
+    // LAN HTTP yalnız açık Internal/yerel kurulum bayrağıyla kabul edilir.
     const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    const allowHttp = env.INTERNAL_MODE === "true" || env.DEPLOYVERA_ALLOW_HTTP === "true";
+    if (url.hash || !(url.protocol === "https:" || (url.protocol === "http:" && (loopback || allowHttp)))) return null;
     return stripSlash(`${url.protocol}//${url.host}${url.pathname}${url.search}`);
   } catch { return null; }
 }
+export const resourceMatches = (value, expected = oauthResource(), env = process.env) => {
+  const c = canonicalResource(value, env);
+  return c !== null && c === canonicalResource(expected, env);
 };
 
 // --- Kapsam ---
