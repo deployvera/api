@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { VERSION, ConfigError, DEFAULT_API_URL, DEFAULT_RESOURCE_URL, DEFAULT_AUTH_SERVER, SCOPES_SUPPORTED, CHALLENGE_SCOPE, allowsHttp, parseApiUrl } from "./config.js";
 import { createClient } from "./client.js";
 import { createServer } from "./server.js";
 import { renderRootHtml, pickLanguage } from "./landing.js";
@@ -39,8 +40,10 @@ const AUTH_HELP =
 
 const AUTH_FAILURE_CODES = new Set(["PAT_INVALID", "PAT_DISABLED"]);
 
+function absoluteUrl(raw, name, allowHttp) {
   try {
     const u = new URL(String(raw));
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && (allowHttp || u.hostname === "localhost" || u.hostname === "127.0.0.1"))) throw new Error("scheme");
     u.hash = "";
     return u.toString().replace(/\/+$/, "");
   } catch {
@@ -50,9 +53,13 @@ const AUTH_FAILURE_CODES = new Set(["PAT_INVALID", "PAT_DISABLED"]);
 
 /** HTTP-mode settings. The token is per request, so none is required here. */
 export function loadHttpConfig(env = process.env) {
+  const allowHttp = allowsHttp(env);
+  const baseUrl = parseApiUrl(env.DEPLOYVERA_API_URL || DEFAULT_API_URL, env);
   const raw = env.PORT === undefined || env.PORT === "" ? "3000" : String(env.PORT);
   const port = Number(raw);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ConfigError("PORT must be an integer between 0 and 65535.");
+  const resource = absoluteUrl(env.DEPLOYVERA_MCP_RESOURCE || DEFAULT_RESOURCE_URL, "DEPLOYVERA_MCP_RESOURCE", allowHttp);
+  const authServer = absoluteUrl(env.DEPLOYVERA_AUTH_SERVER || DEFAULT_AUTH_SERVER, "DEPLOYVERA_AUTH_SERVER", allowHttp);
   return { baseUrl, port, host: "0.0.0.0", resource, authServer };
 }
 

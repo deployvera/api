@@ -160,6 +160,26 @@ test("logs carry only the 12-char token prefix", async () => {
 test("HTTP config: no token needed, https-only API, PORT validation", () => {
   assert.deepEqual(loadHttpConfig({}), { baseUrl: "https://api.deployvera.com/api", port: 3000, host: "0.0.0.0", resource: "https://mcp.deployvera.com/mcp", authServer: "https://api.deployvera.com" });
   assert.throws(() => loadHttpConfig({ DEPLOYVERA_API_URL: "http://evil.example/api" }));
+  assert.throws(() => loadHttpConfig({ DEPLOYVERA_MCP_RESOURCE: "http://mcp.example/mcp" }));
+  assert.throws(() => loadHttpConfig({ DEPLOYVERA_AUTH_SERVER: "http://api.example" }));
+  assert.doesNotThrow(() => loadHttpConfig({
+    DEPLOYVERA_API_URL: "http://127.0.0.1:8000/api",
+    DEPLOYVERA_MCP_RESOURCE: "http://localhost:3000/mcp",
+    DEPLOYVERA_AUTH_SERVER: "http://127.0.0.1:8000",
+  }));
+  const lanUrls = {
+    DEPLOYVERA_API_URL: "http://api.workspace.192.168.10.47.sslip.io/api",
+    DEPLOYVERA_MCP_RESOURCE: "http://mcp.workspace.192.168.10.47.sslip.io/mcp",
+    DEPLOYVERA_AUTH_SERVER: "http://api.workspace.192.168.10.47.sslip.io",
+  };
+  assert.deepEqual(loadHttpConfig({ ...lanUrls, DEPLOYVERA_ALLOW_HTTP: "true" }), {
+    baseUrl: lanUrls.DEPLOYVERA_API_URL, port: 3000, host: "0.0.0.0",
+    resource: lanUrls.DEPLOYVERA_MCP_RESOURCE, authServer: lanUrls.DEPLOYVERA_AUTH_SERVER,
+  });
+  assert.deepEqual(loadHttpConfig({ ...lanUrls, INTERNAL_MODE: "true" }), {
+    baseUrl: lanUrls.DEPLOYVERA_API_URL, port: 3000, host: "0.0.0.0",
+    resource: lanUrls.DEPLOYVERA_MCP_RESOURCE, authServer: lanUrls.DEPLOYVERA_AUTH_SERVER,
+  });
   assert.throws(() => loadHttpConfig({ PORT: "abc" }));
 });
 

@@ -100,6 +100,7 @@ Other clients (`mcp.json`):
 }
 ```
 
+Environment variables: `DEPLOYVERA_TOKEN` (stdio, required; the server refuses to start without it), `DEPLOYVERA_API_URL` (optional, defaults to `https://api.deployvera.com/api`; https only, plus localhost for development), `DEPLOYVERA_MCP_MODE=http` or `--http` (run the HTTP server instead of stdio), `PORT` (HTTP mode, default 3000). `DEPLOYVERA_MCP_RESOURCE` (default `https://mcp.deployvera.com/mcp`) and `DEPLOYVERA_AUTH_SERVER` (default `https://api.deployvera.com`) configure HTTP OAuth metadata. Set `DEPLOYVERA_ALLOW_HTTP=true` or `INTERNAL_MODE=true` to allow plain HTTP for non-local API, resource, and auth-server URLs; without either exact `true` value, only HTTPS and localhost/127.0.0.1 HTTP are accepted. Use this opt-in only on trusted local networks; production defaults remain HTTPS-only. `deployvera-mcp --version` and `--help` are available.
 
 ## Tools (22)
 

@@ -24,6 +24,7 @@ Environment:
                        Create one in DeployVera panel > Settings > API tokens.
   DEPLOYVERA_API_URL   API base URL (default https://api.deployvera.com/api).
                        https only; http allowed for localhost / 127.0.0.1.
+                       Set DEPLOYVERA_ALLOW_HTTP=true or INTERNAL_MODE=true to allow other http URLs.
 `;
 
 const arg = process.argv[2];

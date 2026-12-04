@@ -12,6 +12,12 @@ export const VERSION = JSON.parse(
 
 export class ConfigError extends Error {}
 
+export function allowsHttp(env = process.env) {
+  return env.DEPLOYVERA_ALLOW_HTTP === "true" || env.INTERNAL_MODE === "true";
+}
+
+/** Only https, except loopback http or an explicit opt-in. */
+export function parseApiUrl(raw, env = process.env) {
   let url;
   try {
     url = new URL(String(raw));
@@ -19,7 +25,9 @@ export class ConfigError extends Error {}
     throw new ConfigError("DEPLOYVERA_API_URL is not a valid URL.");
   }
   const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && (local || allowsHttp(env)))) {
     throw new ConfigError(
+      "DEPLOYVERA_API_URL must use https (plain http is only accepted for localhost / 127.0.0.1, or when DEPLOYVERA_ALLOW_HTTP=true or INTERNAL_MODE=true).",
     );
   }
   if (url.username || url.password) {
@@ -44,5 +52,6 @@ export function loadConfig(env = process.env) {
       "DEPLOYVERA_TOKEN does not look like a DeployVera token (expected the dvp_ or dvo_ prefix).",
     );
   }
+  const baseUrl = parseApiUrl(env.DEPLOYVERA_API_URL || DEFAULT_API_URL, env);
   return { token, baseUrl };
 }

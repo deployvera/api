@@ -223,14 +223,22 @@ test("tool annotations", async () => {
   assert.equal(tools.list_projects.annotations.readOnlyHint, true);
 });
 
+test("config: https only by default, localhost http allowed, LAN http is opt-in", () => {
   assert.equal(parseApiUrl("https://api.deployvera.com/api/"), "https://api.deployvera.com/api");
   assert.equal(parseApiUrl("http://localhost:8000/api"), "http://localhost:8000/api");
   assert.equal(parseApiUrl("http://127.0.0.1:8000/api"), "http://127.0.0.1:8000/api");
+  const lanApi = "http://api.workspace.192.168.10.47.sslip.io/api";
+  assert.throws(() => parseApiUrl(lanApi), ConfigError);
+  assert.throws(() => parseApiUrl(lanApi, { DEPLOYVERA_ALLOW_HTTP: "false" }), ConfigError);
+  assert.equal(parseApiUrl(lanApi, { DEPLOYVERA_ALLOW_HTTP: "true" }), lanApi);
+  assert.equal(parseApiUrl(lanApi, { INTERNAL_MODE: "true" }), lanApi);
   assert.throws(() => parseApiUrl("ftp://localhost"), ConfigError);
   assert.throws(() => loadConfig({}), /DEPLOYVERA_TOKEN is not set/);
   assert.throws(() => loadConfig({ DEPLOYVERA_TOKEN: "abc" }), /dvp_ or dvo_ prefix/);
   const c = loadConfig({ DEPLOYVERA_TOKEN: TOKEN });
   assert.equal(c.baseUrl, "https://api.deployvera.com/api");
+  assert.throws(() => loadConfig({ DEPLOYVERA_TOKEN: TOKEN, DEPLOYVERA_API_URL: lanApi }), ConfigError);
+  assert.equal(loadConfig({ DEPLOYVERA_TOKEN: TOKEN, DEPLOYVERA_API_URL: lanApi, INTERNAL_MODE: "true" }).baseUrl, lanApi);
   assert.equal(loadConfig({ DEPLOYVERA_TOKEN: "dvo_OAUTHTOKEN0123456789" }).token, "dvo_OAUTHTOKEN0123456789");
 });
 
