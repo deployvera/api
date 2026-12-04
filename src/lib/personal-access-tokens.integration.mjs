@@ -11,7 +11,9 @@ const sqlApp = (await import("../config/db.js")).default;
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), database: process.env.DB_NAME,
   user: process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD });
 
+function start(port, flag, extraEnv = {}) {
   const child = spawn(process.execPath, ["src/index.js"], {
+    env: { ...process.env, ...extraEnv, PORT: String(port), AGENT_TOKENS_ENABLED: flag, BILLING_CRON_ENABLED: "false", ADMIN_PUSH_ENABLED: "false" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.logs = "";
@@ -37,14 +39,18 @@ const call = (base) => async (path, { method = "GET", bearer, body, headers = {}
 
 const onBase = "http://127.0.0.1:15861/api";
 const offBase = "http://127.0.0.1:15862/api";
+const internalModeBase = "http://127.0.0.1:15863/api";
 const on = start(15861, "true");
 const off = start(15862, "false");
+const internal = start(15863, "true", { INTERNAL_MODE: "true" });
 const userIds = [];
 const testPassword = `pw-${crypto.randomUUID()}`;
 const testHash = bcrypt.hashSync(testPassword, 4);
 try {
+  await Promise.all([ready(onBase, on), ready(offBase, off), ready(internalModeBase, internal)]);
   const api = call(onBase);
   const apiOff = call(offBase);
+  const apiInternal = call(internalModeBase);
   const mk = async (role) => {
     const [row] = await owner`INSERT INTO users (email, password, role, status, email_verified)
       VALUES (${`pat-${crypto.randomUUID()}@example.test`}, ${testHash}, ${role}, 'ACTIVE', true) RETURNING id, email`;
@@ -65,6 +71,17 @@ try {
   const alice = await mk("user");
   const bob = await mk("user");
   const admin = await mk("admin");
+  const internalAdmin = await mk("admin");
+
+  const internalListed = await apiInternal("/me/access-tokens", { bearer: internalAdmin.jwt });
+  assert.equal(internalListed.status, 200, JSON.stringify(internalListed.body));
+  assert.equal("mfaRequired" in internalListed.body, false);
+  const internalNoReauth = await mint(internalAdmin, { name: "no-reauth", scopes: ["read"] }, { reauth: false, client: apiInternal });
+  assert.equal(internalNoReauth.status, 401);
+  assert.equal(internalNoReauth.body.code, "ACCOUNT_REAUTH_REQUIRED");
+  const internalCreated = await mint(internalAdmin, { name: "internal-agent", scopes: ["read"] }, { client: apiInternal });
+  assert.equal(internalCreated.status, 201, JSON.stringify(internalCreated.body));
+  assert.equal((await apiInternal("/services", { bearer: internalCreated.body.token })).status, 200);
 
   // Oluşturma: dvp_ anahtarı bir kez; liste gizler; DB'de yalnız özet.
   const created = await mint(alice, { name: "agent", scopes: ["read"], expiresInDays: 30 });
@@ -161,6 +178,7 @@ try {
   assert.equal((await api("/mobile/admin/dashboard", { bearer: dvp })).status, 401);
 
   // Yönetici hesabının PAT'i: yönetici ucuna erişemez
+  // Normal kipte yönetici hesap MFA yoksa anahtar alamaz; MFA varsa KENDİ projeleri için alabilir
   const adminTok = await mint(admin, { name: "admin-agent", scopes: ["read", "deploy", "env"] });
   assert.equal(adminTok.status, 403); assert.equal(adminTok.body.code, "ADMIN_MFA_REQUIRED");
   assert.equal((await api("/me/access-tokens", { bearer: admin.jwt })).body.mfaRequired, true);
@@ -258,6 +276,7 @@ try {
   assert.equal((await api("/services", { bearer: "bad.token" })).body.code, "NO_SESSION");
   console.log("✓ PAT HTTP: oluşturma/liste/özet, kapsam, izin listesi, iptal, süre, bayrak ve izolasyon");
 } finally {
+  on.kill(); off.kill(); internal.kill();
   // admin hesabın MFA satırı koruma tetikleyicisi nedeniyle yalnız rol düşürülünce silinebilir
   if (userIds.length) await owner`UPDATE users SET role = 'user' WHERE id = ANY(${userIds})`;
   if (userIds.length) await owner`DELETE FROM user_mfa WHERE user_id = ANY(${userIds})`;

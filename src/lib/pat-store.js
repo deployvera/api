@@ -10,6 +10,9 @@ import {
 /** Kimlik doğrulama için SECURITY DEFINER arama (RLS dışı, yalnız geçerli satır). */
 export async function lookupPat(hash, kind = "pat") {
   if (kind === "oauth") return lookupOauth(hash);
+  const [row] = process.env.INTERNAL_MODE === "true"
+    ? await sql`SELECT * FROM pat_authenticate_internal(${hash})`
+    : await sql`SELECT * FROM pat_authenticate(${hash})`;
   if (!row) return null;
   return {
     id: row.id, userId: row.user_id, email: row.email, scopes: row.scopes,

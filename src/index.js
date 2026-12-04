@@ -2247,10 +2247,10 @@ router.get("/password-policy", requireAuth, async (req, res) => {
 router.post("/password-policy", requireAuth, async (req, res) => {
   try {
     await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
-    res.json({ status: "ok" });
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
   }
+});
+
   try {
     res.json({
     });
@@ -2277,6 +2277,8 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 });
 });
+
+  try {
 });
 
   try {
@@ -4691,14 +4693,18 @@ function agentTokensGate(req, res, next) {
   return res.status(404).json({ status: "Not found" });
 }
 
+// Yönetici hesap PAT alabilir; normal kipte MFA zorunludur. OAuth/onay çağrıları varsayılan korumayı kullanır.
+async function adminWithoutMfa(userId, { internalPatMfaExempt = false } = {}) {
   const [{ auth_user_role: role }] = await sql`SELECT auth_user_role(${userId})`;
   if (String(role || "").toLowerCase() !== "admin") return false;
+  return !(await mfa.getState(userId)).enabled && !(internalPatMfaExempt && internalMode());
 }
 
 router.get("/me/access-tokens", agentTokensGate, requireAuth, async (req, res) => {
   try {
     const rows = await listActiveTokens(req.user.id);
     const body = { tokens: rows.map(publicAccessToken) };
+    if (await adminWithoutMfa(req.user.id, { internalPatMfaExempt: true })) body.mfaRequired = true;
     res.json(body);
   } catch (error) {
     console.error("[pat] liste alınamadı:", error.message);
@@ -4709,6 +4715,7 @@ router.get("/me/access-tokens", agentTokensGate, requireAuth, async (req, res) =
 // Oluşturma yeniden doğrulanmış bir eylemdir (parola/MFA, X-Account-Reauth); PAT zaten izin listesi dışındadır.
 router.post("/me/access-tokens", agentTokensGate, requireAuth, async (req, res, next) => {
   try {
+    if (await adminWithoutMfa(req.user.id, { internalPatMfaExempt: true })) {
       return res.status(403).json({ status: "Administrator accounts need MFA enabled to create access tokens", code: "ADMIN_MFA_REQUIRED" });
     }
     return next();
