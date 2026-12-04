@@ -45,6 +45,7 @@ export function createOauthPublicRouter({ rateLimit, clientIp }) {
   const registerLimiter = rateLimit({ name: "oauth-register", max: 10, windowSeconds: 3600, keyFrom: clientIp });
   const revokeLimiter = rateLimit({ name: "oauth-revoke", max: 60, windowSeconds: 60, keyFrom: clientIp });
   const form = express.urlencoded({ extended: false, limit: "8kb" });
+  const tokenBody = [form, express.json({ limit: "8kb" })];
 
   r.get("/.well-known/oauth-authorization-server", publicCors, gate, (_req, res) => res.json(authorizationServerMetadata()));
   r.options(["/oauth/token", "/oauth/register", "/oauth/revoke", "/.well-known/oauth-authorization-server"], publicCors);
@@ -65,6 +66,7 @@ export function createOauthPublicRouter({ rateLimit, clientIp }) {
     }
   });
 
+  r.post("/oauth/token", publicCors, gate, tokenLimiter, ...tokenBody, async (req, res) => {
     const body = req.body && typeof req.body === "object" ? req.body : {};
     const str = (k) => (typeof body[k] === "string" && body[k] !== "" ? body[k] : undefined);
     try {

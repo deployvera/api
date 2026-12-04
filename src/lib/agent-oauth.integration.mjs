@@ -126,6 +126,7 @@ try {
     const url = new URL(redirectTo);
     return { code: url.searchParams.get("code"), state: url.searchParams.get("state"), iss: url.searchParams.get("iss"), error: url.searchParams.get("error"), url };
   };
+  const token = (form, headers) => http("/oauth/token", { method: "POST", form, headers });
   const fullFlow = async (user = alice, extra = {}, approveExtra = {}) => {
     const { verifier, params } = authParams(extra);
     const approved = await approve(user, params, approveExtra);
@@ -224,6 +225,16 @@ try {
   }
   assert.equal((await token({ grant_type: "password" })).body.error, "unsupported_grant_type");
   assert.equal((await token({ grant_type: "authorization_code", code: "dva_bad" })).status, 400);
+  const invalidCodeFields = {
+    grant_type: "authorization_code", code: `dva_${"x".repeat(43)}`, code_verifier: "v".repeat(43),
+    client_id: clientId, redirect_uri: REDIRECT, resource: RESOURCE,
+  };
+  const invalidFormCode = await token(invalidCodeFields, {
+    "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+  });
+  assert.equal(invalidFormCode.body.error, "invalid_grant", JSON.stringify(invalidFormCode.body));
+  const invalidJsonCode = await http("/oauth/token", { method: "POST", body: invalidCodeFields });
+  assert.equal(invalidJsonCode.body.error, "invalid_grant", JSON.stringify(invalidJsonCode.body));
 
   // Kod yeniden kullanımı: bağlantı iptal
   const reuse = await fullFlow();
