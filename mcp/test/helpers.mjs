@@ -3,6 +3,11 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createClient } from "../src/client.js";
 import { createServer } from "../src/server.js";
 
+// The suite must give the same results whatever the ambient environment is: pin
+// the hosted (DeployVera) identity here. Internal tests pass their own `env`.
+process.env.INTERNAL_MODE = "false";
+for (const key of ["INTERNAL_BRAND_NAME", "INTERNAL_PANEL_URL", "MCP_PUBLIC_URL", "DEPLOYVERA_ALLOW_HTTP"]) delete process.env[key];
+
 export const TOKEN = "dvp_TESTTOKEN0123456789abcdefghijklmnopqrstuv";
 export const BASE = "https://api.example.test/api";
 

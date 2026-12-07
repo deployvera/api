@@ -3,6 +3,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:mcp": "cd mcp && npm test && INTERNAL_MODE=true npm test",
     "test:agent-oauth": "node src/lib/agent-oauth.smoke.mjs && node src/lib/agent-oauth.integration.mjs",
     "test:compose": "node src/lib/compose-validator.smoke.mjs && node src/lib/compose-guard.smoke.mjs",
     "test:assistant": "node src/lib/assistant-tokens.smoke.mjs && node src/lib/assistant-api.smoke.mjs && node src/lib/assistant-admin-context.smoke.mjs",

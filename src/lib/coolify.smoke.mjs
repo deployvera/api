@@ -306,6 +306,8 @@ if (
   process.exit(1);
 }
 
+const previousInternalMode = process.env.INTERNAL_MODE; // production wording: pin, independent of the ambient mode
+process.env.INTERNAL_MODE = "false";
 if (client.managedDomainFor("example-app", "apps.deployvera.com") !== "https://example-app.apps.deployvera.com") {
   console.error("✗ yönetilen müşteri alan adı HTTPS olarak üretilmedi");
   process.exit(1);
@@ -314,6 +316,8 @@ if (client.managedDomainFor("example-app", "") !== null) {
   console.error("✗ taban alan adı yokken müşteri alan adı üretildi");
   process.exit(1);
 }
+if (previousInternalMode === undefined) delete process.env.INTERNAL_MODE;
+else process.env.INTERNAL_MODE = previousInternalMode;
 if (previousDiskQuotaFlag === undefined) delete process.env.CUSTOMER_DISK_QUOTA_ENABLED;
 else process.env.CUSTOMER_DISK_QUOTA_ENABLED = previousDiskQuotaFlag;
 if (previousSecurityOptFlag === undefined) delete process.env.COOLIFY_SECURITY_OPT_SUPPORTED;

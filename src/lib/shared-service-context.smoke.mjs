@@ -1,4 +1,5 @@
 import assert from'node:assert/strict';import{readFileSync}from'node:fs';import{runInNewContext}from'node:vm';import http from'node:http';import express from'express';import{makeSharedServiceMiddleware,makeTokenResourceGuard,resourceUserId,authenticatedResourceActor,identifySharedResource,isTokenRequest,patSeesSharedServices}from'./shared-service-context.js';
+process.env.INTERNAL_MODE = "false"; // production-wording test: independent of the ambient Internal mode
 const id='11111111-1111-4111-8111-111111111111';
 let called=0;const req={path:`/services/${id}/deployments`,method:'POST',user:{id:'actual-actor'},body:{userId:'forged-owner'}};
 const middleware=makeSharedServiceMiddleware({authenticate:(r,s,next)=>next(),resolve:async(actor,kind,resource,method)=>{called++;assert.deepEqual([actor,kind,resource,method],['actual-actor','services',id,'POST']);return'authorized-owner'}});

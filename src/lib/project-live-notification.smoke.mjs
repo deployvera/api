@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
+process.env.INTERNAL_MODE = "false"; // production-wording test: independent of the ambient Internal mode
 process.env.ADMIN_NOTIFICATION_EMAIL ||= "admin@example.invalid";
 const { notifyProjectLive, projectLiveNotifyEnabled } = await import("./project-live-notification.js");
 const { buildDurationMs, releaseEvidence } = await import("./release-evidence.js");

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 
+process.env.INTERNAL_MODE = "false"; // production-wording test: independent of the ambient Internal mode
 const {
   adminVerifiedUserTemplate,
   adminServiceOrderTemplate,

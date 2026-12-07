@@ -90,9 +90,14 @@ console.log("internal-app-host smoke ok");
 // managedDomainFor: genel kip https, Internal kipinde INTERNAL_APP_SCHEME (varsayılan http)
 {
   const { managedDomainFor } = await import("./coolify.js");
+  const ambient = { mode: process.env.INTERNAL_MODE, scheme: process.env.INTERNAL_APP_SCHEME };
+  process.env.INTERNAL_MODE = "false"; delete process.env.INTERNAL_APP_SCHEME; // outcome must not depend on the ambient env
   assert.equal(managedDomainFor("x", "apps.example.com"), "https://x.apps.example.com");
   process.env.INTERNAL_MODE = "true";
   assert.equal(managedDomainFor("x", "lan.example"), "http://x.lan.example");
   process.env.INTERNAL_APP_SCHEME = "https";
   assert.equal(managedDomainFor("x", "lan.example"), "https://x.lan.example");
+  for (const [key, value] of [["INTERNAL_MODE", ambient.mode], ["INTERNAL_APP_SCHEME", ambient.scheme]]) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
 }

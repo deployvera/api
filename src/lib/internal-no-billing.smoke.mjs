@@ -8,6 +8,7 @@ Object.assign(process.env, {
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
+const { default: sql } = await import("../config/db.js");
 const parity = await import("./panel-parity.js");
 const mailer = await import("./mailer.js");
 const { freemiumUpsellConfig } = await import("./freemium-upsell.js");
@@ -93,3 +94,6 @@ assert.match(services, /planId === "container-free"\) throw new OrderError\("PLA
 assert.match(services, /'ACTIVE', 'MONTHLY', 0,/);
 assert.match(services, /true, NOW\(\), NULL/);
 ok("internal: internal projects are free of price and period end; the free plan id is rejected");
+
+// Posta kutusu kaydı havuzda boşta bağlantı bırakır; kapatılmazsa süreç çıkmaz.
+await sql.end({ timeout: 1 });
