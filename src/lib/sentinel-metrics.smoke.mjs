@@ -5,6 +5,8 @@ import { buildResourceUsageReport, buildCustomerResourceReport } from './resourc
 import { buildHelperResourceReport, makeBuildResourceUsage } from './build-resource-usage.js';
 import { resourceMonitorFailure } from './resource-monitor-error.js';
 
+// Rapor bayatlığı Date.now() ile ölçülür; sabit tarih zamanla bayatlar, bu yüzden "şimdi" gerçek saattir.
+const now = Math.floor(Date.now() / 60_000) * 60_000;
 const at = (minutesAgo) => new Date(now - minutesAgo * 60_000);
 const inventory = [
   { resource_id: 'app', user_id: 'owner1', user_email: 'o@example.invalid', provider_uuid: 'abcdef123', provider_aliases: ['candidate123'], name: 'app', service_id: 'service', resource_kind: 'APPLICATION', status: 'LIVE' },
