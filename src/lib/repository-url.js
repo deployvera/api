@@ -23,7 +23,17 @@ export function configuredRepositoryOrigin(name) {
 export function internalGiteaCloneUrl(repoUrl) {
   const publicOrigin = configuredRepositoryOrigin("INTERNAL_GITEA_PUBLIC_ORIGIN");
   const cloneOrigin = configuredRepositoryOrigin("INTERNAL_GITEA_CLONE_ORIGIN");
+  if (!publicOrigin || !cloneOrigin) return null;
+  // Sahiplenilen (adopted) kaynaklarda repo_url boştur; URL olmayan değer Gitea deposu sayılmaz.
+  let parsed;
+  try {
+    parsed = new URL(repoUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== publicOrigin.origin) return null;
 
+  const repositoryPath = parsed.pathname.replace(/\.git$/i, "");
   return new URL(`${repositoryPath}.git`, cloneOrigin).toString();
 }
 
