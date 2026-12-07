@@ -16,6 +16,7 @@ import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboardi
 import { scheduleFreemiumUpsells } from "./lib/freemium-upsell.js";
 import { scheduleTrialEndValueMails } from "./lib/trial-end-value.js";
 import { scheduleLogArchivePurge } from "./lib/log-archive-retention.js";
+import { scheduleWeeklyDigests } from "./lib/weekly-digest.js";
 import * as userIpAudit from "./lib/user-ip-audit.js";
 import {withUser} from "./lib/db-context.js";
 import { checkDbRoleSubjectToRls } from "./lib/db-role-check.js";
@@ -2250,17 +2251,16 @@ router.get("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
+});
+
   try {
   } catch (error) {
   }
 });
 
   try {
-    res.json({
     });
   }
-});
-
 });
 
   }
@@ -5212,6 +5212,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleTrialEndValueMails();
   scheduleEmailOutboxRetry();
   scheduleLogArchivePurge();
+  scheduleWeeklyDigests();
   userIpAudit.scheduleUserIpHistoryPrune();
   scheduleVeyraInternalTokenPurge();
   adminPush.scheduleAdminPush();

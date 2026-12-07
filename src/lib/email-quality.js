@@ -22,6 +22,7 @@ export const SIGNUP_BULK_DOMAIN_DAYS = 7;
 
 /** Pazarlama/duyuru/upsell türleri. OTP, şifre sıfırlama, güvenlik/giriş uyarısı, fatura ve askı bildirimi BURADA DEĞİLDİR. */
 export const MARKETING_MAIL_KINDS = Object.freeze([
+  "weekly_app_digest",
   "newsletter", "freemium_upsell", "resource_limit", "upgrade_offer", "upgrade_offer_followup",
   "onboarding_nudge", "first_deploy_review", "referral_invite_prompt", "user_milestone", "trial_end_value",
 ]);

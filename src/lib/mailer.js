@@ -308,8 +308,6 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // Internal kurulumunda DeployVera simgesi kullanılmaz: MAIL_LOGO_URL verilmediyse logo hiç gösterilmez.
 const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https://deployvera.com/brand/misc/deployvera-email-icon-nova-88.png");
 
-/** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
 
@@ -329,6 +327,7 @@ export function preheaderHtml(bodyHtml) {
 }
 
 /**
+ */
   void theme;
   const bodyHtml = body(base);
 
@@ -694,7 +693,6 @@ export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, them
     landing ? `giriş: ${landing}` : "",
   ].filter(Boolean).join(" · ");
 
-  const title = "Yeni kullanıcı hesabı doğrulandı";
   const html = layout({
     lang: "tr",
     body: (c) => `
@@ -1979,4 +1977,42 @@ export async function sendOwnerSecurityNoticeMail({ to, content }) {
   const info = await sendTracked("owner_security_notice", { ...senderHeaders(), to, subject: content.subject, text, html });
   console.log(`[mail] owner security notice sent (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
+}
+
+// --- Haftalık "uygulaman bu hafta" özeti (weekly-digest.js; metinler weekly-digest-copy.js) ---
+import { weeklyDigestCopy } from "./weekly-digest-copy.js";
+
+export function weeklyDigestTemplate({ name, lang = "en", rows = [], free = false, monthlyPrice = null, unsubscribeUrl = null, panel = PANEL }) {
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const copy = weeklyDigestCopy({ lang: normalizeMailLang(lang), firstName, rows, free, monthlyPrice, panel });
+  const text = `${copy.greeting}\n\n${copy.intro}\n\n${projectsText}\n\n${copy.note}${copy.upsell ? `\n\n${copy.upsell.text}\n${copy.upsell.url}` : ""}\n\n${copy.sign}\n${copy.footer}${unsubscribeUrl ? `\n${copy.unsubscribe}: ${unsubscribeUrl}` : ""}\n`;
+  const p = (s, c, extra = "") => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};${extra}">${s}</p>`;
+  const html = layout({
+    lang: copy.lang,
+    body: (c) => `
+      ${p(escapeHtml(copy.greeting), c)}
+      ${p(escapeHtml(copy.intro), c)}
+      ${copy.projects.map((pr) => `
+      <p class="nb-text" style="margin:0 0 4px;font-size:16px;font-weight:600;color:${c.text};">${pr.url ? `<a href="${escapeHtml(pr.url)}" style="color:${c.text};text-decoration:underline;">${escapeHtml(pr.name)}</a>` : escapeHtml(pr.name)}</p>
+      ${pr.lines.map((l) => `<p class="nb-muted" style="margin:0 0 4px;font-size:15px;line-height:1.5;color:${c.muted};">${escapeHtml(l)}</p>`).join("")}
+      <div style="height:12px;line-height:12px;">&nbsp;</div>`).join("")}
+      <p class="nb-subtle" style="margin:0 0 16px;font-size:12px;line-height:1.5;color:${c.subtle};">${escapeHtml(copy.note)}</p>
+      ${copy.upsell ? p(`${escapeHtml(copy.upsell.text)} <a href="${escapeHtml(copy.upsell.url)}" style="color:${c.muted};text-decoration:underline;">${escapeHtml(copy.upsell.url.replace(/^https?:\/\//, "").split("?")[0])}</a>`, c, "font-size:14px;") : ""}
+      <p class="nb-muted" style="margin:16px 0 0;font-size:14px;color:${c.muted};">${escapeHtml(copy.sign)}</p>
+      <p class="nb-subtle" style="margin:8px 0 0;font-size:12px;color:${c.subtle};">${escapeHtml(copy.footer)}${unsubscribeUrl ? ` <a href="${escapeHtml(unsubscribeUrl)}" style="color:${c.subtle};text-decoration:underline;">${escapeHtml(copy.unsubscribe)}</a>` : ""}</p>`,
+  });
+  return { subject: copy.subject, text, html, firstVisitorIds: copy.firstVisitorIds };
+}
+
+/** Pazarlama kapısından (askı/yasak/doğrulanmamış/geçici alan adı) geçer; abonelikten çıkma bağlantısı ve List-Unsubscribe taşır. */
+export async function sendWeeklyDigestMail({ userId, to, name, lang = "en", rows = [], free = false, monthlyPrice = null }) {
+  const unsubscribe = onboardingNudgeUnsubscribe(to);
+  const mail = weeklyDigestTemplate({ name, lang, rows, free, monthlyPrice, unsubscribeUrl: unsubscribe.url });
+  if (await marketingMailBlocked("weekly_app_digest", to, { userId })) return { delivered: false, suppressed: true };
+  if (undelivered("weekly_app_digest", to, { userId })) return { delivered: false };
+  const info = await sendTracked("weekly_app_digest", {
+    ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html, headers: unsubscribe.headers,
+  }, { userId });
+  console.log(`[mail] weekly digest → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId, firstVisitorIds: mail.firstVisitorIds };
 }
