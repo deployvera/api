@@ -917,6 +917,8 @@ const money = (amount, currency = "TRY") => {
   return currency === "TRY" ? `${value} ₺` : `${value} ${currency}`;
 };
 
+// [fatura no, KDV hariç tutar, içindeki KDV, genel toplam (KDV dahil)]. Fiyatlar KDV dahildir; vergi üstüne eklenmez, toplamın içinden ayrıştırılır.
+const invoiceLabels = { tr: ["Fatura no", "KDV hariç tutar", "İçindeki KDV", "Genel toplam (KDV dahil)"], en: ["Invoice no.", "Amount before VAT", "VAT included", "Total (VAT included)"], zh: ["发票编号", "不含税金额", "其中含增值税", "合计（含税）"], de: ["Rechnungsnummer", "Betrag ohne MwSt", "Enthaltene MwSt.", "Insgesamt (inkl. MwSt)"], fr: ["N° de facture", "Montant HT", "TVA incluse", "Total TTC"] };
         <tr>
       </table>`;
 
@@ -1268,7 +1270,6 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
-  const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const html = layout({
     severity: "danger",
     lang: "tr",
