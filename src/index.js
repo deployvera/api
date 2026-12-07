@@ -895,6 +895,7 @@ function logVisitRecordFailure(error) {
 
 router.post("/measurement/visit", journeyLimiter, async (req, res) => {
   try {
+    await recordVisitorPageView(req, { db: sql });
     return res.sendStatus(204);
   } catch (error) {
     // Ziyaretçiye hep 204 döner (ölçüm hatası sayfayı etkilemez) ama neden günlüğe yazılır; aksi halde kayıt sessizce durabiliyor.

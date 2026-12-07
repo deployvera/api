@@ -325,3 +325,38 @@ export function trafficTelemetryMiddleware({ db = sql } = {}) {
     return next();
   };
 }
+
+/**
+ * Kayıtsız veya kayıtlı ziyaretçinin sayfa görüntülemesini yazar (POST /measurement/visit).
+ * Yerel/yönetim ziyaretlerinde yazmadan "skipped" döner; veritabanı hatalarını çağırana fırlatır.
+ */
+export async function recordVisitorPageView(req, { db = sql, fetchImpl = fetch } = {}) {
+  const ip = normalizeIp(requestIp(req));
+  if (!ip || ip === "unknown" || ip === "127.0.0.1" || ip === "::1") return "skipped";
+  const body = req.body || {};
+  if (path.startsWith("/tiramisu")) return "skipped";
+
+  const headerGeo = extractHeaderGeo(req.headers);
+  const geo = isPublicIp(ip) ? await lookupIpGeo(ip, { db, fetchImpl }) : null;
+  const ua = String(req.get?.("user-agent") || "").slice(0, 300) || null;
+
+  await db`
+    SELECT geo_record_visitor_page_view(
+      ${ip},
+      ${path},
+      ${null}::uuid,
+      ${geo?.countryCode || headerGeo.countryCode || null},
+      ${geo?.countryName || headerGeo.countryName || null},
+      ${geo?.region || headerGeo.region || null},
+      ${geo?.city || headerGeo.city || null},
+      ${geo?.isp || null},
+      ${lang},
+      ${source},
+      ${medium},
+      ${campaign},
+      ${refHost},
+      ${ua}
+    )
+  `;
+  return "recorded";
+}

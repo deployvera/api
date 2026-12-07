@@ -49,3 +49,23 @@ assert.equal(cached.city, "Istanbul");
 assert.equal(fetches, 1);
 
 console.log("geo-ip smoke ok");
+
+// POST /measurement/visit kaydı: ReferenceError (eksik import) regresyonunu yakalar.
+{
+  const { recordVisitorPageView } = await import("./geo-ip.js");
+  const calls = [];
+  const db = (strings, ...values) => { calls.push({ sql: strings.join("?"), values }); return Promise.resolve([]); };
+  const mk = (ip, body, headers = {}) => ({ headers: { "x-forwarded-for": ip, ...headers }, body, ip, socket: { remoteAddress: ip }, get: (h) => ({ "user-agent": "smoke-ua", ...headers })[h.toLowerCase()] });
+  const noNet = async () => { throw new Error("offline"); };
+
+  assert.equal(await recordVisitorPageView(mk("127.0.0.1", { path: "/tr" }), { db, fetchImpl: noNet }), "skipped");
+  assert.equal(await recordVisitorPageView(mk("81.2.69.142", { path: "/tiramisu/x" }), { db, fetchImpl: noNet }), "skipped");
+  assert.equal(calls.length, 0);
+  const out = await recordVisitorPageView(mk("100.64.0.1", { path: "/tr?x=1", lang: "tr", source: "x" }, { "cf-ipcountry": "tr" }), { db, fetchImpl: noNet });
+  assert.equal(out, "recorded");
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /geo_record_visitor_page_view/);
+  assert.ok(calls[0].values.includes("/tr"));
+  assert.ok(calls[0].values.includes("TR"));
+}
+process.exit(0);
