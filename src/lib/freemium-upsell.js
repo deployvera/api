@@ -13,6 +13,8 @@ import {
 } from "./mailer.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
+// Tur başına en çok 5 e-posta: birikmiş uygun hesaplar bir anda değil, saatler içinde yayılarak gönderilir (db/217).
+const UPSELL_CLAIM_PER_RUN = 5;
 let timer = null;
 let inFlight = false;
 
@@ -149,6 +151,7 @@ export async function deliverFreemiumUpsells({
   logger = console,
 } = {}) {
   if (!config.enabled) return { claimed: 0, sent: 0 };
+  const recipients = await db`SELECT * FROM claim_freemium_upsells(${UPSELL_CLAIM_PER_RUN})`;
   let sent = 0;
 
   for (const recipient of recipients) {
