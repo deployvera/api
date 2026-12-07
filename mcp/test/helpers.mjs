@@ -11,6 +11,7 @@ export function res(status, body, headers = {}) {
 }
 
 /** routes: (method, pathWithQuery, init) => Response | undefined. Records calls. */
+export async function connect(routes, { env } = {}) {
   const calls = [];
   const fetch = async (url, init) => {
     const u = new URL(url);
@@ -21,6 +22,7 @@ export function res(status, body, headers = {}) {
     return r;
   };
   const sleeps = [];
+  const server = createServer({ client: createClient({ baseUrl: BASE, token: TOKEN, fetch }), sleep: async (ms) => { sleeps.push(ms); }, ...(env ? { env } : {}) });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0" });
   await Promise.all([server.connect(a), client.connect(b)]);

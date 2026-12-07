@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { internalMode, brandText } from "./brand.js";
 import { ApiError } from "./client.js";
 import { explainReason } from "./diagnosis.js";
 
@@ -157,12 +158,22 @@ function tailLines(text, n) {
 }
 
 /** Registers the 22 DeployVera tools on an McpServer. */
+export function registerTools(server, { client, sleep = defaultSleep, env = process.env }) {
+  const internal = internalMode(env);
+  const b = (text) => brandText(text, env);
+  const brandResult = (r) => (internal && r?.isError ? { ...r, content: r.content.map((c) => (c.type === "text" ? { ...c, text: b(c.text) } : c)) } : r);
   const tool = (name, { __secrets, ...rawDef }, handler) => {
+    // Örnek Workspace: the DeployVera feedback channel does not exist on-prem.
+    if (internal && name === "report_to_deployvera") return undefined;
     // Directories (e.g. claude.ai) read the human name from annotations.title.
+    const branded = internal ? { ...rawDef, title: b(rawDef.title), description: b(rawDef.description) } : rawDef;
+    const def = { ...branded, annotations: { title: branded.title, ...(rawDef.annotations || {}) } };
     return server.registerTool(name, def, async (args) => {
       try {
         return await handler(args);
       } catch (error) {
+        if (error instanceof ApiError && error.code === "APPROVAL_REQUIRED" && error.approval) return brandResult({ ...approvalPrompt(error.approval) });
+        return brandResult(fail(error, __secrets?.(args) ?? []));
       }
     });
   };
@@ -286,6 +297,7 @@ function tailLines(text, n) {
     return ok({
       count: list.length,
       services: list,
+      ...(canCreate ? {} : { hint: b(`No service has free capacity for a new project. Buying or upgrading a plan is only possible in the DeployVera panel: ${PANEL_ORDER}`) }),
     });
   });
 
@@ -331,6 +343,7 @@ function tailLines(text, n) {
       ...(total > limit ? { truncated: true, total } : {}),
       providers: status,
       repositories: repos.slice(0, limit),
+      ...(Object.values(status).includes("not_connected") ? { hint: b("A provider marked not_connected has no linked account; the user connects it in the DeployVera panel. Public repositories can still be used with source \"public\".") } : {}),
     });
   });
 
@@ -668,6 +681,7 @@ function tailLines(text, n) {
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ project_id, approval_id }) => {
     const res = await client.delete(`/deployments/${enc(project_id)}/domain`, approvalHeaders(approval_id));
+    return ok({ removed: true, live_url: liveUrl(res.deployment ?? {}), note: b("The user may delete the DNS records at their provider; they no longer point to anything on DeployVera.") });
   });
 
   tool("check_approval", {

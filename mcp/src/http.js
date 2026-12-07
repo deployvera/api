@@ -4,6 +4,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { createClient } from "./client.js";
 import { createServer } from "./server.js";
 import { renderRootHtml, pickLanguage } from "./landing.js";
+import { internalMode, brandName, brandText } from "./brand.js";
 
 export const MAX_BODY_BYTES = 1024 * 1024;
 // get_build can hold a request for up to 120 s.
@@ -93,6 +94,19 @@ function readBody(req) {
  * Stateless Streamable HTTP server: every POST /mcp gets a fresh MCP server and
  * API client bound to the caller's bearer token. Nothing is stored between requests.
  */
+function renderInternalRoot(env, resource) {
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const name = esc(brandName(env));
+  return `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${name} MCP</title>` +
+    `<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}code{background:#eee;padding:.1rem .35rem;border-radius:4px}</style></head><body>` +
+    `<h1>${name} MCP</h1><p>MCP: <code>${esc(resource)}</code></p>` +
+    `<p>Bu uç noktaya OAuth destekleyen bir istemci ile veya panelden oluşturulan kişisel erişim anahtarı (<code>Authorization: Bearer dvp_...</code>) ile bağlanılır.</p></body></html>\n`;
+}
+
+export function createHttpApp({ baseUrl, fetch, sleep, log = (line) => console.log(line), resource = DEFAULT_RESOURCE_URL, authServer = DEFAULT_AUTH_SERVER, env = process.env }) {
+  const internal = internalMode(env);
+  const rootPages = internal ? { en: renderInternalRoot(env, resource), tr: renderInternalRoot(env, resource) } : ROOT_PAGES;
+  const staticAssets = internal ? new Map() : STATIC_ASSETS;
   const prmUrl = `${new URL(resource).origin}/.well-known/oauth-protected-resource`;
   const challenge = `Bearer resource_metadata="${prmUrl}", scope="${CHALLENGE_SCOPE}"`;
   const prm = {
@@ -100,10 +114,12 @@ function readBody(req) {
     authorization_servers: [authServer],
     scopes_supported: SCOPES_SUPPORTED,
     bearer_methods_supported: ["header"],
+    ...(internal ? {} : { resource_documentation: "https://github.com/deployvera/deployvera-mcp" }),
   };
   const fetchImpl = fetch || globalThis.fetch;
 
   function unauthorized(res, message = AUTH_HELP) {
+    return sendJson(res, 401, { error: "unauthorized", message: brandText(message, env) }, { "WWW-Authenticate": challenge });
   }
 
   async function handleMcp(req, res, tokenInfo) {
@@ -133,6 +149,7 @@ function readBody(req) {
       return r;
     };
     const client = createClient({ baseUrl, token: tokenInfo.token, fetch: watchedFetch });
+    const server = createServer({ client, sleep, env });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       transport.close().catch(() => {});
@@ -168,12 +185,14 @@ function readBody(req) {
     res.on("close", finish);
 
     try {
+      const asset = method === "GET" ? staticAssets.get(path) : undefined;
       if (asset) {
         res.writeHead(200, { "Content-Type": asset.type, "Content-Length": asset.body.length, "Cache-Control": ICON_CACHE_CONTROL });
         return res.end(asset.body);
       }
       if (path === "/healthz" && method === "GET") return sendJson(res, 200, { status: "ok", version: VERSION });
       if (path === "/" && method === "GET") {
+        const page = rootPages[pickLanguage(req.url, req.headers["accept-language"])];
         res.writeHead(200, { ...ROOT_HEADERS, "Content-Length": Buffer.byteLength(page) });
         return res.end(page);
       }
@@ -200,6 +219,8 @@ function readBody(req) {
   return server;
 }
 
+export function startHttp({ port, host, baseUrl, fetch, sleep, log, resource, authServer, env }) {
+  const server = createHttpApp({ baseUrl, fetch, sleep, log, resource, authServer, ...(env ? { env } : {}) });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => resolve(server));
