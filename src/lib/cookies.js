@@ -41,15 +41,19 @@ const isProduction = () => process.env.NODE_ENV === "production";
  * aksi hâlde tarayıcı HTTP yanıtındaki Secure çerezi sessizce yok sayar.
  * Dış erişim HTTPS'e geçtiği anda bu istisna kaldırılmalıdır.
  */
+// `COOKIE_SECURE=auto` (Örnek Workspace): aynı API hem https://panel.ea.acme.example hem iç http adresinden
+// çağrılır; Secure bayrağı isteğin kendi şemasına göre konur (güvenilir proxy X-Forwarded-Proto'su, req.secure).
   if (process.env.COOKIE_SECURE === "true") return true;
   if (process.env.COOKIE_SECURE === "false") return false;
   return isProduction();
 };
 
+const baseOptions = (res) => ({
   httpOnly: true,
   path: COOKIE_PATH,
   // Geliştirmede http://localhost üzerinden çalışıyoruz; Secure çerez
   // gönderilmezdi. Üretimde her zaman açık.
+  secure: useSecureCookie(res),
   // Panel ve API aynı site altındadır; host-only çerez API isteklerinde
   // çalışır ve müşteri uygulamalarına gönderilmez.
   sameSite: process.env.COOKIE_SAMESITE || "lax",
@@ -57,6 +61,7 @@ const isProduction = () => process.env.NODE_ENV === "production";
 
 function clearLegacyDomainCookie(res) {
   if (!LEGACY_COOKIE_DOMAIN) return;
+    ...baseOptions(res),
     domain: LEGACY_COOKIE_DOMAIN,
   });
 }
@@ -73,6 +78,7 @@ function clearLegacyDomainCookie(res) {
 }
 
 export function setRefreshCookie(res, token, { remembered, ttlSeconds }) {
+    ...baseOptions(res),
     // Max-Age yoksa oturum çerezi olur: tarayıcı kapanınca gider.
     ...(remembered ? { maxAge: ttlSeconds * 1000 } : {}),
   });
