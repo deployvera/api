@@ -210,6 +210,7 @@ import {
   verifyGitHubWebhookSignature,
 } from "./lib/github-deploy-webhook.js";
 import { giteaPushCoordinates, verifyGiteaWebhookSignature } from "./lib/gitea-deploy-webhook.js";
+import { createGiteaRelayHandler } from "./lib/gitea-webhook-relay.js";
 import {
   assertPurchaseProfileComplete,
   getBillingProfile,
@@ -419,6 +420,7 @@ app.use((req, res, next) => {
 app.use("/api/webhooks/github/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use("/api/webhooks/gitlab/deploy", express.raw({ type: "application/json", limit: "1mb" }));
 app.use("/api/webhooks/gitea/deploy", express.raw({ type: "application/json", limit: "1mb" }));
+app.use("/api/webhooks/gitea/relay", express.raw({ type: "*/*", limit: "1mb" }));
 app.use("/api/payments/paddle/webhook", express.raw({ type: "application/json", limit: "1mb" }));
 
 // Git smart HTTP: read-only, repository-scoped credentials; PAT stays in the API.
@@ -1020,6 +1022,9 @@ router.post("/webhooks/gitlab/deploy", gitlabDeployWebhookLimiter, async (req, r
 const giteaDeployWebhookLimiter = rateLimit({
   name: "gitea-deploy-webhook", max: 60, windowSeconds: 60, keyFrom: clientIp,
 });
+
+const giteaRelayLimiter = rateLimit({ name: "gitea-relay", max: 60, windowSeconds: 60, keyFrom: clientIp });
+router.post("/webhooks/gitea/relay/:target", giteaRelayLimiter, createGiteaRelayHandler());
 
 router.post("/webhooks/gitea/deploy", giteaDeployWebhookLimiter, async (req, res) => {
   const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
