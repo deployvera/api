@@ -55,6 +55,8 @@ const ADMIN_NOTIFICATION_EMAIL = process.env.ADMIN_NOTIFICATION_EMAIL;
 
 export function replyToFor(kind, env = process.env) {
   if (env.INTERNAL_MODE === "true") {
+    // Internal: yanıt adresi yalnız Internal ortamından gelir; tanımlı değilse Reply-To hiç eklenmez (DeployVera adresine düşülmez).
+    return String(env.INTERNAL_SUPPORT_EMAIL || env.INTERNAL_REPLY_TO_EMAIL || "").trim() || null;
   }
   if (kind === "manual") {
     return env.MANUAL_REPLY_TO_EMAIL || "founder@deployvera.com";
@@ -68,6 +70,7 @@ const MANUAL_REPLY_TO_EMAIL = replyToFor("manual");
 function senderHeaders(replyTo = SUPPORT_EMAIL, name = FROM_NAME) {
   return {
     from: { name, address: FROM },
+    ...(replyTo ? { replyTo } : {}),
   };
 }
 
@@ -148,12 +151,24 @@ export function brandInternalMail(options, { brand = internalBrandName(), origin
   // Gönderen adı her zaman kurulumun adıdır (adres korunur); nodemailer ö gibi harfleri RFC 2047 ile kodlar.
   const fromAddress = bareMailAddress(options.from && typeof options.from === "object" ? options.from.address : options.from);
   const sender = fromAddress ? { name: brand, address: fromAddress } : options.from;
+  const branded = {
     ...options,
     from: sender,
     subject: rewrite(options.subject),
     text: rewrite(options.text),
     html: rewrite(options.html),
   };
+  // Başlıklar (List-Unsubscribe vb.) ve ek adları da markalanır.
+  if (options.headers && typeof options.headers === "object") {
+    branded.headers = Object.fromEntries(Object.entries(options.headers).map(([k, v]) => [k, typeof v === "string" ? rewrite(v) : v]));
+  }
+  if (Array.isArray(options.attachments)) {
+    branded.attachments = options.attachments.map((a) => (a && typeof a.filename === "string" ? { ...a, filename: rewrite(a.filename) } : a));
+  }
+  // Reply-To eski marka adresi taşıyorsa (ör. ...@deployvera.com) hiç gönderilmez; adres ortamdaki Internal değerinden gelmelidir.
+  const replyAddress = bareMailAddress(options.replyTo && typeof options.replyTo === "object" ? options.replyTo.address : options.replyTo);
+  if (replyAddress && /deployvera|veyra/i.test(replyAddress)) delete branded.replyTo;
+  return branded;
 }
 
 /** Gönderilemeyen (yapılandırma/izin listesi) durumları da kayda geçirir; true dönerse çağıran erken çıkar. */
@@ -313,7 +328,6 @@ export function preheaderHtml(bodyHtml) {
 }
 
 /**
- */
   void theme;
   const bodyHtml = body(base);
 
@@ -1320,6 +1334,7 @@ export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, 
   const safeState = String(poolState || "bilinmiyor").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
   const safeAction = String(action || "").replace(/[^a-zA-Z0-9_./: -]/g, "").slice(0, 180);
   const safeError = String(poolError || "").replace(/[\r\n<>]/g, " ").slice(0, 300);
+  const text = `${subject}\n\nHata kodu: ${safeCode}\nMüşteri: ${safeEmail}\nHizmet: ${safeId}\nDurum: ${safeState}\nİşlem: ${safeAction}\n${safeError ? `Not: ${safeError}\n` : ""}\n${adminUrl}`;
     <table role="presentation" style="width:100%;border-collapse:collapse;">
     </table>
     ${safeError ? `<p class="nb-muted" style="margin:14px 0;color:${c.muted};font-size:13px;">${escapeHtml(safeError)}</p>` : ""}
@@ -1392,13 +1407,17 @@ export function publicContactTemplate({ name, email, subject, message, lang }) {
 export async function sendPublicContactMail({ name, email, subject, message, lang }) {
   if (!isConfigured()) throw new Error("SMTP_NOT_CONFIGURED");
   const { subject: safeSubject, text, html } = publicContactTemplate({ name, email, subject, message, lang });
+  const contactTo = SUPPORT_EMAIL || ADMIN_NOTIFICATION_EMAIL;
+  if (!contactTo) throw new Error("SUPPORT_EMAIL_NOT_CONFIGURED");
   const info = await sendTracked("public_contact", {
     from: { name: FROM_NAME, address: FROM },
+    to: contactTo,
     replyTo: { name: String(name).slice(0, 100), address: email },
     subject: `[İletişim] ${safeSubject}`,
     text,
     html,
   });
+  console.log(`[mail] iletişim formu → ${contactTo} (${info.messageId})`);
   return { delivered: true };
 }
 
