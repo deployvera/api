@@ -29,6 +29,7 @@ import { loadVeyraConfig, VEYRA_TIMEOUT_MS } from "./lib/veyra-config.js";
 import { makeVeyraAskRouter, buildVeyraLimiters } from "./lib/veyra-ask.js";
 import { makeInternalTokenProvider } from "./lib/veyra-internal-token.js";
 import { makeStreamGate } from "./lib/veyra-stream-gate.js";
+import {makeSharedServiceMiddleware,makeTokenResourceGuard,resourceUserId,patSeesSharedServices} from "./lib/shared-service-context.js";
 import {SHARE_ROLES,shareCapabilities} from "./lib/deployment-share-policy.js";
 import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} from "./lib/measurement-consent.js";
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
@@ -2243,10 +2244,7 @@ router.get("/password-policy", requireAuth, async (req, res) => {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
-
-router.post("/password-policy", requireAuth, async (req, res) => {
   try {
-    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
   } catch (error) {
   }
 });
@@ -2277,8 +2275,6 @@ router.post("/password-policy", requireAuth, async (req, res) => {
 
 });
 });
-
-  try {
 });
 
   try {
@@ -2407,6 +2403,8 @@ router.delete("/deployments/:id/shares/:userId",requireAuth,requirePrivilegedAcc
 router.get("/services", requireAuth, async (req, res) => {
   try {
     const services = await listServices(req.user.id);
+    // PAT yalnız token sahibinin kendi projelerini görür (collaborator hizmetleri hariç; yalnız Internal kipinde dahil).
+    res.json({ status: "ok", services: req.pat ? (patSeesSharedServices(req) ? services : services.filter((s) => s.user_id === req.user.id)).map(publicServiceRow) : services });
   } catch (error) {
     console.error("[services] liste yüklenemedi:", error);
     res.status(500).json({ status: "Error listing services", code: "SERVICES_LIST_FAILED" });
@@ -2513,6 +2511,7 @@ router.get("/services/:id", requireAuth, async (req, res) => {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
     const deployments = await listDeployments(resourceUserId(req), service.id);
+    res.json({ status: "ok", service, deployments: stripInternalDeploymentFields(req.pat && !patSeesSharedServices(req) ? ownDeploymentsOnly(deployments, req.user.id) : deployments) });
   } catch (error) {
     res.status(500).json({ status: "Error loading service", error: error.message });
   }
@@ -4663,6 +4662,7 @@ router.get("/deployments", requireAuth, async (req, res) => {
   try {
     // Jeton yalnız kendi dağıtımlarını görür: paylaşılan (collaborator) satırlar, Coolify
     // senkronizasyonundan ÖNCE elenir.
+    const ownOnly = Boolean(req.pat) && !patSeesSharedServices(req);
     const deployments =
       req.query.sync === "1"
         ? await syncDeployments(resourceUserId(req), { ownOnly })

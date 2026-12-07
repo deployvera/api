@@ -263,6 +263,57 @@ try {
   await assert.rejects(sqlApp`UPDATE personal_access_tokens SET token_hash = 'x'`);
   assert.equal((await sqlApp`SELECT id FROM personal_access_tokens`).length, 0, "bağlamsız hosting_app satır görmemeli");
 
+  // Internal kipi: anahtar, sahibine service_collaborators ile paylaşılan hizmetleri oturum gibi görür;
+  // normal kipte aynı anahtar yalnız KENDİ kaynaklarını görür; yabancı anahtar iki kipte de 404.
+  {
+    const own = await mk("user"), collab = await mk("user"), stranger = await mk("user");
+    const [shSvc] = await owner`INSERT INTO services (user_id, plan_id, label, status, billing_cycle, unit_price, currency,
+      cpu_limit, memory_mb, disk_gb, app_quota) VALUES (${own.id}, 'container-basic', 'Shared Svc', 'ACTIVE', 'MONTHLY', 1, 'TRY', 1, 512, 5, 2) RETURNING id`;
+    const [shDep] = await owner`INSERT INTO deployments (service_id, user_id, name, repo_url, coolify_app_uuid, status)
+      VALUES (${shSvc.id}, ${own.id}, 'shared-dep', 'https://github.com/example/shared', ${`pat-${crypto.randomUUID()}`}, 'STOPPED') RETURNING id`;
+    await owner`INSERT INTO service_collaborators(service_id, user_id, granted_by) VALUES (${shSvc.id}, ${collab.id}, ${own.id})`;
+    const mintIn = async (client, user, scopes) => {
+      const r = await mint(user, { name: "shared", scopes }, { client });
+      assert.equal(r.status, 201, JSON.stringify(r.body));
+      return r.body.token;
+    };
+    const eFull = await mintIn(apiInternal, collab, ["read", "deploy", "env"]);
+    const eRead = await mintIn(apiInternal, collab, ["read"]);
+    const eStranger = await mintIn(apiInternal, stranger, ["read", "deploy", "env"]);
+    const hFull = await mintIn(api, collab, ["read", "deploy", "env"]);
+    const hStranger = await mintIn(api, stranger, ["read", "deploy", "env"]);
+    // Internal: liste, ayrıntı ve dağıtımlar paylaşılan hizmeti içerir
+    const eList = await apiInternal("/services", { bearer: eFull });
+    assert.equal(eList.status, 200); assert.ok(eList.body.services.some((x) => x.id === shSvc.id), "Internal PAT paylaşılan hizmeti listelemeli");
+    assert.equal((await apiInternal(`/services/${shSvc.id}`, { bearer: eFull })).status, 200);
+    const eDetail = await apiInternal(`/services/${shSvc.id}`, { bearer: eFull });
+    assert.ok(eDetail.body.deployments.some((d) => d.id === shDep.id));
+    assert.equal("coolify_app_uuid" in eDetail.body.deployments[0], false);
+    const eDeps = await apiInternal("/deployments", { bearer: eFull });
+    assert.ok(eDeps.body.deployments.some((d) => d.id === shDep.id), "Internal PAT paylaşılan dağıtımı listelemeli");
+    assert.equal((await apiInternal(`/deployments/${shDep.id}/envs`, { bearer: eFull })).status !== 404, true);
+    assert.notEqual((await apiInternal(`/deployments/${shDep.id}/envs`, { bearer: eFull })).body?.code, "RESOURCE_NOT_FOUND");
+    assert.notEqual((await apiInternal(`/deployments/${shDep.id}/deploy`, { method: "POST", bearer: eFull })).status, 404);
+    // Kapsam sınırları korunur
+    assert.equal((await apiInternal(`/deployments/${shDep.id}/envs`, { bearer: eRead })).body.code, "PAT_SCOPE_MISSING");
+    const eNoDeploy = await apiInternal(`/deployments/${shDep.id}/deploy`, { method: "POST", bearer: eRead });
+    assert.equal(eNoDeploy.status, 403); assert.equal(eNoDeploy.body.code, "PAT_SCOPE_MISSING");
+    // Collaborator olmayan: Internal kipinde de 404 ve listede yok
+    assert.equal((await apiInternal(`/services/${shSvc.id}`, { bearer: eStranger })).status, 404);
+    assert.equal((await apiInternal(`/deployments/${shDep.id}/envs`, { bearer: eStranger })).status, 404);
+    assert.equal((await apiInternal(`/deployments/${shDep.id}/deploy`, { method: "POST", bearer: eStranger })).status, 404);
+    assert.equal((await apiInternal("/services", { bearer: eStranger })).body.services.some((x) => x.id === shSvc.id), false);
+    assert.equal((await apiInternal("/deployments", { bearer: eStranger })).body.deployments.some((d) => d.id === shDep.id), false);
+    // Normal kip: collaborator'ın anahtarı paylaşılanı HÂLÂ görmez
+    assert.equal((await api("/services", { bearer: hFull })).body.services.some((x) => x.id === shSvc.id), false);
+    assert.equal((await api("/deployments", { bearer: hFull })).body.deployments.some((d) => d.id === shDep.id), false);
+    assert.equal((await api(`/services/${shSvc.id}`, { bearer: hFull })).status, 404);
+    assert.equal((await api(`/deployments/${shDep.id}/envs`, { bearer: hFull })).status, 404);
+    assert.equal((await api(`/services/${shSvc.id}`, { bearer: hStranger })).status, 404);
+    // Aynı collaborator oturumu (JWT) normal kipte paylaşılanı görür
+    assert.equal((await api(`/services/${shSvc.id}`, { bearer: collab.jwt })).status, 200);
+  }
+
   // Bayrak kapalı: yönetim 404, dvp_ taşıyıcı PAT_DISABLED
   assert.equal((await apiOff("/me/access-tokens", { bearer: alice.jwt })).status, 404);
   assert.equal((await mint(alice, { name: "x", scopes: ["read"] }, { reauth: false, client: apiOff })).status, 404);
@@ -280,6 +331,8 @@ try {
   // admin hesabın MFA satırı koruma tetikleyicisi nedeniyle yalnız rol düşürülünce silinebilir
   if (userIds.length) await owner`UPDATE users SET role = 'user' WHERE id = ANY(${userIds})`;
   if (userIds.length) await owner`DELETE FROM user_mfa WHERE user_id = ANY(${userIds})`;
+  if (userIds.length) await owner`DELETE FROM service_collaboration_audit WHERE actor_user_id = ANY(${userIds}) OR owner_user_id = ANY(${userIds})`;
+  if (userIds.length) await owner`DELETE FROM service_collaborators WHERE granted_by = ANY(${userIds}) OR user_id = ANY(${userIds})`;
   if (userIds.length) await owner`DELETE FROM users WHERE id = ANY(${userIds})`;
   await owner.end(); await sqlApp.end(); redis.disconnect?.();
 }

@@ -1,9 +1,14 @@
 import{AsyncLocalStorage}from'node:async_hooks';
 import{deploymentSubpath,shareRoleAllows}from'./deployment-share-policy.js';
+import{internalMode}from'./internal-mode.js';
 const scope=new AsyncLocalStorage();
 export const authenticatedResourceActor=()=>scope.getStore()?.actorId;
 // İstek erişim jetonuyla (PAT/OAuth) geldiyse true: yönetici istisnaları jetona uygulanmaz.
 export const isTokenRequest=()=>scope.getStore()?.viaToken===true;
+// Örnek Workspace kurulumunda erişim anahtarı, sahibinin service_collaborators ile kendisine paylaşılan
+// hizmetleri oturumla aynı şekilde görür (kapsam denetimleri aynen geçerli). Barındırılan DeployVera'da
+// anahtar yalnız sahibinin KENDİ kaynaklarını görür.
+export const patSeesSharedServices=req=>Boolean(req?.pat)&&internalMode();
 export const resourceUserId=req=>req.resourceOwnerId??req.user.id;
 const uuid=/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const KINDS='services|deployments|managed-databases|database-connections|invoices';
@@ -42,6 +47,8 @@ export function makeSharedServiceMiddleware({authenticate,resolve}){
      req.deploymentShareRole=role;
     }
     // Kişisel erişim anahtarı yalnız sahibinin KENDİ kaynaklarına erişir (paylaşım yok).
+    // Proje paylaşımı (rol) anahtara hiçbir kipte açılmaz; hizmet paylaşımı yalnız Internal kipinde.
+    if(req.pat&&owner!==req.user.id&&(role||!patSeesSharedServices(req)))return res.status(404).json({code:'RESOURCE_NOT_FOUND'});
     req.resourceOwnerId=owner;
     req.sharedResourceChecked={kind:resource.kind,id:resource.id};
     return scope.run({actorId:req.user.id,viaToken:Boolean(req.pat)},next);
@@ -71,6 +78,7 @@ export function makeTokenResourceGuard({authenticate,resolve}){
    if(checked&&checked.kind===kind&&checked.id===lower&&req.resourceOwnerId===req.user.id)return next();
    try{
     const owner=await resolve(req.user.id,kind,lower,req.method);
+    if(!owner||(owner!==req.user.id&&!patSeesSharedServices(req)))return res.status(404).json({code:'RESOURCE_NOT_FOUND'});
     return next();
    }catch{return res.status(503).json({code:'SERVICE_ACCESS_UNAVAILABLE'})}
   });

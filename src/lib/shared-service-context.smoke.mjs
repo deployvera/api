@@ -1,3 +1,4 @@
+import assert from'node:assert/strict';import{readFileSync}from'node:fs';import{runInNewContext}from'node:vm';import http from'node:http';import express from'express';import{makeSharedServiceMiddleware,makeTokenResourceGuard,resourceUserId,authenticatedResourceActor,identifySharedResource,isTokenRequest,patSeesSharedServices}from'./shared-service-context.js';
 const id='11111111-1111-4111-8111-111111111111';
 let called=0;const req={path:`/services/${id}/deployments`,method:'POST',user:{id:'actual-actor'},body:{userId:'forged-owner'}};
 const middleware=makeSharedServiceMiddleware({authenticate:(r,s,next)=>next(),resolve:async(actor,kind,resource,method)=>{called++;assert.deepEqual([actor,kind,resource,method],['actual-actor','services',id,'POST']);return'authorized-owner'}});
@@ -74,4 +75,27 @@ const suspendedAdmin={user_is_admin:true,service_status:'SUSPENDED',service_is_t
 operable(false)(suspendedAdmin);
 assert.throws(()=>operable(true)(suspendedAdmin),{code:'SERVICE_SUSPENDED'});
 operable(true)({...suspendedAdmin,user_is_admin:false,service_status:'ACTIVE'});
+
+// --- Internal kipi: PAT yalnız gerçek collaborator'ı için paylaşılan hizmete ulaşır; yabancı 404, proje-paylaşımı rolü 404 ---
+assert.equal(patSeesSharedServices({pat:{}}),false);
+process.env.INTERNAL_MODE='true';
+assert.equal(patSeesSharedServices({pat:{}}),true);assert.equal(patSeesSharedServices({}),false);
+{
+ const eResolve=async(actor,kind,rid,method)=>actor===COLLAB?(rid===id?OWNER:null):actor==='role-user'?{owner:OWNER,role:'MANAGER'}:actor==='stranger'?null:actor;
+ const eAuth=(rq,rs,next)=>{const h=rq.headers.authorization||'';const who=h.replace('Bearer ','');rq.user={id:who};rq.pat={kind:'pat'};next()};
+ const eApp=express();const eRouter=express.Router();eApp.use('/api',eRouter);
+ eRouter.use(makeSharedServiceMiddleware({authenticate:eAuth,resolve:eResolve}));
+ const eGuard=makeTokenResourceGuard({authenticate:eAuth,resolve:eResolve});eRouter.param('id',eGuard);
+ eRouter.get('/services/:id',(rq,rs)=>rs.json({owner:resourceUserId(rq)}));
+ eRouter.get('/deployments/:id/logs',(rq,rs)=>rs.json({owner:resourceUserId(rq)}));
+ const eServer=await new Promise(r=>{const sv=eApp.listen(0,'127.0.0.1',()=>r(sv))});
+ const eCall=(path,who)=>new Promise((res2,rej)=>{http.request({host:'127.0.0.1',port:eServer.address().port,path,headers:{authorization:`Bearer ${who}`}},res=>{let b='';res.on('data',c=>b+=c);res.on('end',()=>res2({status:res.statusCode,body:b}))}).on('error',rej).end()});
+ const ok=await eCall(`/api/services/${id}`,COLLAB);assert.equal(ok.status,200);assert.equal(JSON.parse(ok.body).owner,OWNER);
+ assert.equal((await eCall(`/api/services/${id}`,'stranger')).status,404);
+ assert.equal((await eCall(`/api/deployments/${id}/logs`,'role-user')).status,404);
+ process.env.INTERNAL_MODE='false';
+ assert.equal((await eCall(`/api/services/${id}`,COLLAB)).status,404);
+ eServer.close();
+}
+delete process.env.INTERNAL_MODE;
 console.log('PASS: real actor and MFA identity unchanged; per-resource owner from server authorization, forged body ignored, denied resource cannot reach handler, admin/account routes untouched');
