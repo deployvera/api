@@ -435,6 +435,8 @@ export async function notifyOverdue(email, invoice, { lang, theme } = {}) {
 }
 
 /** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
+export async function notifySuspended(email, invoice, { lang, theme, trial = false } = {}) {
+  await sendSuspendedMail({ to: email, invoice, lang, theme, trial }).catch((error) => {
     console.warn(`[mail] askıya alma bildirimi gönderilemedi: ${error.message}`);
   });
 }

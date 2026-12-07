@@ -14,6 +14,7 @@ import { resourceMonitorFailure } from "./lib/resource-monitor-error.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
 import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
 import { scheduleFreemiumUpsells } from "./lib/freemium-upsell.js";
+import { scheduleTrialEndValueMails } from "./lib/trial-end-value.js";
 import { scheduleLogArchivePurge } from "./lib/log-archive-retention.js";
 import * as userIpAudit from "./lib/user-ip-audit.js";
 import {withUser} from "./lib/db-context.js";
@@ -2249,7 +2250,6 @@ router.get("/password-policy", requireAuth, async (req, res) => {
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
-});
   try {
   } catch (error) {
   }
@@ -5209,6 +5209,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleCriticalSecurityMail();
   scheduleOnboardingNudges();
   scheduleFreemiumUpsells();
+  scheduleTrialEndValueMails();
   scheduleEmailOutboxRetry();
   scheduleLogArchivePurge();
   userIpAudit.scheduleUserIpHistoryPrune();

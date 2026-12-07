@@ -32,8 +32,17 @@ export async function loadUpsellContext(db, userId, lang) {
     const [row] = await db`SELECT project_name FROM freemium_upsell_context(${userId})`;
     out.project = row?.project_name ? String(row.project_name) : "";
   } catch { /* bağlam yoksa genel metin kullanılır */ }
+  out.monthlyPrice = await loadStarterMonthlyPrice(db, currencyForLang(lang));
+  return out;
+}
+
+/** Starter (container-basic) aylık fiyatı, plans tablosundan, verilen para biriminde (TRY/USD/EUR). Okunamazsa null: fiyat satırı yazılmaz. */
+export async function loadStarterMonthlyPrice(db, currency) {
   try {
+    const col = currency === "TRY" ? "monthly_price" : currency === "EUR" ? "monthly_price_eur" : "monthly_price_usd";
     const [row] = await db`SELECT ${db(col)} AS price FROM plans WHERE id = ${UPGRADE_PLAN_ID}`;
+    return row?.price != null ? Number(row.price) : null;
+  } catch { return null; }
 }
 
 /**

@@ -159,6 +159,7 @@ async function suspendExpiredTrials() {
         row.user_id,
         (tx) => tx`SELECT * FROM invoices WHERE id = ${row.invoice_id}`,
       );
+      if (invoice) await notifySuspended(row.user_email, invoice, { trial: true });
 
       suspended += 1;
       console.log(`[billing] deneme süresi doldu, hizmet askıya alındı · ${maskRecipient(row.user_email)} · fatura ${row.invoice_number}`);

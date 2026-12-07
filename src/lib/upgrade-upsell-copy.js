@@ -19,6 +19,7 @@ export function cleanProject(value) {
   return String(value ?? "").replace(/[\u0000-\u001f\u007f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
 }
 
+export function money(amount, currency, lang) {
   const n = Number(amount);
   if (!Number.isFinite(n) || n <= 0) return null;
   return new Intl.NumberFormat(LOCALE[lang], {
@@ -29,6 +30,7 @@ export function cleanProject(value) {
   }).format(n);
 }
 
+export function dateText(iso, lang) {
   if (!iso) return null;
   return new Intl.DateTimeFormat(LOCALE[lang], { dateStyle: "long", timeZone: "Europe/Istanbul" }).format(new Date(iso));
 }

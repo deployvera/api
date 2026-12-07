@@ -1,4 +1,5 @@
 import { UPSELL_LANGS, currencyForLang, upsellCopy, upsellOrderUrl } from "./upgrade-upsell-copy.js";
+import { trialEndValueCopy } from "./trial-end-value-copy.js";
 import { resourceLimitCopy } from "./resource-limit-copy.js";
 import { milestoneCopy } from "./user-milestone-copy.js";
 import { firstLiveCopy } from "./first-live-copy.js";
@@ -990,11 +991,23 @@ ${panelUrl}
   return { subject: (lang === "zh" ? `已逾期：${invoice.number}` : lang === "de" ? `Überfällig: ${invoice.number}` : lang === "fr" ? `Échéance dépassée : ${invoice.number}` : tr ? `Vade geçti: ${invoice.number}` : `Overdue: ${invoice.number}`), text, html };
 }
 
+/**
+ * `trial: true` (deneme süresi doldu, yenileme faturası ödenmedi): uygulamaların silinmediği, yalnızca durdurulduğu ve
+ * faturayı ödeyince hizmetin yeniden açıldığı açıkça yazılır. Doğrulama: suspendExpiredTrials yalnız stopAllForService /
+ * stopAllManagedDatabasesForService çağırır; hizmet kaydı silinmez (otomatik silme yalnız askıdaki HESAPLAR için, db/193).
+ */
+const TRIAL_SUSPENDED_LEAD = {
+  tr: "Deneme süreniz doldu ve yenileme faturası ödenmediği için hizmetiniz askıya alındı; uygulamalarınız durduruldu. Uygulamalarınız, ayarlarınız ve veritabanlarınız silinmedi. Faturayı ödediğinizde hizmet yeniden açılır; ardından uygulamalarınızı panelden başlatabilirsiniz.",
+  en: "Your trial has ended and the renewal invoice is unpaid, so your service was suspended and your apps were stopped. Your apps, settings and databases have not been deleted. When you pay the invoice the service reopens, and you can then start your apps from the panel.",
+};
+
 /** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
+export function suspendedTemplate({ invoice, lang, theme, panelUrl, trial = false }) {
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
     ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
     : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
+  const lead = trial ? TRIAL_SUSPENDED_LEAD[lang] : leadBase;
   const button = lang === "zh" ? "支付发票" : (lang === "de" ? "Rechnung bezahlen" : lang === "fr" ? "Payer la facture" : tr ? "Faturayı öde" : "Pay invoice");
 
   const text = `${title}
@@ -1021,6 +1034,7 @@ ${panelUrl}
 
 const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://localhost:5173").replace(/\/+$/, "");
 
+async function sendInvoiceLike(kind, template, { to, invoice, lang, theme, attachments, outbox = {}, trial = false }) {
   const panelUrl = `${PANEL}/clientarea/invoices/${invoice.id ?? ""}`;
   lang = await recipientMailLang(to, lang);
   const validAttachments = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
@@ -1030,6 +1044,7 @@ const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://local
     theme,
     panelUrl,
     hasAttachment: validAttachments.length > 0,
+    trial,
   });
   // Yeniden deneme için kişisel olmayan başvurular (fatura kimliği + sahibi).
   const meta = { userId: outbox.userId ?? invoice.user_id ?? null, context: { invoiceId: invoice.id }, retryOf: outbox.retryOf ?? null };
@@ -1526,6 +1541,42 @@ export async function sendFreemiumUpsellMail({ userId, to, name, lang = "en", st
   if (undelivered("freemium_upsell", to, { userId })) return { delivered: false };
   const info = await sendTracked("freemium_upsell", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] freemium upsell (${stage}) → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId };
+}
+
+/**
+ * Deneme bitmeden önce değer özeti (db/219): uygulamalar, canlı adresler, başarılı dağıtım sayısı, Starter fiyatı ve
+ * "hiçbir şey yapmazsan ne olur". Tek bağlantı: yenileme faturası varsa ödeme sayfası, yoksa Faturalar sayfası.
+ */
+export function trialEndValueTemplate({ name, lang = "en", stage = "days4", apps = [], totalApps = null, deploys = 0, endsAt = null, monthlyPrice = null, currency = "USD", invoiceId = null, panel = PANEL }) {
+  lang = normalizeMailLang(lang);
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const hasInvoice = Boolean(invoiceId) && /^[0-9a-f-]{36}$/i.test(String(invoiceId));
+  const href = hasInvoice ? `${panel}/clientarea/invoices/${invoiceId}/pay` : `${panel}/clientarea/invoices`;
+  const copy = trialEndValueCopy({ lang, stage, firstName, apps, totalApps, deploys, endsAt, monthlyPrice, currency, hasInvoice });
+  const facts = [...copy.appLines, ...(deploys > 0 ? [copy.deploys] : [])];
+  const tail = [copy.price, copy.invoice, copy.consequence, copy.help].filter(Boolean);
+
+  const text = `${copy.greeting}\n\n${copy.lead}\n${facts.map((f) => `- ${f}`).join("\n")}\n\n${tail.join("\n\n")}\n\n${href}\n\n${copy.sign}\n`;
+  const html = layout({
+    lang: copy.lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+      <p class="nb-muted" style="margin:0 0 8px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      <ul class="nb-muted" style="margin:0 0 16px;padding-left:20px;font-size:15px;line-height:1.6;color:${c.muted};">${facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>
+      ${tail.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
+      ${cta(href, escapeHtml(copy.cta))}
+      <p class="nb-muted" style="margin:16px 0 0;font-size:14px;color:${c.muted};">${escapeHtml(copy.sign)}</p>`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+export async function sendTrialEndValueMail({ userId, to, name, lang = "en", stage = "days4", apps = [], totalApps = null, deploys = 0, endsAt = null, monthlyPrice = null, currency = "USD", invoiceId = null }) {
+  const mail = trialEndValueTemplate({ name, lang, stage, apps, totalApps, deploys, endsAt, monthlyPrice, currency, invoiceId });
+  if (await marketingMailBlocked("trial_end_value", to, { userId })) return { delivered: false, suppressed: true };
+  if (undelivered("trial_end_value", to, { userId })) return { delivered: false };
+  const info = await sendTracked("trial_end_value", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
+  console.log(`[mail] trial end value (${stage}) → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
 
