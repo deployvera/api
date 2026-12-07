@@ -70,6 +70,7 @@ import { createStableSyncGate } from "./monitor-sync-gate.js";
 import { abuseFlaggedForAdminMail, CONTAINED_ERROR_RE } from "./abuse-signals/process-signatures.js";
 import { createCommitStatusCache } from "./commit-status-cache.js";
 import { commitMatches, selectRollbackOptions, ROLLBACK_PREVIOUS, previousKnownGoodBuild } from "./rollback-target.js";
+import { domainRestartAction, shouldRunPendingDomainRestart } from "./domain-restart.js";
 import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
 
 /**
@@ -1580,6 +1581,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
 async function setStatus(userId, deploymentId, status, extra = {}) {
   let becameLive = false;
   let becameBuilding = false;
+  let pendingDomainRestartUuid = null;
   const notify = await withUser(userId, async (tx) => {
     // Değişiklik yoksa satırı kilitlemeden ve yazmadan çık (bkz. status-noop.js).
     const [peek] = await tx`
@@ -1597,6 +1599,7 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
     `;
     becameLive = status === "LIVE" && before?.status !== "LIVE" && extra.published === true;
     becameBuilding = status === "BUILDING" && before?.status !== "BUILDING";
+    const runDomainRestart = shouldRunPendingDomainRestart({ before, status, published: extra.published });
     await tx`
       UPDATE deployments
       SET status = ${status},
@@ -1605,6 +1608,7 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
           -- COALESCE olmadan her durum değişikliği tarihi siliyordu; yalnızca
           -- gerçekten yayına çıkıldığında güncellenmeli.
           last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
+          updated_at = NOW(),
       WHERE id = ${deploymentId}
     `;
     return status === "FAILED" && (before?.status !== "FAILED" ||
@@ -1662,6 +1666,8 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
     void notifyProjectLive(deploymentId, { buildDurationMs: extra.buildDurationMs ?? null });
   }
   if (becameBuilding) recordServerJourney(userId, "build_start");
+  // Yeniden başlatma durum yanıtını geciktirmesin; hatayı kendi içinde yakalar ve bayrağı geri koyar.
+  if (pendingDomainRestartUuid) void runPendingDomainRestart(userId, deploymentId, pendingDomainRestartUuid);
   // UPDATE RETURNING yalnız deployments sütunlarını içerir; panelin eylem
   // kararında gereken hizmet durumu ve gerçek admin rolü kaybolmasın.
   return findDeployment(userId, deploymentId);
@@ -2674,7 +2680,34 @@ export async function setCustomDomain(userId, deploymentId, input, { includeWww:
     `).catch(() => {});
     throw error;
   }
+  await deferDomainRestartIfBuilding(userId, deployment);
   return findDeployment(userId, deploymentId);
+}
+
+/**
+ * Derleme sürerken alan adı değiştiyse yönlendirme etiketleri eski adresle yazılmış olabilir:
+ * bayrak kalkar, dağıtım canlıya çıkınca setStatus bir kez yeniden başlatır.
+ * Bayrak yazılamazsa alan adı değişikliği geri alınmaz; yalnız günlüğe düşer.
+ */
+async function deferDomainRestartIfBuilding(userId, deployment) {
+  if (domainRestartAction(deployment.status) !== "defer") return;
+  await withUser(userId, (tx) => tx`
+    UPDATE deployments SET domain_restart_pending = TRUE WHERE id = ${deployment.id}
+  `).catch((error) => {
+    console.warn(`[deploy] alan adı yeniden başlatma bayrağı yazılamadı (${deployment.id}): ${error.message}`);
+  });
+}
+
+/** Derleme sürerken değişen alan adı canlıya çıkınca bir kez uygulanır; başarısızsa bayrak geri konur. */
+async function runPendingDomainRestart(userId, deploymentId, appUuid) {
+  try {
+    await coolify.restartApplication(appUuid);
+  } catch (error) {
+    console.warn(`[deploy] bekleyen alan adı yeniden başlatması başarısız (${deploymentId}): ${error.message}`);
+    await withUser(userId, (tx) => tx`
+      UPDATE deployments SET domain_restart_pending = TRUE WHERE id = ${deploymentId}
+    `).catch(() => {});
+  }
 }
 
 /** Özel alan adlarını kaldırır; otomatik DeployVera adresi çalışmaya devam eder. */
@@ -2699,6 +2732,7 @@ export async function removeCustomDomain(userId, deploymentId) {
     ).catch(() => {});
     throw error;
   }
+  await deferDomainRestartIfBuilding(userId, deployment);
   return findDeployment(userId, deploymentId);
 }
 
