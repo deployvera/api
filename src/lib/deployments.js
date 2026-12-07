@@ -3079,6 +3079,7 @@ export async function syncStatus(userId, deploymentId) {
   const evidence = releaseEvidence(list);
   // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
   if (!isService) void captureTerminalBuilds(deployment, list);
+  if (!isService && latest) await withUser(userId, tx => tx`
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
   `);
@@ -3371,6 +3372,15 @@ export async function getRuntimeDiagnosis(userId, deploymentId) {
   const key = `deploy:runtime-diagnosis:${deploymentId}:${deployment.latest_build?.id || "runtime"}`;
   const cached = await redisClient.get(key).catch(() => null);
   if (cached) { try { const parsed=JSON.parse(cached); if (typeof parsed.code === "string" && ["detected","possible"].includes(parsed.confidence)) return {code:parsed.code,confidence:parsed.confidence}; } catch {} }
+  let raw;
+  try {
+  } catch (error) {
+    // Çökme döngüsündeki uygulamanın o an konteyneri yoktur: Coolify 400 "Application is not running" döner.
+    // Bu beklenen bir durumdur (DEPLOY_ENGINE_UNAVAILABLE 502 + yönetici e-postası değil); tanı bilinmiyor sayılır.
+    const msg = String(error?.body?.message || error?.message || "").toLowerCase();
+    if (!(error?.status === 400 || error?.status === 404 || msg.includes("not running") || msg.includes("not found"))) throw error;
+    raw = "";
+  }
   const diagnosis = buildFailureDiagnosis(typeof raw === "string" ? raw : raw?.logs);
   await redisClient.set(key, JSON.stringify(diagnosis), { EX: 45 }).catch(() => {});
   return diagnosis;
