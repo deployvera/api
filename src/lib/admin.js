@@ -385,6 +385,7 @@ export const listInvoices = ({ limit = 100, offset = 0, status = null } = {}) =>
   sql`SELECT * FROM admin_list_invoices(${limit}, ${offset}, ${status})`;
 
 export const revenueMonths = (months = 12) =>
+  sql`SELECT * FROM admin_revenue_months_net(${months})`;
 
 export async function getInvoice(invoiceId) {
   const [invoice] = await sql`SELECT * FROM admin_get_invoice(${invoiceId})`;
