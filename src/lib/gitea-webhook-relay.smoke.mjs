@@ -29,6 +29,16 @@ assert.equal(seen.o.headers.cookie, undefined);
 assert.equal(seen.o.headers.authorization, undefined);
 assert.match(logs.at(-1), /^\[gitea-relay\] workspace push 202 \d+ms$/);
 
+// hızlı ack: yavaş hedef yanıtı geciktirmez, iletim arka planda biter
+{
+  let release; const gate = new Promise((r) => { release = r; });
+  const slow = createGiteaRelayHandler({ getTargets: targets, log, fetchImpl: async () => { await gate; return new Response("", { status: 202 }); } });
+  const r = mkRes(); const pending = slow(mkReq("workspace"), r);
+  assert.equal(r.code, 202, "hedef bitmeden 202 döner");
+  release(); await pending;
+  assert.match(logs.at(-1), /workspace push 202 \d+ms$/);
+}
+
 // unknown target and env unset -> 404, no fetch
 let called = false;
 const f = async () => { called = true; return new Response("x"); };
@@ -39,7 +49,9 @@ assert.equal(called, false);
 // timeout -> 504, failure -> 502
 res = mkRes(); await createGiteaRelayHandler({ getTargets: targets, log, timeoutMs: 20,
   fetchImpl: (u, o) => new Promise((_, rej) => o.signal.addEventListener("abort", () => rej(o.signal.reason))) })(mkReq("workspace"), res);
+assert.equal(res.code, 202); assert.match(logs.at(-1), /timeout \d+ms$/);
 res = mkRes(); await createGiteaRelayHandler({ getTargets: targets, log, fetchImpl: async () => { throw new Error("x"); } })(mkReq("workspace"), res);
+assert.equal(res.code, 202); assert.match(logs.at(-1), /error \d+ms$/);
 
 // size cap and raw parser wiring
 assert.match(src, /app\.use\("\/api\/webhooks\/gitea\/relay", express\.raw\(\{ type: "\*\/\*", limit: "1mb" \}\)\)/);
