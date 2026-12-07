@@ -6,6 +6,7 @@
 
 export const INTERNAL_LABEL_MAX = 40;
 /** Panelin ve API'nin kendisine ayrılmış etiketler; uygulamalara verilmez. */
+export const INTERNAL_RESERVED_LABELS = Object.freeze(["workspace", "api", "panel", "mcp", "proje", "www", "admin", "mail", "coolify", "traefik"]);
 const RESERVED = new Set(INTERNAL_RESERVED_LABELS);
 
 /** Etiket tabanı: INTERNAL_APP_BASE_DOMAIN (şema/yol/nokta temizlenmiş, küçük harf) ya da null. */
