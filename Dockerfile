@@ -32,3 +32,4 @@ USER node
 # (~6-8 s incl. the idempotent migration check); raise it once the poll patch in coolify-patches/zero-downtime-swap.py is installed.
 HEALTHCHECK --interval=60s --timeout=5s --start-period=15s --start-interval=1s --retries=3 \
   CMD curl -fsS http://localhost:8000/api/health >/dev/null || exit 1
+CMD ["sh", "-c", "node scripts/migrate-remote.mjs && exec env -u DB_OWNER_USER -u DB_OWNER_PASSWORD node --import ./src/instrument.js src/index.js"]

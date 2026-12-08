@@ -5,6 +5,7 @@ import {
 } from "./personal-access-tokens.js";
 import { agentOAuthEnabled, isOauthAccessCandidate, parseOauthAccessToken } from "./agent-oauth.js";
 import { carriesAssistantScheme } from "./assistant-tokens.js";
+import { reportAuthFailureForRequest } from "./glitchtip/report.js";
 
 dotenv.config();
 
@@ -157,6 +158,14 @@ export function setPatStore(store) {
   patStore = store && typeof store.lookup === "function" ? store : null;
 }
 
+// GlitchTip yan kanalı: yanıt değişmez. Hesap tanımlayıcısı yalnız jetonun gösterim öneki (arayüzde de görünen, sır olmayan kısım).
+const patInvalid = (req, res, account = "") => {
+  reportAuthFailureForRequest(req, { kind: "token_invalid", outcome: "PAT_INVALID", account });
+  return res.status(401).json({
+    status: "Invalid or expired access key",
+    code: "PAT_INVALID",
+  });
+};
 
 async function authenticatePat(req, res, next, token) {
   // dvp_ (kişisel anahtar) ve dvo_ (OAuth erişim jetonu) aynı yoldan geçer; yalnız bayrak/arama farklıdır.
@@ -165,6 +174,7 @@ async function authenticatePat(req, res, next, token) {
     return res.status(401).json({ status: "Agent access keys are disabled", code: "PAT_DISABLED" });
   }
   const parsed = kind === "oauth" ? parseOauthAccessToken(token) : parsePatToken(token);
+  if (!parsed) return patInvalid(req, res);
 
   let record;
   try {
@@ -181,6 +191,7 @@ async function authenticatePat(req, res, next, token) {
     console.error(`[auth] erişim anahtarı doğrulanamadı (${patDisplayPrefix(parsed)}):`, error.message);
     return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
   }
+  if (!record) return patInvalid(req, res, patDisplayPrefix(parsed));
 
   // Hesap durumu periyodik işi beklemeden her istekte denetlenir (kısa önbellekli).
   let blocked;

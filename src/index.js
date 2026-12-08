@@ -1,3 +1,4 @@
+import "./instrument.js";
 import { plainRuleName } from "./lib/risk-severity.js";
 import { normalizeMailLang } from "./lib/mail-language.js";
 import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
@@ -6,6 +7,8 @@ import { coolifyErrorResponse } from "./lib/coolify-error.js";
 import { reserveAuthMail, recordAuthMailFailure, reserveNewsletterConfirmMail } from "./lib/auth-mail-guard.js";
 import { checkEmailDomain } from "./lib/email-domain.js";
 import { requireTurnstile } from "./lib/turnstile.js";
+import { reportAuthFailure } from "./lib/glitchtip/report.js";
+import { attachExpressErrorHandler, flushGlitchtip } from "./lib/glitchtip/sentry.js";
 import { createOtpThrottle, ipPrefix, signupIpPrefixLimit, newsletterIpPrefixLimit, freePlanIpPrefixLimit, reserveNewsletterConfirmOnce, sendThrottled } from "./lib/otp-throttle.js";
 import { isBulkSignupDomain } from "./lib/email-quality.js";
 import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateRegistrationSubscriber } from "./lib/newsletter-subscription.js";
@@ -1115,6 +1118,7 @@ const internalResolveLoginUsername = async (req, _res, next) => {
     const [user] = await sql`SELECT * FROM auth_find_by_email(${email})`;
 
     if (!user || !await bcrypt.compare(password, user.password)) {
+      authFail(req, user ? "wrong_password" : "unknown_user", "INVALID_CREDENTIALS", email);
       // Kayıt hatası girişi engellemesin diye ayrık .catch; sonucu beklemiyoruz.
       void logLogin(user?.id, email, { success: false, reason: "INVALID_CREDENTIALS", ...deviceInfoFrom(req) })
         .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
@@ -1127,6 +1131,7 @@ const internalResolveLoginUsername = async (req, _res, next) => {
     if (internalMode()) {
       const blocked = await internalAccountGate.blockedReason(user.id);
       if (blocked) {
+        authFail(req, "locked", blocked, email);
         void logLogin(user.id, user.email, { success: false, reason: blocked, ...deviceInfoFrom(req) })
           .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
         return res.status(403).json({
@@ -1140,6 +1145,7 @@ const internalResolveLoginUsername = async (req, _res, next) => {
     // ayırt edebilmesi için durumu `code` alanında da veriyoruz; metne göre
     // dallanmak kırılgan olurdu.
     if (user.status !== "ACTIVE") {
+      if (user.status !== "PENDING_VERIFICATION") authFail(req, "locked", user.status, email);
       const supportToken = user.status === "SUSPENDED" ? issueSuspendedSupportToken(user) : undefined;
       // Parola doğru ama e-posta doğrulanmamış: kodu kaybolmuş/süresi dolmuş kullanıcı
       // çıkmaza düşmesin diye taze kod gönderilir (parola kanıtı + adres kısıtı var).
@@ -1204,6 +1210,10 @@ const registerAccountLimiter = rateLimit({ name: "register-account", max: 2, win
 const registerIpPrefixLimiter = rateLimit({ name: "register-ip24", max: () => signupIpPrefixLimit(), windowSeconds: 3600, keyFrom: (req) => ipPrefix(clientIp(req)) });
 // Bülten: aynı /24'ten saatte en fazla 3 kayıt (NEWSLETTER_IP24_HOURLY_LIMIT).
 const newsletterIpPrefixLimiter = rateLimit({ name: "newsletter-ip24", max: () => newsletterIpPrefixLimit(), windowSeconds: 3600, keyFrom: (req) => ipPrefix(clientIp(req)) });
+// GlitchTip kimlik-hata yan kanalı: yalnız hesap tanımlayıcısı verilir (burada özetlenir); yanıtları etkilemez.
+const authFail = (req, kind, outcome, account = "") =>
+  reportAuthFailure({ kind, outcome, account, ip: clientIp(req), userAgent: req.headers?.["user-agent"], route: req.route?.path });
+const turnstileGate = requireTurnstile({ ipFrom: clientIp, onFail: (req, reason) => authFail(req, "turnstile_failed", reason, req.body?.email) });
 let otpThrottleInstance;
 const otpThrottle = () => (otpThrottleInstance ??= createOtpThrottle(redisClient));
 const publicContactLimiter = rateLimit({
@@ -1534,6 +1544,7 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
     // Doğrulama ucu bir e-posta adresinin kayıtlı/aktif olup olmadığını
     // ayırt ettirmemeli. Bütün uygun olmayan hesap durumları aynı yanıtı alır.
     if (!user || user.status !== "PENDING_VERIFICATION") {
+      authFail(req, "otp_failed", user ? "NOT_PENDING" : "UNKNOWN_USER", email);
       return res.status(400).json({
         status: "Invalid or expired OTP",
         code: "OTP_INVALID",
@@ -1542,6 +1553,7 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
 
     const storedHash = await redisClient.get(otpKey(user.id, purpose));
     if (!storedHash) {
+      authFail(req, "otp_failed", "OTP_EXPIRED", email);
       return res.status(400).json({ status: "Invalid or expired OTP", code: "OTP_EXPIRED" });
     }
 
@@ -1554,6 +1566,7 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
     if (attempts > OTP_MAX_ATTEMPTS) {
       // Hak bitti: kodu düşürüyoruz, kullanıcı yeni kod istemek zorunda.
       await redisClient.del(otpKey(user.id, purpose));
+      authFail(req, "locked", "OTP_TOO_MANY_ATTEMPTS", email);
       return res.status(429).json({
         status: "Too many attempts. Request a new code.",
         code: "TOO_MANY_ATTEMPTS",
@@ -1569,6 +1582,7 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
     const matches = given.length === want.length && crypto.timingSafeEqual(given, want);
 
     if (!matches) {
+      authFail(req, "otp_failed", "OTP_INVALID", email);
       return res.status(400).json({
         status: "Invalid or expired OTP",
         code: "OTP_INVALID",
@@ -1928,9 +1942,11 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+  let mfaAccountId = "";
   try {
     const grant = await mfa.consumeChallenge(req.body.challengeToken);
     const { userId } = grant;
+    mfaAccountId = String(userId);
     await mfa.verify(userId, req.body.code);
     if (!await credentialIsCurrent(grant)) {
       throw new mfa.MfaError("CHALLENGE_INVALID", "Doğrulama isteği geçersiz ya da süresi doldu");
@@ -1961,6 +1977,7 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
     return completeLogin(req, res, account, req.body.remember);
   } catch (error) {
     if (error instanceof mfa.MfaError) {
+      authFail(req, error.code === "MFA_TOO_MANY" ? "locked" : "mfa_failed", error.code, mfaAccountId);
       return res.status(400).json({ status: error.message, code: error.code });
     }
     console.error("[mfa] giriş doğrulaması başarısız:", error);
@@ -2050,6 +2067,7 @@ const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max:
     res.json({ status: "Password updated" });
   } catch (error) {
     if (error instanceof ResetError) {
+      if (error.code === "RESET_INVALID") authFail(req, "reset_failed", error.code);
       return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
     console.error("[auth] şifre sıfırlanamadı:", error);
@@ -2082,6 +2100,7 @@ const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 
     return completeLogin(req, res, account, req.body.remember);
   } catch (error) {
     if (error instanceof ResetError) {
+      if (error.code === "CHALLENGE_INVALID") authFail(req, "reset_failed", error.code);
       return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
     }
     console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
@@ -2227,6 +2246,16 @@ router.use("/assistant-tokens", makeAssistantTokenRouter({
   requireAccountReauth,
   readLimiter: rateLimit({ name: "assistant-token-read", max: 30, windowSeconds: 600, keyFrom: (req) => req.user.id }),
   writeLimiter: rateLimit({ name: "assistant-token-write", max: 20, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
+}));
+
+// Veyra "ask" proxy'si: oturum + Origin politikası bu yolda da geçerli (genel CORS ara katmanı). Kapalıyken yalnız 503/{enabled:false}.
+router.use("/assistant", makeVeyraAskRouter({
+  config: veyraConfig,
+  requireAuth,
+  limiters: buildVeyraLimiters(rateLimit),
+  streamGate: makeStreamGate({ redis: redisClient, ttlMs: VEYRA_TIMEOUT_MS + 30_000 }),
+  tokens: makeInternalTokenProvider({ store: assistantTokenStore }),
+
   try {
   } catch (error) {
   }
@@ -5187,10 +5216,13 @@ router.post("/feedback/dismiss", requireAuth, async (req, res) => {
   }
 });
 
+  try {
   } catch (error) {
   }
 });
 
+// GlitchTip: tüm rotalardan sonra, aşağıdaki hata ara katmanından önce (DSN yoksa no-op).
+attachExpressErrorHandler(app);
 app.use((error, _req, res, next) => {
   if (error?.type === "entity.too.large") {
     return res.status(413).json({ status: "Dosya 5 MB sınırını aşıyor", code: "ATTACHMENT_TOO_LARGE" });

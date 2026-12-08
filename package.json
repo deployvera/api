@@ -37,7 +37,10 @@
     "test:db-admin": "node src/lib/database-connections.smoke.mjs",
     "test:db-tools": "node src/lib/database-admin-tools.smoke.mjs && cd adminer/redis-commander && npm ci --ignore-scripts --omit=optional && node harden.mjs && node integration.mjs",
     "test:connector": "node src/lib/connector-pilot.integration.mjs",
+    "test:glitchtip": "node src/lib/glitchtip/scrub.smoke.mjs && node src/lib/glitchtip/auth-events.smoke.mjs && node src/lib/glitchtip/sentry.smoke.mjs",
     "test:security": "node src/lib/activity.smoke.mjs && node src/lib/tenant-isolation.smoke.mjs",
+    "start": "node --import ./src/instrument.js src/index.js",
+    "dev": "nodemon --exec \"node --import ./src/instrument.js\" src/index.js",
     "db:migrate": "sh scripts/migrate.sh",
     "db:migrate:remote": "node scripts/migrate-remote.mjs",
     "test:measurement": "node src/lib/product-journey.smoke.mjs && node src/lib/measurement-consent.integration.mjs",
@@ -54,6 +57,7 @@
   "author": "",
   "type": "module",
   "dependencies": {
+    "@sentry/node": "10.78.0",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",

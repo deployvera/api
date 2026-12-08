@@ -6,6 +6,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const dockerfile = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");
 const cmd = dockerfile.split("\n").find((line) => line.startsWith("CMD "));
 // API süreci veritabanı sahibi kimlik bilgilerini miras almamalı; migration onlara sahip kalır.
+assert.match(cmd, /node scripts\/migrate-remote\.mjs && exec env -u DB_OWNER_USER -u DB_OWNER_PASSWORD node --import \.\/src\/instrument\.js src\/index\.js/);
 // Uygulama kodu (src) DB_OWNER_* okumamalı; yalnız testler/migration okuyabilir.
 const offenders = [];
 const walk = (dir) => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

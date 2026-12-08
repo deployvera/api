@@ -1,6 +1,7 @@
 import redisClient from "../config/redis.js";
 import crypto from "crypto";
 import { hitWindow } from "./rate-limit-window.js";
+import { reportAuthFailure } from "./glitchtip/report.js";
 
 /*
  * Redis kısa süreliğine erişilemezse korumayı tamamen kaldırmak yerine süreç
@@ -9,6 +10,7 @@ import { hitWindow } from "./rate-limit-window.js";
  * replikalarında küresel sayaç değildir, fakat eski "fail-open" davranışının
  * aksine her replika saldırıyı kendi başına sınırlar.
  */
+const AUTH_LIMITER_RE = /^(login|otp-verify|mfa|reset|resend)/;
 const fallbackBuckets = new Map();
 const MAX_FALLBACK_BUCKETS = 20_000;
 
@@ -59,6 +61,10 @@ export function rateLimit({ name, max, windowSeconds, keyFrom }) {
       throw new TypeError(`Invalid rate limit for ${name}`);
     }
     const reject = (ttl) => {
+      // Kimlik ucu sınırları GlitchTip'e yan kanal olay olarak bildirilir; yanıt değişmez, hata fırlatmaz.
+      if (AUTH_LIMITER_RE.test(name)) {
+        reportAuthFailure({ kind: "rate_limited", outcome: name, account: identifier, ip: clientIp(req), userAgent: req.headers?.["user-agent"] });
+      }
       res.set("Retry-After", String(ttl > 0 ? ttl : windowSeconds));
       return res.status(429).json({
         status: "Too many requests",
