@@ -12,6 +12,8 @@ import emailOutbox, { maskRecipient } from "./email-outbox.js";
 import { normalizeMailLang, recipientMailLang } from "./mail-language.js";
 import { upgradeOfferCopy, upgradeOfferFollowupCopy, upgradeOfferText, offerSignatureHtml } from "./upgrade-offer-copy.js";
 import { onboardingNudgeMail } from "./onboarding-nudge-copy.js";
+import { unsubscribeUrl as newsletterUnsubscribeUrl, unsubscribeToken as newsletterUnsubscribeToken, normalizeEmail as newsletterNormalizeEmail } from "./newsletter-content.js";
+import { announcementCopy, announcementText } from "./feature-announcement-copy.js";
 import { marketingBlockReason } from "./email-quality.js";
 import sqlDefault from "../config/db.js";
 import { internalBrandName, internalBrandText, internalPanelOrigin, isUndeliverableAddress } from "./internal-mode.js";
@@ -112,6 +114,7 @@ const sendSmtpMail = createGuardedSmtpSender({
 
 /** Internal kurulumunda hiç gönderilmeyen ticari e-posta türleri (fatura, ödeme, deneme, yükseltme, davet indirimi). */
 const INTERNAL_COMMERCIAL_MAIL_KINDS = new Set([
+  "freemium_upsell", "upgrade_offer", "upgrade_offer_followup", "feature_announcement", "resource_limit",
   "first_deploy_review", "referral_invite_prompt", "referral_joined",
 ]);
 export const isInternalCommercialMailKind = (kind) => INTERNAL_COMMERCIAL_MAIL_KINDS.has(String(kind));
@@ -308,6 +311,7 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // Internal kurulumunda DeployVera simgesi kullanılmaz: MAIL_LOGO_URL verilmediyse logo hiç gösterilmez.
 const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https://deployvera.com/brand/misc/deployvera-email-icon-nova-88.png");
 
+/** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
       </table>`;
 }
 
@@ -327,7 +331,6 @@ export function preheaderHtml(bodyHtml) {
 }
 
 /**
- */
   void theme;
   const bodyHtml = body(base);
 
@@ -1271,7 +1274,6 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
-  const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const html = layout({
     severity: "danger",
     lang: "tr",
@@ -2066,4 +2068,54 @@ export async function sendErrorTrackingAlertMail({ userId, to, lang, title, proj
   const info = await sendTracked("error_tracking_alert", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
   console.log(`[mail] error tracking alert → ${maskRecipient(to)} (${info?.messageId ?? "-"})`);
   return { delivered: true };
+}
+
+/** Özellik duyurusunun gönderen kimliği: sistem göndereni (DeployVera) + destek Reply-To; kişisel kurucu adresi değildir. */
+export function featureAnnouncementSender() {
+  return { from: { name: FROM_NAME, address: FROM }, replyTo: SUPPORT_EMAIL };
+}
+
+/**
+ * Özellik duyurusu (yönetici MCP `send_error_tracking_announcement`): SABİT 5 dilli metin (feature-announcement-copy.js), başlık + paragraflar +
+ * tek düğme (servisler sayfası) + bülten altbilgisi (neden aldığınız + abonelikten çıkma bağlantısı). Serbest metin kabul etmez.
+ */
+export function featureAnnouncementTemplate({ lang, key, unsubscribeUrl, panel = PANEL }) {
+  const l = normalizeMailLang(lang);
+  const copy = announcementCopy(key, l, panel);
+  if (!copy) throw Object.assign(new Error("unknown announcement"), { code: "ANNOUNCEMENT_UNKNOWN" });
+  const footer = NEWSLETTER_FOOTER[l] || NEWSLETTER_FOOTER.en;
+  const html = layout({
+    lang: l,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 14px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+      ${copy.blocks.map((part) => `<p class="nb-muted" style="margin:0 0 14px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(part)}</p>`).join("")}
+      <div style="margin:22px 0;">${cta(copy.url, escapeHtml(copy.button))}</div>
+      <p class="nb-muted" style="margin:0;font-size:16px;line-height:1.6;color:${c.muted};">${copy.closing.map(escapeHtml).join("<br>")}</p>
+      <p class="nb-subtle" style="margin:28px 0 0;font-size:13px;line-height:1.6;color:${c.subtle};">${escapeHtml(footer.why)}<br><a href="${escapeHtml(unsubscribeUrl)}" class="nb-muted" style="color:${c.muted};text-decoration:underline;">${escapeHtml(footer.unsubscribe)}</a></p>`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+/**
+ * Önce alan adı ve bastırma kontrolü çağırandadır; burada pazarlama kapısı, gönderim ve email_outbox kaydı vardır (tür `feature_announcement`).
+ * Başlıklar: List-Unsubscribe (+ NEWSLETTER_API_URL varsa RFC 8058 tek tık). Dönüş: { delivered, messageId }.
+ */
+export async function sendFeatureAnnouncementMail({ userId, to, lang, key }) {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret) throw Object.assign(new Error("unsubscribe secret missing"), { code: "UNSUBSCRIBE_NOT_CONFIGURED" });
+  const kind = "feature_announcement";
+  const unsubscribeUrl = newsletterUnsubscribeUrl(PANEL, to, secret);
+  const mail = featureAnnouncementTemplate({ lang: await recipientMailLang(to, lang), key, unsubscribeUrl });
+  if (await marketingMailBlocked(kind, to, { userId })) return { delivered: false, suppressed: true };
+  if (undelivered(kind, to, { userId })) return { delivered: false };
+  const oneClickBase = (process.env.NEWSLETTER_API_URL || "").replace(/\/+$/, "");
+  const oneClick = oneClickBase
+    ? `${oneClickBase}/newsletter/unsubscribe?${new URLSearchParams({ e: newsletterNormalizeEmail(to), t: newsletterUnsubscribeToken(to, secret) })}`
+    : null;
+  const info = await sendTracked(kind, {
+    ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html,
+    headers: oneClick ? { "List-Unsubscribe": `<${oneClick}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } : { "List-Unsubscribe": `<${unsubscribeUrl}>` },
+  }, { userId });
+  console.log(`[mail] feature announcement → ${maskRecipient(to)} (${info?.messageId ?? "-"})`);
+  return { delivered: true, messageId: info?.messageId ?? null };
 }

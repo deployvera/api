@@ -12,6 +12,7 @@ const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_
 
 const calls = [];
 const offerMails = [];
+const announceMails = [];
 let offerFailUser = null;
 let offerRejectAll = false;
 let offerOutcome = null; // sonraki gönderimlerin sonucu ("suppressed" vb.); null = "sent"
@@ -28,6 +29,7 @@ const actions = {
     if (offerOutcome) return offerOutcome;
     return { outcome: "sent", messageId: `<${args.userId}@mail.test>`, subject: `S-${args.lang}-${args.project}` };
   },
+  sendFeatureAnnouncementMail: async (args) => { announceMails.push(args); return "sent"; },
   buildStatus: async (_app, buildId) => (buildId === "bld-running" ? "in_progress" : buildId === "bld-done" ? "finished" : null),
 };
 const data = createRealData({ sql: owner, actions, log: () => {} });
@@ -397,6 +399,67 @@ try {
   assert.equal(await refusal(() => data.send_upgrade_offer({ user_ids: [ffl.id], stage: "followup" })), "ACTION_NOT_POSSIBLE");
   await owner`DELETE FROM newsletter_opt_outs WHERE email LIKE 'offer-fopt-%'`;
 
+  // 13) send_error_tracking_announcement: kitle (ücretli + canlı deneme; ücretsiz/süresi dolmuş deneme/askı/çıkış/doğrulanmamış/duyurulmuş dışlanır),
+  //     kullanıcı başına tek posta, tekilleştirme, yeniden çalıştırma güvenli, adres sızıntısı yok
+  await owner`UPDATE admin_mcp_approvals SET status = 'denied' WHERE status = 'pending'`;
+  const mka = async (tag, { unit = 10, plan = "container-basic", trial = false, endsAt = null, userStatus = "ACTIVE", verified = true } = {}) => {
+    const email = `ann-${tag}-${crypto.randomUUID()}@example.test`;
+    const [u] = await owner`INSERT INTO users (email, password, name, country, role, status, email_verified)
+      VALUES (${email}, 'x', ${`N${tag}`}, 'Germany', 'user', ${userStatus}, ${verified}) RETURNING id`;
+    created.users.push(u.id);
+    const [sv] = await owner`INSERT INTO services(user_id, plan_id, unit_price, status, app_quota, is_trial, period_ends_at)
+      VALUES (${u.id}, ${plan}, ${unit}, 'ACTIVE', 1, ${trial}, ${endsAt}) RETURNING id`;
+    return { id: u.id, email, serviceId: sv.id };
+  };
+  const day = 86400000;
+  const annPaid = await mka("paid");
+  await owner`INSERT INTO services(user_id, plan_id, unit_price, status, app_quota) VALUES (${annPaid.id}, 'container-basic', 10, 'ACTIVE', 1)`; // ikinci hizmet: yine tek posta
+  const annTrial = await mka("trial", { unit: 0, trial: true, endsAt: new Date(Date.now() + 5 * day) });
+  const annExpired = await mka("expired", { unit: 0, trial: true, endsAt: new Date(Date.now() - day) });
+  const annFree = await mka("free", { unit: 0, plan: "container-free" });
+  const annSusp = await mka("susp", { userStatus: "SUSPENDED" });
+  const annOpt = await mka("opt");
+  await owner`INSERT INTO newsletter_opt_outs (email) VALUES (${annOpt.email.toLowerCase()})`;
+  const annUnver = await mka("unver", { verified: false });
+  const annDone = await mka("done");
+  await owner`INSERT INTO feature_announcements (user_id, key) VALUES (${annDone.id}, 'error-tracking-2026-12')`;
+  const wantIn = [annPaid.id, annTrial.id];
+  const wantOut = [annExpired.id, annFree.id, annSusp.id, annOpt.id, annUnver.id, annDone.id];
+
+  const n1 = await data.send_error_tracking_announcement({});
+  assert.equal(n1.status, "approval_required");
+  assert.ok(!JSON.stringify(n1).includes("@"), "adres yok");
+  const [annShown] = await sqlApp`SELECT * FROM admin_mcp_approval_get(${n1.approval_id}, ${adminId})`;
+  assert.match(annShown.target_id, /^error-tracking-announcement:[0-9a-f]{16}$/);
+  for (const id of wantIn) assert.ok(annShown.payload.user_ids.includes(id), "uygun kullanıcı kitlede");
+  for (const id of wantOut) assert.ok(!annShown.payload.user_ids.includes(id), "uygun olmayan kullanıcı kitlede değil");
+  assert.equal(annShown.payload.user_ids.filter((id) => id === annPaid.id).length, 1, "birden çok hizmet = tek satır");
+  assert.equal(annShown.payload.display.count, annShown.payload.user_ids.length);
+  assert.ok(annShown.payload.display.recipients.every((r) => /^.{0,2}\*\*\*@/.test(r.masked)));
+  assert.deepEqual(Object.keys(annShown.payload.display.preview).sort(), ["de", "en", "fr", "tr", "zh"]);
+  assert.equal(await approve(n1.approval_id, adminId), "approved");
+  await owner`INSERT INTO newsletter_opt_outs (email) VALUES (${annTrial.email.toLowerCase()})`;
+  assert.equal(nRes.status, "executed");
+  assert.ok(!JSON.stringify(nRes).includes("@"));
+  const mine = (id) => announceMails.filter((m) => m.userId === id);
+  assert.equal(mine(annPaid.id).length, 1, "kullanıcı başına tek posta");
+  assert.equal(mine(annTrial.id).length, 0, "onaydan sonra çıkış yapan atlanır");
+  for (const id of wantOut) assert.equal(mine(id).length, 0);
+  assert.equal(mine(annPaid.id)[0].key, "error-tracking-2026-12");
+  assert.equal((await owner`SELECT count(*)::int AS n FROM feature_announcements WHERE user_id = ${annPaid.id}`)[0].n, 1);
+  assert.equal(annAudit.target_type, "feature_announcement");
+  assert.ok(!JSON.stringify(annAudit.detail).includes("@"));
+  // Yeniden çalıştırma: duyurulan tekrar gitmez
+  const annBefore = announceMails.length;
+  const n2 = await data.send_error_tracking_announcement({}).catch((e) => e);
+  if (n2.status === "approval_required") {
+    await approve(n2.approval_id, adminId);
+    await data.send_error_tracking_announcement({ approval_id: n2.approval_id });
+  } else assert.equal(n2.code, "ACTION_NOT_POSSIBLE");
+  assert.equal(mine(annPaid.id).length, 1, "ikinci çalıştırma aynı kişiye posta bırakmaz");
+  assert.ok(announceMails.length >= annBefore);
+  await owner`DELETE FROM newsletter_opt_outs WHERE email LIKE 'ann-%'`;
+
   // Sabit CHECK listesi yeni eylemi kabul eder, bilinmeyeni etmez
   await assert.rejects(() => owner`INSERT INTO admin_mcp_approvals (id, action, target_id, payload_hash, summary, expires_at)
     VALUES (${`apr_admin_${"x".repeat(24)}`}, 'drop_db', 't', ${"0".repeat(64)}, 's', now())`, /admin_mcp_approvals_action_check/);
@@ -407,6 +470,7 @@ try {
   process.exitCode = 1;
 } finally {
   await owner`DELETE FROM abuse_signal_events WHERE rule_code = 'TEST_RULE'`;
+  await owner`DELETE FROM newsletter_opt_outs WHERE email LIKE 'offer-optout-%' OR email LIKE 'ann-%'`;
   await owner`DELETE FROM admin_mcp_approvals`;
   await owner`DELETE FROM admin_audit WHERE admin_id = ANY(${created.users})`;
   await owner`DELETE FROM users WHERE id = ANY(${created.users})`;
