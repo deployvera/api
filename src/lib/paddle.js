@@ -177,6 +177,7 @@ export function amountFromLowestDenomination(rawAmount, currencyCode = "USD") {
   return Math.round((num / divisor) * 100) / 100;
 }
 
+async function paddleRequest(path, { method = "GET", body, env = process.env, fetchImpl = fetch, raw = false } = {}) {
   const apiKey = String(env.PADDLE_API_KEY ?? "").trim();
   if (!apiKey) {
     throw new PaddleError("PADDLE_NOT_CONFIGURED", "PADDLE_API_KEY tanımlı değil");
@@ -205,12 +206,27 @@ export function amountFromLowestDenomination(rawAmount, currencyCode = "USD") {
         { status: response.status, code: payload?.error?.code },
       );
     }
+    return raw ? payload : (payload?.data ?? payload);
   } catch (error) {
     if (error instanceof PaddleError) throw error;
     throw new PaddleError("PADDLE_UNAVAILABLE", error?.message || "Paddle API erişilemiyor");
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ */
+  let after = null;
+  let total = 0;
+  for (let page = 0; page < maxPages; page += 1) {
+    if (after) query.set("after", after);
+    const data = Array.isArray(payload?.data) ? payload.data : [];
+    if (data.length) { await onPage(data); total += data.length; }
+    after = data.length ? data[data.length - 1]?.id ?? null : null;
+    if (!payload?.meta?.pagination?.has_more || !after) break;
+  }
+  return total;
 }
 
 export async function getDiscount(discountId, options = {}) {

@@ -2244,12 +2244,7 @@ router.get("/password-policy", requireAuth, async (req, res) => {
       status: "ok",
       ...policy,
       maxAgeDays: PASSWORD_MAX_AGE_DAYS,
-      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
-      permanent: internalMode(),
-      minLength: await minLengthForUser(req.user.id),
-    });
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
@@ -2259,8 +2254,11 @@ router.get("/password-policy", requireAuth, async (req, res) => {
 });
 
   try {
+    res.json({
     });
   }
+});
+
 });
 
   }
@@ -4830,6 +4828,14 @@ function scheduleBillingCron() {
   setInterval(run, BILLING_CRON_INTERVAL_MS);
 }
 
+/** Paddle işlem senkronu: açılışta ve 6 saatte bir (webhook kaçırırsa komisyon/net kazanç buradan tamamlanır). */
+const PADDLE_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
+function schedulePaddleTransactionSync() {
+  }).catch((error) => console.warn(`[paddle] işlem senkronu başarısız: ${error?.code ?? error?.name}`));
+  setTimeout(run, 30_000).unref();
+  setInterval(run, PADDLE_SYNC_INTERVAL_MS).unref();
+}
+
 function scheduleJourneyPruning() {
   const run = () => Promise.all([pruneProductJourney(), pruneBehaviorEvents()]).catch((error) =>
     console.warn(`[journey] eski olaylar temizlenemedi: ${error.message}`));
@@ -5176,6 +5182,7 @@ router.post("/feedback/dismiss", requireAuth, async (req, res) => {
   }
 });
 
+  try {
   } catch (error) {
   }
 });
@@ -5204,6 +5211,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
     }),
   });
   scheduleBillingCron();
+  schedulePaddleTransactionSync();
   scheduleJourneyPruning();
   scheduleAdminReportWarmup();
   scheduleCriticalSecurityMail();

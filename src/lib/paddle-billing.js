@@ -578,6 +578,11 @@ export async function processPaddleWebhook(
         )
       `;
       invalidatePaddleFounderCache();
+      // Paddle gerçektir: komisyon, net kazanç ve fatura numarası işlem kaydına yazılır. Hata ödemeyi bozmaz;
+      // günlük senkron eksiği tamamlar.
+      await recordPaddleTransaction(data, { db, isSandbox }).catch((err) => {
+        logger.warn(`[paddle] işlem kaydı yazılamadı: ${err?.message ?? err}`);
+      });
       if (
         !isSandbox
         && outcome?.newly_paid
