@@ -88,6 +88,8 @@ export async function searchDomains(userId, query, requestedCurrency) {
       availability = await registrar.checkAvailability(plan.names);
     } catch (error) {
       if (error instanceof RegistrarError) {
+        // Neden görünür olsun: kullanıcıya genel mesaj gider, günlüğe yalnız hata kodu ve HTTP durumu yazılır (kimlik/kişi verisi yok).
+        console.error(`[domains] arama kayıt sağlayıcıda başarısız: ${error.code ?? "RegistrarError"}${error.status ? ` http=${error.status}` : ""}`);
         throw new DomainRegistrationError("DOMAIN_REGISTRAR_UNAVAILABLE", "Alan adı sorgusu şu anda yapılamıyor");
       }
       throw error;
