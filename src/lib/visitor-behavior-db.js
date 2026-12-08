@@ -5,6 +5,9 @@ import { behaviorReportQuery } from "./report-query.js";
 export async function recordBehaviorBatch(input) {
   const events = validateBehaviorBatch(input);
   if (!events.length) return 0;
+  // postgres.js jsonb parametresini kendisi serileştirir: JSON.stringify(...)::jsonb çift kodlanıp fonksiyonda
+  // jsonb_typeof='string' olur ve satır yazılmadan 0 döner (olaylar hiç kaydedilmezdi). sql.json düz diziyi gönderir.
+  const [row] = await sql`SELECT behavior_record_events(${sql.json(events)}) AS n`;
   return row.n;
 }
 

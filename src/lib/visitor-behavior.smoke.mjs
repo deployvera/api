@@ -45,3 +45,12 @@ assert.doesNotMatch(dbSrc, /FROM\s+(product_journey_events|visitor_behavior_even
 assert.match(m176, /'firstDeploys'/);
 assert.match(m176, /GRANT EXECUTE ON FUNCTION behavior_admin_report\(uuid, timestamptz, text, text\) TO hosting_app/);
 console.log("✓ behavior report reads only through the SECURITY DEFINER function");
+
+{
+  // Regresyon: JSON.stringify(...)::jsonb çift kodlanır; davranış olayları hiç yazılmıyordu.
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("./visitor-behavior-db.js", import.meta.url), "utf8");
+  assert.ok(/behavior_record_events\(\$\{sql\.json\(events\)\}\)/.test(source), "olaylar sql.json ile gönderilir");
+  assert.ok(!/JSON\.stringify\(events\)\}::jsonb/.test(source), "JSON.stringify(...)::jsonb kullanılmaz (çift kodlama)");
+  console.log("✓ davranış olayları jsonb olarak çift kodlanmadan gönderilir");
+}
