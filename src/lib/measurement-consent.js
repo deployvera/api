@@ -1,5 +1,6 @@
 import {legalPolicies} from "./legal-acceptance.js";
 import {withUser} from './db-context.js';
+export const MEASUREMENT_POLICY_VERSION='measurement-2026-12-08';
 export const validMeasurementChoice=value=>['accepted','necessary','rejected'].includes(value);
 export async function saveMeasurementConsent(userId,choice){
  if(!validMeasurementChoice(choice))throw new TypeError('Invalid measurement choice');

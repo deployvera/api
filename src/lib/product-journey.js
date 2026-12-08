@@ -9,6 +9,8 @@ export const PRODUCT_JOURNEY_STEPS = Object.freeze([
   "plan_selection", "service_creation", "invoice", "payment",
   "source_connection", "repository_selection", "deployment_setup",
   "deployment_creation", "build_start", "first_live_deploy", "return_visit",
+  // 2026-12-08: para ve sürtünme anları (ürün içi tepki ölçümü). Yalnız bu sürümden sonraki rızada kaydedilir.
+  "upgrade_prompt", "limit_warning", "checkout", "cancellation", "friction",
 ]);
 
 export const PRODUCT_JOURNEY_STATES = Object.freeze([

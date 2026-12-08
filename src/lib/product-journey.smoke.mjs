@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { PRODUCT_JOURNEY_STEPS, validateJourneyEvent } from "./product-journey.js";
 
+assert.equal(PRODUCT_JOURNEY_STEPS.length, 25);
+assert.equal(new Set(PRODUCT_JOURNEY_STEPS).size, 25);
 const valid = {
+  consent: true, policyVersion:"measurement-2026-12-08",
   id: "11111111-1111-4111-8111-111111111111",
   sessionId: "22222222-2222-4222-8222-222222222222",
   step: "deployment_creation",

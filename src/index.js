@@ -2237,7 +2237,6 @@ router.use("/assistant", makeVeyraAskRouter({
   tokens: makeInternalTokenProvider({ store: assistantTokenStore }),
 }));
 
-/** Şifre politikası durumu ve kullanıcı tercihi. */
   } catch (error) {
   }
 });
@@ -3366,6 +3365,7 @@ router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock,
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     }
+    recordServerJourney(req.user.id, "cancellation");
     res.json({ status: "Service cancelled", service });
   } catch (error) {
     res.status(500).json({ status: "Error cancelling service", error: error.message });

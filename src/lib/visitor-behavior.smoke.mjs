@@ -3,6 +3,7 @@ import { validateBehaviorBatch, behaviorEnabled, cleanPath } from "./visitor-beh
 
 const s = "22222222-2222-4222-8222-222222222222";
 const id = (n) => `11111111-1111-4111-8111-11111111111${n}`;
+const base = { consent: true, policyVersion: "measurement-2026-12-08", sessionId: s };
 
 const rows = validateBehaviorBatch({ ...base, events: [
   { id: id(1), type: "page_view", path: "/tr?utm=x", device: "mobile", returning: true, source: "google", medium: "organic", lang: "tr" },
