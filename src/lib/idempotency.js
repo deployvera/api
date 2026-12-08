@@ -73,6 +73,7 @@ export async function completeIdempotencyRequest(userId, claim, status, body, fa
     UPDATE idempotency_requests
     SET state = ${failed ? "FAILED" : "COMPLETED"},
         response_status = ${status},
+        response_body = ${JSON.stringify(body)}::text::jsonb,
         updated_at = NOW(),
         expires_at = NOW() + (${RETENTION_DAYS} * INTERVAL '1 day')
     WHERE user_id = ${userId}

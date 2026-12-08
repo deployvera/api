@@ -1519,6 +1519,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
             assigned_memory_mb = ${targetShare.memoryMb}, assigned_disk_gb = ${targetShare.diskGb},
             resource_move_source_service_id = ${sourceService.id},
             resource_move_source_environment_uuid = ${sourceEnvironmentUuid},
+            resource_move_dependencies = ${JSON.stringify(dependencyMoves)}::text::jsonb,
             resource_move_expires_at = NOW() + INTERVAL '20 minutes',
             resource_move_verified_at = NULL, resource_move_job_uuid = NULL,
             resource_move_requires_host_proof = ${targetShare.resourcePool},
@@ -3114,7 +3115,9 @@ export async function syncStatus(userId, deploymentId) {
   // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
   if (!isService) void captureTerminalBuilds(deployment, list);
   if (!isService && latest) await withUser(userId, tx => tx`
+    UPDATE deployments SET latest_build = ${JSON.stringify(evidence.attempt)}::text::jsonb,
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
+    WHERE id = ${deploymentId} AND (latest_build IS DISTINCT FROM ${JSON.stringify(evidence.attempt)}::text::jsonb
       OR (${evidence.publishedAt}::timestamptz IS NOT NULL AND last_deployed_at IS DISTINCT FROM ${evidence.publishedAt}::timestamptz))
   `);
 

@@ -240,6 +240,7 @@ async function actionProofGate(req, res, next) {
   await sql`
     SELECT admin_log(
       ${req.admin.id}, ${action}, ${targetType ?? null}, ${targetId ?? null},
+      ${detail ? JSON.stringify(detail) : null}::text::jsonb, ${clientIp(req)}
     )
   `;
   // Hukuki arşiv: dağıtım/hizmet/hesap durumu işlemleri 1 yıllık zincirli kayda da yansır.

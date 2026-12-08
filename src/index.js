@@ -2242,8 +2242,6 @@ router.get("/password-policy", requireAuth, async (req, res) => {
     const policy = await passwordPolicy(req.user.id);
     res.json({
       status: "ok",
-      ...policy,
-      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
   } catch (error) {
   }
 });
@@ -4955,6 +4953,7 @@ function scheduleInternalAccountExpiry() {
           stopDeployments: stopAllForService,
           stopDatabases: stopAllManagedDatabasesForService,
           stopAccountDeployments: stopAllForAccount,
+          audit: (adminId, action, targetId, detail) => sql`SELECT admin_log(${adminId}::uuid, ${action}, ${"user"}, ${targetId}, ${JSON.stringify(detail)}::text::jsonb, ${null})`,
         });
         if (result.checked) console.info(`[internal-accounts] süre dolum: kontrol=${result.checked} durdurulan=${result.stopped} hata=${result.failed}`);
       });

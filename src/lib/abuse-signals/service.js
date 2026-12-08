@@ -19,6 +19,7 @@ async function defaultDeps() {
     },
     record: async (e) => {
       const [row] = await sql`SELECT * FROM abuse_signal_record(${e.kind}, ${e.ruleCode}, ${e.level}, ${e.weight}, ${e.classification},
+        ${e.action}, ${e.userId ?? null}::uuid, ${e.deploymentId ?? null}::uuid, ${JSON.stringify(e.evidence || {})}::text::jsonb)`;
       return { id: row?.event_id ?? null, inserted: Boolean(row?.inserted) };
     },
     quarantineProject: async ({ userId, deployment }) => {

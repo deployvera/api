@@ -29,6 +29,7 @@ export async function onPaymentFailed({ userId, ip, cardRef = null }) {
     const verdict = await recordPaymentFailure({ redis, userId, ip, cardRef });
     if (verdict.block) {
       await sql`SELECT * FROM abuse_signal_record('PAYMENT', 'CARD_TESTING', 'quarantine', 80, 'UNDETERMINED', 'PAYMENT_TEMP_BLOCK',
+        ${userId ?? null}::uuid, NULL, ${JSON.stringify({ reasons: verdict.reasons })}::text::jsonb)`;
     }
     return verdict;
   } catch { return null; }
@@ -44,6 +45,7 @@ export async function onSignup({ userId, email, ip }) {
       await sql`SELECT * FROM abuse_signal_record('SIGNUP', ${verdict.restrictFreePlan ? "MULTI_ACCOUNT_FREE_ABUSE" : "SIGNUP_WEAK_SIGNAL"},
         ${verdict.level}, ${verdict.restrictFreePlan ? 65 : 30}, 'UNDETERMINED',
         ${verdict.restrictFreePlan ? "FREE_PLAN_RESTRICTED" : "WARN_ONLY"}, ${userId}::uuid, NULL,
+        ${JSON.stringify({ reasons: verdict.reasons })}::text::jsonb)`;
     }
     return verdict;
   } catch { return null; }
