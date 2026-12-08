@@ -53,6 +53,7 @@ tıklamada yeniden ticket almayı da beraberinde getirir.
 | Değişken | Açıklama |
 | --- | --- |
 | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` | host-api ile **AYNI** Redis. Bilet oradan çözülüyor — farklı bir Redis'e bağlarsanız hiçbir bilet çözülmez. |
+| `ADMINER_ALLOW_HTTP_ORIGINS` | İsteğe bağlı, yalnız şirket içi (LAN) kurulum: virgülle ayrılmış, TAM düz-http origin listesi (ör. `http://db.192.168.10.47.sslip.io`). Boşsa yalnız https kabul edilir ve oturum çerezi her zaman `Secure`. Doluyken yalnız bu origin'lerden gelen (proxy'nin `X-Forwarded-Proto: http` ilettiği) istekte çerez `Secure` olmaz. |
 | `DB_ADMIN_SESSION_TTL_SECONDS` | `launch.php` sonrası Adminer'da gezinilebilecek pencere (sn). Varsayılan 1800. |
 | `ADMINER_PUBLIC_ORIGIN` | Tarayıcı POST istekleri için izinli HTTPS origin'i (varsayılan `https://db.deployvera.com`). Proxy'nin ilettiği `Host` yerine sabit bu origin doğrulanır. |
 
@@ -62,6 +63,7 @@ Ayrıca host-api tarafında (`.env`):
 | --- | --- |
 | `ADMINER_URL` | Bu konteynerin herkese açık adresi (ör. `https://db.deployvera.com`). Boşsa `POST /database-connections/:id/session` 503 `ADMINER_NOT_CONFIGURED` döner. |
 | `DB_ADMIN_TICKET_TTL_SECONDS` | Biletin Redis'te ne kadar süre geçerli kalacağı (sn). Varsayılan 45 — kullanıcı tıkladıktan hemen sonra tüketilir, uzun tutmaya gerek yok. |
+| `ADMINER_INTERNAL_URL` | İsteğe bağlı, yalnız şirket içi kurulum: düz http panelinden (`Origin: http://…`) gelen isteklerde tüm araçlar için bu iç adres verilir; https panel `ADMINER_URL`'yi kullanır. |
 | `PHPMYADMIN_URL`, `REDIS_ADMIN_URL` | İsteğe bağlı; boşsa `ADMINER_URL` kullanılır (aynı konteyner). |
 
 ## Ağ/Coolify yerleşimi

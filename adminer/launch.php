@@ -16,6 +16,8 @@ header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
 header("Content-Security-Policy: default-src 'none'; form-action 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+require_once __DIR__ . '/origin-guard.php';
+session_set_cookie_params(['secure' => adminer_session_cookie_secure(), 'httponly' => true, 'samesite' => 'Lax']);
 session_start();
 
 function fail(string $message): never {

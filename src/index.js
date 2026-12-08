@@ -261,6 +261,7 @@ import {
   dumpManagedDatabase,
   restoreManagedDatabase,
 } from "./lib/managed-databases.js";
+import { databaseAdminBase } from "./lib/db-admin-url.js";
 import { databaseSessionTool } from "./lib/managed-database.js";
 
 dotenv.config();
@@ -2213,19 +2214,86 @@ router.post(
       });
       res.json({
         status: "ok", mfaRequired: state.enabled, reusable: scope.reusable, ...grant,
+        ...(adminUnlock ? { adminUnlock } : {}),
       });
     } catch (error) {
+      if (error instanceof mfa.MfaError || error instanceof ResetError) {
+        return res.status(400).json({ status: error.message, code: error.code });
       }
+      console.error("[auth] hesap yeniden doğrulaması başarısız:", error);
+      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
     }
   },
 );
 
+async function requireAccountReauth(req, res, next) {
+  // Kişisel erişim anahtarı (PAT) etkileşimsizdir: kapsamı, oturum açıkken kullanıcı
+  // tarafından bilinçli verilmiştir ve izin listesiyle sınırlıdır. Yeniden doğrulama
+  // (parola/MFA) başlığı ajanlar için üretilemez; yönetici hesapları zaten
+  // requirePrivilegedAccountUnlock ile ayrıca kilitlidir.
+  if (req.pat) return next();
   try {
+    const scope = admin.actionScope(req);
+    const sensitiveReadPath = canonicalSensitiveReadScope(scope.method, scope.path);
+    const accepted = sensitiveReadPath
+      ? await mfa.checkAccountReadReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          sensitiveReadPath,
+        )
+      : await mfa.consumeAccountReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          scope.path,
+        );
+    if (accepted) return next();
+    return res.status(401).json({
+      status: "Recent account verification required",
+      code: "ACCOUNT_REAUTH_REQUIRED",
+    });
   } catch (error) {
+    console.error("[auth] hesap onayı doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
   }
+}
+
+// Asistan jetonu yönetimi: oturum + tek kullanımlık hesap yeniden doğrulaması.
+router.use("/assistant-tokens", makeAssistantTokenRouter({
+  store: assistantTokenStore,
+  requireAuth,
+  requireAccountReauth,
+  readLimiter: rateLimit({ name: "assistant-token-read", max: 30, windowSeconds: 600, keyFrom: (req) => req.user.id }),
+  writeLimiter: rateLimit({ name: "assistant-token-write", max: 20, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
+}));
+
+// Veyra "ask" proxy'si: oturum + Origin politikası bu yolda da geçerli (genel CORS ara katmanı). Kapalıyken yalnız 503/{enabled:false}.
+router.use("/assistant", makeVeyraAskRouter({
+  config: veyraConfig,
+  requireAuth,
+  limiters: buildVeyraLimiters(rateLimit),
+  streamGate: makeStreamGate({ redis: redisClient, ttlMs: VEYRA_TIMEOUT_MS + 30_000 }),
+  tokens: makeInternalTokenProvider({ store: assistantTokenStore }),
+}));
 
   try {
   } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+
+});
+
+/**
+ */
   }
 });
 
@@ -2236,31 +2304,22 @@ router.post(
 
   try {
     });
-  }
-});
-
-  }
-  try {
   } catch (error) {
   }
 });
 
+});
+
   try {
-    });
-  } catch (error) {
+});
+
+  try {
+});
+
+  try {
+});
+
   }
-});
-
-
-
-
-
-});
-
-  try {
-});
-
-  try {
 });
 
 
@@ -3064,6 +3123,7 @@ router.get("/services/:id/database-connections", requireAuth, async (req, res) =
 router.post("/database-connections/:id/session", requireAuth, requireAccountReauth, async (req, res) => {
   try {
     const { ticket, expiresInSeconds } = await issueDatabaseSession(resourceUserId(req), req.params.id);
+    const base = databaseAdminBase(req);
     if (!base) {
       return res.status(503).json({
         status: "Database admin panel not configured",
@@ -3222,6 +3282,7 @@ router.post(
   async (req, res) => {
     try {
       const { ticket, expiresInSeconds } = await issueManagedMongoSession(resourceUserId(req), req.params.id);
+      const base = databaseAdminBase(req, "MONGO_ADMIN_URL");
       if (!base) return res.status(503).json({ status: "Mongo admin panel not configured", code: "ADMINER_NOT_CONFIGURED" });
       res.json({ status: "ok", url: `${base}/mongo/?ticket=${encodeURIComponent(ticket)}`, expiresInSeconds });
     } catch (error) { managedDatabaseErrorResponse(res, error); }
@@ -3235,6 +3296,7 @@ router.post(
     res.set("Cache-Control", "no-store");
     try {
       const { ticket, expiresInSeconds } = await issueManagedRedisSession(resourceUserId(req), req.params.id);
+      const base = databaseAdminBase(req, "REDIS_ADMIN_URL");
       if (!base) return res.status(503).json({ status: "Redis admin panel not configured", code: "ADMINER_NOT_CONFIGURED" });
       res.json({ status: "ok", url: `${base}/redis/?ticket=${encodeURIComponent(ticket)}`, expiresInSeconds });
     } catch (error) { managedDatabaseErrorResponse(res, error); }
@@ -3259,6 +3321,7 @@ router.post(
     }
     try {
       const { ticket, expiresInSeconds } = await issueManagedDatabaseSession(resourceUserId(req), req.params.id, tool);
+      const base = databaseAdminBase(req, tool === "phpmyadmin" ? "PHPMYADMIN_URL" : "");
       if (!base) {
         return res.status(503).json({
           status: "Database admin panel not configured",
