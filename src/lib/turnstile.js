@@ -32,9 +32,12 @@ export async function verifyTurnstile(token, ip, { env = process.env, fetchImpl 
 }
 
 /** Express ara katmanı: gövdedeki `turnstileToken` alanını doğrular; hata 400 CAPTCHA_FAILED. */
+export function requireTurnstile({ ipFrom, verify = verifyTurnstile, onFail = null } = {}) {
   return async (req, res, next) => {
     const result = await verify(req.body?.turnstileToken, ipFrom ? ipFrom(req) : undefined);
     if (result.ok) return next();
+    // Yan kanal bildirimi (GlitchTip); yanıtı etkilemez, hata yutulur.
+    try { onFail?.(req, result.reason || "REJECTED"); } catch { /* yut */ }
     return res.status(400).json({ status: "Captcha verification failed", code: "CAPTCHA_FAILED" });
   };
 }
