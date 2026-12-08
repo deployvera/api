@@ -175,7 +175,24 @@ export function createGlitchTipClient({ adminUrl, botToken, fetchImpl = globalTh
       if (!key.public) throw new GlitchTipError("bad_response");
       return key;
     },
+    /** Yalnız ad ve hız sınırı (GlitchTip anahtar güncellemesi isActive alanını yok sayar; askıya alma proje kısıtıyla yapılır). */
+    async updateKey(org, project, keyId, { name, rateLimit }) {
+      const { data } = await call("PUT", `/api/0/projects/${enc(org)}/${enc(project)}/keys/${enc(keyId)}/`, { name, rateLimit });
       return parseKey(data);
+    },
+    /**
+     * Proje olay kısıtı: 100 = tüm olaylar reddedilir (askıya alma), 0 = tümü kabul edilir (devam).
+     * PUT ad gerektirdiği için önce projenin mevcut adı okunur; yanıt farklı bir değer yansıtıyorsa hata.
+     */
+    async setProjectThrottle(org, project, rate) {
+      if (!Number.isInteger(rate) || rate < 0 || rate > 100) throw new GlitchTipError("bad_response");
+      const path = `/api/0/projects/${enc(org)}/${enc(project)}/`;
+      const { data: current } = await call("GET", path);
+      const name = str(pick(current, "name"), 200);
+      if (!name) throw new GlitchTipError("bad_response");
+      const { data } = await call("PUT", path, { name, eventThrottleRate: rate });
+      const seen = pick(data, "eventThrottleRate", "event_throttle_rate");
+      if (seen !== undefined && seen !== null && Number(seen) !== rate) throw new GlitchTipError("upstream", 200);
     },
     async createAlert(org, project, { name, timespanMinutes = 1, quantity = 1, url }) {
       await call("POST", `/api/0/projects/${enc(org)}/${enc(project)}/alerts/`, {

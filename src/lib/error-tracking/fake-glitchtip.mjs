@@ -60,6 +60,16 @@ export async function startFakeGlitchTip({ token = "bot-token-for-tests", defaul
         org.projects.set(slug, project);
         return send(res, 201, { id: project.id, slug, name: body.name });
       }
+      if ((m = path.match(/^\/api\/0\/projects\/([^/]+)\/([^/]+)\/$/)) && (req.method === "GET" || req.method === "PUT")) {
+        const p = findProject(m[1], m[2]);
+        if (!p) return send(res, 404, {});
+        if (req.method === "PUT") {
+          if (!body?.name) return send(res, 400, { name: ["required"] });
+          p.name = body.name;
+          if (body.eventThrottleRate !== undefined) p.eventThrottleRate = body.eventThrottleRate;
+        }
+        return send(res, 200, { id: p.id, slug: p.slug, name: p.name, platform: p.platform, eventThrottleRate: p.eventThrottleRate });
+      }
       if ((m = path.match(/^\/api\/0\/projects\/([^/]+)\/([^/]+)\/keys\/(?:([^/]+)\/)?$/))) {
         const p = findProject(m[1], m[2]);
         if (!p) return send(res, 404, {});

@@ -328,15 +328,20 @@ console.log("✓ webhook: token, sel koruması, kiracı eşleşmesi, hata yutma"
 // ---- yaşam döngüsü uzlaştırması
 const recon = () => reconcileErrorTracking({ client, store, logger, now: () => new Date(RECON_NOW) });
 let RECON_NOW = "2026-12-08T12:00:00Z";
+const throttleOf = (s) => { const row = store.rows.get(s.id); return fake.findProject(row.org_slug, row.project_slug).eventThrottleRate; };
 // deneme bitti
 TRIAL.period_ends_at = "2026-12-01T00:00:00Z";
+fake.state.failures.push({ match: /PUT \/api\/0\/projects\/[^/]+\/[^/]+\/$/, status: 500, times: 1 });
 let st = await recon();
+assert.equal(st.failed, 1); assert.equal((await store.get(TRIAL.id)).status, "active", "GlitchTip başarısızsa durum değişmez"); assert.equal(throttleOf(TRIAL), 0);
 st = await recon();
+assert.equal((await store.get(TRIAL.id)).status, "suspended"); assert.equal(throttleOf(TRIAL), 100, "proje kısıtı %100: askıdaki projeye ingest reddedilir");
 assert.ok(fake.state.orgs.has((await store.get(TRIAL.id)).org_slug), "veri korunur");
 assert.equal((await store.get(SA.id)).status, "active", "uygun servise dokunulmaz");
 // yeniden uygun
 TRIAL.is_trial = false; TRIAL.unit_price = 7; TRIAL.period_ends_at = null;
 st = await recon();
+assert.equal((await store.get(TRIAL.id)).status, "active"); assert.equal(throttleOf(TRIAL), 0, "devam: kısıt 0");
 // ücretsiz plana düşme
 BASIC.plan_id = "container-free"; BASIC.unit_price = 0;
 await recon(); assert.equal((await store.get(BASIC.id)).status, "suspended");
@@ -352,13 +357,17 @@ await recon(); assert.ok(!fake.state.orgs.has(basicOrg) && store.pending.size ==
 // servis sonlandırıldı
 const saOrg = (await store.get(SA.id)).org_slug; SA.status = "TERMINATED";
 await recon(); assert.equal(await store.get(SA.id), null); assert.ok(!fake.state.orgs.has(saOrg));
+// kısıtı yansıtmayan (uygulamayan) 200 yanıtı: askıya alınmaz
 {
+    SB.status = "SUSPENDED";
   const sticky = createGlitchTipClient({ adminUrl: config.adminUrl, botToken: BOT, fetchImpl: async (u, o) => {
     const res = await fetch(u, o);
+    if (o.method === "PUT") { const j = await res.json(); return new Response(JSON.stringify({ ...j, eventThrottleRate: 0 }), { status: 200 }); }
     return res;
   } });
   RECON_NOW = new Date().toISOString();
   await reconcileErrorTracking({ client: sticky, store, logger, now: () => new Date(RECON_NOW) });
+  assert.equal((await store.get(SB.id)).status, "active", "kısıt doğrulanmadan askıya alınmaz");
   SB.status = "ACTIVE";
 }
 console.log("✓ yaşam döngüsü: askı, yeniden etkinleştirme, 30 gün silme, kuyruk, sonlandırma");

@@ -94,9 +94,11 @@ try {
   assert.equal(st.suspended, 1, JSON.stringify(st));
   const rowT = await runtime.store.get(trialSvc.serviceId);
   assert.equal(rowT.status, "suspended"); assert.ok(rowT.suspended_at);
+  assert.equal(fake.findProject(rowT.org_slug, rowT.project_slug).eventThrottleRate, 100, "askıda: proje %100 kısıtlı, ingest reddedilir");
   await owner`UPDATE services SET is_trial = false, unit_price = 7, period_ends_at = NULL WHERE id = ${trialSvc.serviceId}`;
   st = await runtime.reconcile(); assert.equal(st.resumed, 1);
   assert.equal((await runtime.store.get(trialSvc.serviceId)).status, "active");
+  assert.equal(fake.findProject(rowT.org_slug, rowT.project_slug).eventThrottleRate, 0);
   // 30 gün askıda → silinir
   await owner`UPDATE services SET plan_id = 'container-free', unit_price = 0 WHERE id = ${trialSvc.serviceId}`;
   await runtime.reconcile();
