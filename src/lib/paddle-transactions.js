@@ -1,5 +1,6 @@
 import sql from "../config/db.js";
 import {
+  amountFromLowestDenomination, isPaddleConfigured, listAdjustments, listCompletedTransactions, paddleEnvironment,
 } from "./paddle.js";
 
 /**
@@ -64,4 +65,68 @@ export async function syncPaddleTransactions({ db = sql, env = process.env, fetc
     }
   }, { env, fetchImpl });
   return summary;
+}
+
+/**
+ * Paddle iadesi/düzeltmesi → paddle_upsert_adjustment girdisi. Tutarlar pozitiftir (iade edilen miktar);
+ * komisyon/kazanç yoksa null bırakılır.
+ */
+export function mapAdjustment(data, { isSandbox = false } = {}) {
+  const totals = data?.totals ?? {};
+  const payout = data?.payout_totals ?? {};
+  const currency = String(data?.currency_code || totals.currency_code || "USD").toUpperCase();
+  const money = (value, code = currency) => (value === null || value === undefined || value === "" ? null : amountFromLowestDenomination(value, code));
+  const payoutCurrency = payout.currency_code ? String(payout.currency_code).toUpperCase() : null;
+  return {
+    adjustment_id: String(data?.id || ""),
+    transaction_id: String(data?.transaction_id || ""),
+    action: String(data?.action || ""),
+    type: data?.type ?? null,
+    status: String(data?.status || ""),
+    reason: data?.reason ?? null,
+    currency,
+    subtotal: money(totals.subtotal) ?? 0,
+    tax: money(totals.tax) ?? 0,
+    total: money(totals.total) ?? 0,
+    fee: money(totals.fee),
+    earnings: money(totals.earnings),
+    payout_currency: payoutCurrency,
+    payout_earnings: payoutCurrency ? money(payout.earnings, payoutCurrency) : null,
+    created_at: data?.created_at ?? null,
+    is_sandbox: isSandbox,
+  };
+}
+
+/** Tek iadeyi yazar; 'refunded' (fatura kapandı) ya da 'recorded' döner. */
+export async function recordPaddleAdjustment(data, { db = sql, isSandbox = false } = {}) {
+  const mapped = mapAdjustment(data, { isSandbox });
+  const [row] = await db`SELECT paddle_upsert_adjustment(${JSON.stringify(mapped)}::text::jsonb) AS result`;
+  return row?.result ?? "recorded";
+}
+
+/** Paddle'daki tüm iadeleri yerel kayda çeker (idempotent). Tek iadedeki hata diğerlerini durdurmaz. */
+export async function syncPaddleAdjustments({ db = sql, env = process.env, fetchImpl = fetch, logger = console } = {}) {
+  if (!isPaddleConfigured(env)) return { skipped: true, fetched: 0, refunded: 0, recorded: 0, failed: 0 };
+  const isSandbox = paddleEnvironment(env) === "sandbox";
+  const summary = { skipped: false, fetched: 0, refunded: 0, recorded: 0, failed: 0 };
+  await listAdjustments(async (page) => {
+    for (const adjustment of page) {
+      summary.fetched += 1;
+      try {
+        const result = await recordPaddleAdjustment(adjustment, { db, isSandbox });
+        summary[result === "refunded" ? "refunded" : "recorded"] += 1;
+      } catch (error) {
+        summary.failed += 1;
+        logger.warn(`[paddle] iade senkronu başarısız (${String(adjustment?.id).slice(0, 40)}): ${error?.message ?? error}`);
+      }
+    }
+  }, { env, fetchImpl });
+  return summary;
+}
+
+/** İşlemler önce (faturalar bağlansın), sonra iadeler. */
+export async function syncPaddleAll(options = {}) {
+  const transactions = await syncPaddleTransactions(options);
+  const adjustments = await syncPaddleAdjustments(options);
+  return { transactions, adjustments };
 }

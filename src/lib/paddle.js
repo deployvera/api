@@ -216,17 +216,43 @@ async function paddleRequest(path, { method = "GET", body, env = process.env, fe
 }
 
 /**
+ * Paddle liste uçlarını id sırasıyla sayfalar (en çok `maxPages` sayfa). Her sayfa için `onPage(kayıtlar)` çağrılır;
+ * `after` imleci son kaydın id'sidir, `meta.pagination.has_more` bitişi söyler.
  */
+async function paginatePaddle(path, filters, onPage, { env = process.env, fetchImpl = fetch, perPage = 200, maxPages = 50 } = {}) {
   let after = null;
   let total = 0;
   for (let page = 0; page < maxPages; page += 1) {
+    const query = new URLSearchParams({ ...filters, per_page: String(perPage), order_by: "id[ASC]" });
     if (after) query.set("after", after);
+    const payload = await paddleRequest(`${path}?${query}`, { env, fetchImpl, raw: true });
     const data = Array.isArray(payload?.data) ? payload.data : [];
     if (data.length) { await onPage(data); total += data.length; }
     after = data.length ? data[data.length - 1]?.id ?? null : null;
     if (!payload?.meta?.pagination?.has_more || !after) break;
   }
   return total;
+}
+
+/** Tamamlanan Paddle işlemleri. */
+export const listCompletedTransactions = (onPage, options = {}) => paginatePaddle("/transactions", { status: "completed" }, onPage, options);
+
+/** Tüm Paddle iadeleri/düzeltmeleri (bekleyen, onaylı, reddedilen). */
+export const listAdjustments = (onPage, options = {}) => paginatePaddle("/adjustments", {}, onPage, options);
+
+/**
+ * Tamamlanmış bir işlemin tamamı için iade talebi açar. Canlı hesapta Paddle çoğu iadeyi `pending_approval` ile açar ve
+ * kendisi onaylar; kesinleşme webhook ya da senkronla gelir. Yinelenen talebi Paddle reddeder.
+ */
+export async function createFullRefund(transactionId, reason, options = {}) {
+  const id = String(transactionId || "").trim();
+  if (!/^txn_[a-z0-9]+$/.test(id)) throw new PaddleError("PADDLE_TRANSACTION_REQUIRED", "Paddle işlem kimliği gerekli");
+  const text = String(reason || "").trim().slice(0, 500) || "Müşteri talebi";
+  return paddleRequest("/adjustments", {
+    ...options,
+    method: "POST",
+    body: { action: "refund", type: "full", transaction_id: id, reason: text },
+  });
 }
 
 export async function getDiscount(discountId, options = {}) {

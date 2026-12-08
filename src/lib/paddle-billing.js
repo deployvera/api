@@ -17,6 +17,7 @@ import {
   PaddleWebhookAuthError,
   verifyWebhookSignature,
 } from "./paddle.js";
+import { recordPaddleAdjustment, recordPaddleTransaction } from "./paddle-transactions.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FOUNDER_CACHE_TTL_MS = 15_000;
@@ -599,6 +600,12 @@ export async function processPaddleWebhook(
         }
       }
       return { handled: true, eventId, eventType, outcome };
+    }
+
+    if (eventType === "adjustment.created" || eventType === "adjustment.updated") {
+      // Paddle iadeyi onayladığında fatura burada kapanır; hata olursa olay yeniden denensin diye dışarı fırlar.
+      const result = await recordPaddleAdjustment(data, { db, isSandbox });
+      return { handled: true, eventId, eventType, outcome: result };
     }
 
     return { handled: false, ignored: true, eventId, eventType };

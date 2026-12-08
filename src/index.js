@@ -117,6 +117,7 @@ import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
+import { syncPaddleAll } from "./lib/paddle-transactions.js";
 import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
@@ -2237,11 +2238,6 @@ router.use("/assistant", makeVeyraAskRouter({
 }));
 
 /** Şifre politikası durumu ve kullanıcı tercihi. */
-router.get("/password-policy", requireAuth, async (req, res) => {
-  try {
-    const policy = await passwordPolicy(req.user.id);
-    res.json({
-      status: "ok",
   } catch (error) {
   }
 });
@@ -2277,6 +2273,8 @@ router.get("/password-policy", requireAuth, async (req, res) => {
 
 });
 });
+
+  try {
 });
 
   try {
@@ -4829,6 +4827,9 @@ function scheduleBillingCron() {
 /** Paddle işlem senkronu: açılışta ve 6 saatte bir (webhook kaçırırsa komisyon/net kazanç buradan tamamlanır). */
 const PADDLE_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 function schedulePaddleTransactionSync() {
+  const run = () => syncPaddleAll().then(({ transactions: t, adjustments: a }) => {
+    if (t.skipped) return;
+    console.log(`[paddle] işlem senkronu: ${t.fetched} işlem, ${t.linked} faturaya bağlı, ${t.unlinked} bağsız, ${t.failed} hata; ${a.fetched} iade, ${a.refunded} fatura kapandı, ${a.failed} hata`);
   }).catch((error) => console.warn(`[paddle] işlem senkronu başarısız: ${error?.code ?? error?.name}`));
   setTimeout(run, 30_000).unref();
   setInterval(run, PADDLE_SYNC_INTERVAL_MS).unref();

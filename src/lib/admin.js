@@ -5,6 +5,8 @@ import { clientIp } from "./rate-limit.js";
 import { decrypt } from "../config/crypto.js";
 import { checkUnlock, checkReauth, consumeActionReauth } from "./mfa.js";
 import * as iyzico from "./iyzico.js";
+import { createFullRefund } from "./paddle.js";
+import { recordPaddleAdjustment } from "./paddle-transactions.js";
 import { requireMobileAdmin, useReadWindow } from "./admin-mobile.js";
 import { captureAdminLifecycle } from "./log-archive-capture.js";
 
@@ -459,9 +461,20 @@ export async function grantComplimentaryService(adminId, userId, input) {
  * denemeyi reddetmesinden ÖNCE Iyzico'ya ikinci (gerçek) bir iade isteği
  * gönderebilirdi.
  */
+export async function refundInvoice(invoiceId, { ip, reason } = {}) {
   const [invoice] = await sql`SELECT * FROM admin_get_invoice(${invoiceId})`;
   if (!invoice) throw new Error("fatura bulunamadı");
   if (invoice.status !== "PAID") throw new Error("fatura PAID değil");
+
+  // Paddle ile ödenen fatura: iade Paddle API'sinden açılır. Fatura, Paddle onaylayınca (webhook/senkron) kapanır;
+  // burada yerelde REFUNDED yapmak parayı iade etmeden faturayı kapatırdı.
+  const [paddleRef] = await sql`SELECT admin_invoice_paddle_transaction(${invoiceId}) AS txn`;
+  if (paddleRef?.txn) {
+    const adjustment = await createFullRefund(paddleRef.txn, reason);
+    const outcome = await recordPaddleAdjustment(adjustment);
+    const [current] = await sql`SELECT * FROM admin_get_invoice(${invoiceId})`;
+    return { ...current, refund_status: adjustment?.status ?? "pending_approval", refund_outcome: outcome, paddle_adjustment_id: adjustment?.id ?? null };
+  }
 
   const [attempt] = await sql`SELECT * FROM payment_attempt_for_invoice(${invoiceId})`;
   if (attempt?.iyzico_transaction_id) {
@@ -475,6 +488,7 @@ export async function grantComplimentaryService(adminId, userId, input) {
   }
 
   const [refunded] = await sql`SELECT * FROM admin_refund_invoice(${invoiceId})`;
+  return { ...refunded, refund_status: "approved" };
 }
 
 export const listLogins = ({ limit = 100, offset = 0, successOnly = false } = {}) =>
