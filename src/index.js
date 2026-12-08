@@ -482,6 +482,24 @@ app.use("/api/webhooks/ses",
   createSesFeedbackRouter({ topicArn: process.env.SES_FEEDBACK_TOPIC_ARN, store: emailFeedbackStore }),
 );
 
+// Hata takibi (GlitchTip) uyarı webhook'u: oturum yok, yol içindeki gizli bileşenle doğrulanır; yanıt her zaman 200 (yanlış token 404).
+// Hem kök hem /api altında bağlanır; gövde, başlık ve e-posta adresi loglanmaz.
+const errorTracking = createErrorTrackingRuntime({ sql });
+{
+  const alertHandler = createAlertHandler({
+    config: errorTracking.config,
+    store: errorTracking.store,
+    send: sendErrorTrackingAlertMail,
+  });
+  const alertParsers = [
+    rateLimit({ name: "glitchtip-alert", max: 600, windowSeconds: 60, keyFrom: clientIp }),
+    express.json(ALERT_JSON_OPTIONS),
+    alertParseErrorHandler,
+  ];
+  app.post("/internal/glitchtip-alerts/:token", ...alertParsers, alertHandler);
+  app.post("/api/internal/glitchtip-alerts/:token", ...alertParsers, alertHandler);
+}
+
 function connectorError(res, error) {
   if (error instanceof ConnectorPilotError) {
     return res.status(error.status).json({ status: error.message, code: error.code });
@@ -2195,59 +2213,16 @@ router.post(
       });
       res.json({
         status: "ok", mfaRequired: state.enabled, reusable: scope.reusable, ...grant,
-        ...(adminUnlock ? { adminUnlock } : {}),
       });
     } catch (error) {
-      if (error instanceof mfa.MfaError || error instanceof ResetError) {
-        return res.status(400).json({ status: error.message, code: error.code });
       }
-      console.error("[auth] hesap yeniden doğrulaması başarısız:", error);
-      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
     }
   },
 );
 
-async function requireAccountReauth(req, res, next) {
-  // Kişisel erişim anahtarı (PAT) etkileşimsizdir: kapsamı, oturum açıkken kullanıcı
-  // tarafından bilinçli verilmiştir ve izin listesiyle sınırlıdır. Yeniden doğrulama
-  // (parola/MFA) başlığı ajanlar için üretilemez; yönetici hesapları zaten
-  // requirePrivilegedAccountUnlock ile ayrıca kilitlidir.
-  if (req.pat) return next();
   try {
-    const scope = admin.actionScope(req);
-    const sensitiveReadPath = canonicalSensitiveReadScope(scope.method, scope.path);
-    const accepted = sensitiveReadPath
-      ? await mfa.checkAccountReadReauth(
-          req.user.id,
-          req.headers["x-account-reauth"],
-          scope.method,
-          sensitiveReadPath,
-        )
-      : await mfa.consumeAccountReauth(
-          req.user.id,
-          req.headers["x-account-reauth"],
-          scope.method,
-          scope.path,
-        );
-    if (accepted) return next();
-    return res.status(401).json({
-      status: "Recent account verification required",
-      code: "ACCOUNT_REAUTH_REQUIRED",
-    });
   } catch (error) {
-    console.error("[auth] hesap onayı doğrulanamadı:", error.message);
-    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
   }
-}
-
-// Asistan jetonu yönetimi: oturum + tek kullanımlık hesap yeniden doğrulaması.
-router.use("/assistant-tokens", makeAssistantTokenRouter({
-  store: assistantTokenStore,
-  requireAuth,
-  requireAccountReauth,
-  readLimiter: rateLimit({ name: "assistant-token-read", max: 30, windowSeconds: 600, keyFrom: (req) => req.user.id }),
-  writeLimiter: rateLimit({ name: "assistant-token-write", max: 20, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
-
 
   try {
   } catch (error) {
@@ -2260,16 +2235,11 @@ router.use("/assistant-tokens", makeAssistantTokenRouter({
 });
 
   try {
-    res.json({
     });
   }
 });
 
-});
-
   }
-});
-
   try {
   } catch (error) {
   }
@@ -2283,18 +2253,14 @@ router.use("/assistant-tokens", makeAssistantTokenRouter({
 
 
 
+
+
 });
 
   try {
 });
 
   try {
-});
-
-  try {
-});
-
-  }
 });
 
 
@@ -3374,6 +3340,20 @@ const serviceMutationLimiter = rateLimit({
   name: "service-mutation", max: 6, windowSeconds: 3600,
   keyFrom: (req) => req.user.id,
 });
+// Hata takibi ürünü (GlitchTip arka planda; müşteri GlitchTip'e girmez). Ayarlar eksikse uçlar 503 ERROR_TRACKING_UNAVAILABLE döner.
+router.use(createErrorTrackingRouter({
+  requireAuth,
+  findService,
+  resourceUserId,
+  service: errorTracking.service,
+  store: errorTracking.store,
+  config: errorTracking.config,
+  limiters: {
+    create: rateLimit({ name: "error-tracking-create", max: 10, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
+    mutate: rateLimit({ name: "error-tracking-mutate", max: 60, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
+    read: rateLimit({ name: "error-tracking-read", max: 120, windowSeconds: 60, keyFrom: (req) => req.user.id }),
+  },
+}));
 /** İptalden önce sunulan "kal" teklifi: müşteri başına bir kez, yalnız Paddle aboneliği olan aktif hizmette. */
 router.get("/services/:id/retention-offer", requireAuth, async (req, res) => {
   res.set("Cache-Control", "no-store");
@@ -3463,6 +3443,8 @@ router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requ
     if (!terminated) {
       throw new DeployError("SERVICE_TERMINATION_FAILED", "Hizmet sonlandırılamadı");
     }
+    // Hata takibi organizasyonu (GlitchTip) silinir; başarısızsa silme kuyruğundan zamanlayıcı yeniden dener, istek bloklanmaz.
+    if (errorTracking.service) await errorTracking.service.disable(terminated.id ?? req.params.id).catch((error) => console.warn(`[error-tracking] hizmet silinirken organizasyon silinemedi (${error?.name ?? "Error"})`));
     res.json({ status: "Service resources deleted", service: terminated });
   } catch (error) {
     deployErrorResponse(res, error);
@@ -4993,6 +4975,31 @@ function scheduleSuspendedResourceSweep() {
   setInterval(() => void run(), SUSPENDED_SWEEP_INTERVAL_MS).unref();
 }
 
+/** Hata takibi uzlaştırması: uygun olmayan projeleri askıya alır / yeniden etkinleştirir, 30 gün askıdakini ve başarısız silmeleri temizler. */
+const ERROR_TRACKING_RECONCILE_INTERVAL_MS = 15 * 60_000;
+function scheduleErrorTrackingReconcile() {
+  if (!errorTracking.config.enabled) return;
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runExclusiveTick(redisClient, "error-tracking-reconcile", ERROR_TRACKING_RECONCILE_INTERVAL_MS, async () => {
+        const stats = await errorTracking.reconcile();
+        if (stats && (stats.suspended || stats.resumed || stats.deleted || stats.failed)) {
+          console.log(`[error-tracking] uzlaştırma suspended=${stats.suspended} resumed=${stats.resumed} deleted=${stats.deleted} failed=${stats.failed}`);
+        }
+      });
+    } catch (error) {
+      console.warn(`[error-tracking] uzlaştırma turu başarısız (${error?.name ?? "Error"})`);
+    } finally {
+      running = false;
+    }
+  };
+  setTimeout(() => void run(), 60_000).unref();
+  setInterval(() => void run(), ERROR_TRACKING_RECONCILE_INTERVAL_MS).unref();
+}
+
 /** Örnek Workspace: süresi dolan geçici hesapların çalışan uygulamalarını durdurur (veri silinmez). 10 dk, tek örnek kilitli. */
 const INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS = Number(process.env.INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS || 10 * 60_000);
 function scheduleInternalAccountExpiry() {
@@ -5290,6 +5297,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleDeploymentRiskMonitor();
   scheduleSuspendedResourceSweep();
   scheduleInternalAccountExpiry();
+  scheduleErrorTrackingReconcile();
   scheduleAccessPoller({
     enabled: internalMode(),
     store: sqlAccessStore(sql),

@@ -693,6 +693,7 @@ export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, them
     landing ? `giriş: ${landing}` : "",
   ].filter(Boolean).join(" · ");
 
+  const title = "Yeni kullanıcı hesabı doğrulandı";
   const html = layout({
     lang: "tr",
     body: (c) => `
@@ -1270,6 +1271,7 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
+  const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const html = layout({
     severity: "danger",
     lang: "tr",
@@ -2016,4 +2018,52 @@ export async function sendWeeklyDigestMail({ userId, to, name, lang = "en", rows
   }, { userId });
   console.log(`[mail] weekly digest → ${maskRecipient(to)} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId, firstVisitorIds: mail.firstVisitorIds };
+}
+
+/**
+ * Hata takibi uyarısı (GlitchTip webhook'u → hizmet sahibi). Yalnız tr ve en; diğer diller en'e düşer.
+ * Hata başlığı üçüncü taraf (müşterinin uygulaması) kaynaklıdır: kontrol karakterleri atılır, uzunluğu sınırlanır, HTML'e kaçışlanır.
+ * Yığın izi, istek verisi ve kullanıcı bilgisi e-postaya girmez; ayrıntı panelde.
+ */
+export function errorTrackingAlertTemplate({ lang, title, projectName, serviceId }) {
+  const l = normalizeMailLang(lang) === "tr" ? "tr" : "en";
+  const clean = (value, max) => String(value ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+  const issue = clean(title, 200) || (l === "tr" ? "Yeni hata" : "New error");
+  const project = clean(projectName, 120) || (l === "tr" ? "Hizmetiniz" : "Your service");
+  const href = `${PANEL}/clientarea/services/${encodeURIComponent(String(serviceId ?? ""))}`;
+  const copy = l === "tr"
+    ? {
+        subject: `Yeni hata: ${issue.slice(0, 80)}`,
+        heading: "Uygulamanızda yeni bir hata kaydedildi",
+        lead: `${project} için hata takibi yeni bir hata bildirdi.`,
+        label: "Hata", button: "Hatayı panelde aç",
+      }
+    : {
+        subject: `New error: ${issue.slice(0, 80)}`,
+        heading: "A new error was recorded in your application",
+        lead: `Error tracking reported a new error for ${project}.`,
+        label: "Error", button: "Open the error in the panel",
+        note: "At most one email per hour is sent for the same error. You can stop notifications by turning error tracking off.",
+      };
+  const text = `${copy.heading}\n\n${copy.lead}\n\n${copy.label}: ${issue}\n\n${href}\n\n${copy.note}\n`;
+  const html = layout({
+    lang: l,
+    severity: "danger",
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+        <span class="nb-text" style="font-family:${MONO};font-size:14px;line-height:1.5;color:${c.text};">${escapeHtml(issue)}</span>
+      </div>
+      ${cta(href, escapeHtml(copy.button))}
+      <p class="nb-subtle" style="margin:16px 0 0;font-size:12px;line-height:1.5;color:${c.subtle};">${escapeHtml(copy.note)}</p>`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+export async function sendErrorTrackingAlertMail({ userId, to, lang, title, projectName, serviceId }) {
+  lang = await recipientMailLang(to, lang);
+  const mail = errorTrackingAlertTemplate({ lang, title, projectName, serviceId });
+  if (undelivered("error_tracking_alert", to, { userId })) return { delivered: false };
+  const info = await sendTracked("error_tracking_alert", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, { userId });
+  console.log(`[mail] error tracking alert → ${maskRecipient(to)} (${info?.messageId ?? "-"})`);
+  return { delivered: true };
 }
