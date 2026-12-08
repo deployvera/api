@@ -67,6 +67,7 @@ export async function findPlan(planId) {
 export function listServices(userId) {
   return withUser(userId, (tx) => tx`
     SELECT s.*, (s.user_id <> ${userId}::uuid) AS shared_access, EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS payment_overdue, p.name AS plan_name, p.category AS plan_category, p.kind AS plan_kind,
+           (SELECT ps.scheduled_change_at FROM paddle_subscriptions ps WHERE ps.service_id = s.id AND ps.scheduled_change_action = 'cancel') AS cancel_scheduled_at,
            (SELECT count(*) FROM deployments d WHERE d.service_id = s.id AND NOT d.adopted) AS deployment_count
     FROM services s
     JOIN plans p ON p.id = s.plan_id
@@ -79,6 +80,8 @@ export function listServices(userId) {
 
 export async function findService(userId, serviceId) {
   const rows = await withUser(userId, (tx) => tx`
+    SELECT s.*, EXISTS (SELECT 1 FROM invoices i WHERE i.service_id=s.id AND i.status='UNPAID' AND i.total>0 AND i.due_at<=NOW()) AS payment_overdue, p.name AS plan_name, p.category AS plan_category, p.kind AS plan_kind,
+           (SELECT ps.scheduled_change_at FROM paddle_subscriptions ps WHERE ps.service_id = s.id AND ps.scheduled_change_action = 'cancel') AS cancel_scheduled_at
     FROM services s
     JOIN plans p ON p.id = s.plan_id
     WHERE s.id = ${serviceId} AND s.status <> 'TERMINATED'

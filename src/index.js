@@ -118,6 +118,7 @@ import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import { syncPaddleAll } from "./lib/paddle-transactions.js";
+import { cancelPaddleSubscriptionForService } from "./lib/service-cancel.js";
 import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
@@ -2226,17 +2227,7 @@ router.use("/assistant-tokens", makeAssistantTokenRouter({
   requireAccountReauth,
   readLimiter: rateLimit({ name: "assistant-token-read", max: 30, windowSeconds: 600, keyFrom: (req) => req.user.id }),
   writeLimiter: rateLimit({ name: "assistant-token-write", max: 20, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
-}));
-
-// Veyra "ask" proxy'si: oturum + Origin politikası bu yolda da geçerli (genel CORS ara katmanı). Kapalıyken yalnız 503/{enabled:false}.
-router.use("/assistant", makeVeyraAskRouter({
-  config: veyraConfig,
-  requireAuth,
-  limiters: buildVeyraLimiters(rateLimit),
-  streamGate: makeStreamGate({ redis: redisClient, ttlMs: VEYRA_TIMEOUT_MS + 30_000 }),
-  tokens: makeInternalTokenProvider({ store: assistantTokenStore }),
-}));
-
+  try {
   } catch (error) {
   }
 });
@@ -2272,7 +2263,6 @@ router.use("/assistant", makeVeyraAskRouter({
 
 });
 });
-
   try {
 });
 
@@ -3361,6 +3351,16 @@ const serviceMutationLimiter = rateLimit({
 });
 router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
   try {
+    const current = await findService(resourceUserId(req), req.params.id);
+    if (!current) {
+      return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    }
+    // Paddle aboneliği önce Paddle'da iptal edilir; başarısızsa yerel kayıt dokunulmadan kalır (kart çekilmeye devam etmesin).
+    const paddle = await cancelPaddleSubscriptionForService(current);
+    if (paddle.scheduled) {
+      recordServerJourney(req.user.id, "cancellation");
+      return res.json({ status: "Cancellation scheduled", service: { ...current, cancel_scheduled_at: paddle.effectiveAt }, cancelScheduledAt: paddle.effectiveAt });
+    }
     const service = await cancelService(resourceUserId(req), req.params.id);
     if (!service) {
       return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
@@ -3368,6 +3368,10 @@ router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock,
     recordServerJourney(req.user.id, "cancellation");
     res.json({ status: "Service cancelled", service });
   } catch (error) {
+    if (error instanceof PaddleError) {
+      console.error(`[paddle] abonelik iptali başarısız: ${error.code ?? error.name}`);
+      return res.status(502).json({ status: "Paddle aboneliği iptal edemedi; hizmet değişmedi", code: "PADDLE_CANCEL_FAILED" });
+    }
     res.status(500).json({ status: "Error cancelling service", error: error.message });
   }
 });
@@ -3386,6 +3390,7 @@ router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requ
     let service = await findService(resourceUserId(req), req.params.id);
     if (!service) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
     if(service.status === "SUSPENDED"){
+      await cancelPaddleSubscriptionForService(service);
       service=await cancelService(resourceUserId(req),req.params.id,"SUSPENDED");
       if(!service)return res.status(409).json({code:"SERVICE_STATE_CHANGED",status:"Service changed; reload before deleting"});
     }
@@ -5182,7 +5187,6 @@ router.post("/feedback/dismiss", requireAuth, async (req, res) => {
   }
 });
 
-  try {
   } catch (error) {
   }
 });

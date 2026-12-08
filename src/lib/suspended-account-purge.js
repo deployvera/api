@@ -11,9 +11,17 @@ export function purgeMode(env = process.env) {
 }
 
 async function defaultDeps() {
+  const [services, managed, deployments, coolify, cleanup, serviceCancel] = await Promise.all([
     import("./services.js"), import("./managed-databases.js"), import("./deployments.js"),
+    import("./coolify.js"), import("./service-project-cleanup.js"), import("./service-cancel.js"),
   ]);
   return {
+    // Paddle aboneliği açık kalırsa silinen hesabın kartı çekilmeye devam eder; önce Paddle'da iptal edilir (hata → silme ertelenir).
+    cancelService: async (userId, serviceId) => {
+      const current = await services.findService(userId, serviceId);
+      if (current) await serviceCancel.cancelPaddleSubscriptionForService({ ...current, status: "SUSPENDED" });
+      return services.cancelService(userId, serviceId);
+    },
     terminateService: services.terminateService,
     listDeployments: services.listDeployments,
     removeAllManagedDatabasesForService: managed.removeAllManagedDatabasesForService,

@@ -255,6 +255,17 @@ export async function createFullRefund(transactionId, reason, options = {}) {
   });
 }
 
+/**
+ * Aboneliği Paddle'da iptal eder. Varsayılan `next_billing_period`: dönem sonuna kadar erişim sürer, sonra yenilenmez
+ * (Paddle `scheduled_change: {action: "cancel", effective_at}` döndürür). Paddle'da açık kalan abonelik kartı çekmeye devam eder.
+ */
+export async function cancelSubscription(subscriptionId, { effectiveFrom = "next_billing_period", ...options } = {}) {
+  const id = String(subscriptionId || "").trim();
+  if (!/^sub_[a-z0-9]+$/.test(id)) throw new PaddleError("PADDLE_SUBSCRIPTION_REQUIRED", "Paddle abonelik kimliği gerekli");
+  if (!["next_billing_period", "immediately"].includes(effectiveFrom)) throw new PaddleError("PADDLE_CANCEL_INVALID", "Geçersiz iptal zamanı");
+  return paddleRequest(`/subscriptions/${id}/cancel`, { ...options, method: "POST", body: { effective_from: effectiveFrom } });
+}
+
 export async function getDiscount(discountId, options = {}) {
   const id = String(discountId || "").trim();
   if (!id) throw new PaddleError("PADDLE_DISCOUNT_REQUIRED", "Paddle indirim kimliği gerekli");
