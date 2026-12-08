@@ -121,6 +121,7 @@ import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import { syncPaddleAll } from "./lib/paddle-transactions.js";
+import { acceptRetentionOffer, retentionOfferFor, RetentionOfferError } from "./lib/retention-offer.js";
 import { cancelPaddleSubscriptionForService } from "./lib/service-cancel.js";
 import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
@@ -2246,15 +2247,7 @@ router.use("/assistant-tokens", makeAssistantTokenRouter({
   requireAccountReauth,
   readLimiter: rateLimit({ name: "assistant-token-read", max: 30, windowSeconds: 600, keyFrom: (req) => req.user.id }),
   writeLimiter: rateLimit({ name: "assistant-token-write", max: 20, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
-}));
 
-// Veyra "ask" proxy'si: oturum + Origin politikası bu yolda da geçerli (genel CORS ara katmanı). Kapalıyken yalnız 503/{enabled:false}.
-router.use("/assistant", makeVeyraAskRouter({
-  config: veyraConfig,
-  requireAuth,
-  limiters: buildVeyraLimiters(rateLimit),
-  streamGate: makeStreamGate({ redis: redisClient, ttlMs: VEYRA_TIMEOUT_MS + 30_000 }),
-  tokens: makeInternalTokenProvider({ store: assistantTokenStore }),
 
   try {
   } catch (error) {
@@ -2291,7 +2284,10 @@ router.use("/assistant", makeVeyraAskRouter({
 
 
 });
+
+  try {
 });
+
   try {
 });
 
@@ -3378,6 +3374,36 @@ const serviceMutationLimiter = rateLimit({
   name: "service-mutation", max: 6, windowSeconds: 3600,
   keyFrom: (req) => req.user.id,
 });
+/** İptalden önce sunulan "kal" teklifi: müşteri başına bir kez, yalnız Paddle aboneliği olan aktif hizmette. */
+router.get("/services/:id/retention-offer", requireAuth, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const current = await findService(resourceUserId(req), req.params.id);
+    if (!current) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    res.json({ status: "ok", ...(await retentionOfferFor(current, resourceUserId(req))) });
+  } catch (error) {
+    // Teklif yalnız ek bir fırsattır; hata iptali engellememeli.
+    console.error("[retention] teklif okunamadı:", error.message);
+    res.json({ status: "ok", available: false });
+  }
+});
+
+router.post("/services/:id/retention-offer/accept", requireAuth, serviceMutationLimiter, async (req, res) => {
+  try {
+    const current = await findService(resourceUserId(req), req.params.id);
+    if (!current) return res.status(404).json({ status: "Service not found", code: "SERVICE_NOT_FOUND" });
+    const result = await acceptRetentionOffer(current, resourceUserId(req));
+    res.json({ status: "Retention offer applied", ...result });
+  } catch (error) {
+    if (error instanceof RetentionOfferError) return res.status(409).json({ status: error.message, code: error.code });
+    if (error instanceof PaddleError) {
+      console.error(`[paddle] iptal teklifi uygulanamadı: ${error.code ?? error.name}`);
+      return res.status(502).json({ status: "Paddle indirimi uygulayamadı; tekrar deneyebilirsiniz", code: "PADDLE_DISCOUNT_FAILED" });
+    }
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
 router.post("/services/:id/cancel", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, serviceMutationLimiter, async (req, res) => {
   try {
     const current = await findService(resourceUserId(req), req.params.id);

@@ -266,6 +266,42 @@ export async function cancelSubscription(subscriptionId, { effectiveFrom = "next
   return paddleRequest(`/subscriptions/${id}/cancel`, { ...options, method: "POST", body: { effective_from: effectiveFrom } });
 }
 
+/**
+ * Yalnız API ile uygulanabilen (ödeme sayfasında kodla girilemeyen) yüzdelik indirim oluşturur.
+ * `recur` + `maximum_recurring_intervals`: indirim kaç fatura döneminde geçerli olacak.
+ */
+export async function createDiscount({ description, percent, intervals, enabledForCheckout = false }, options = {}) {
+  const amount = Number(percent);
+  if (!Number.isFinite(amount) || amount <= 0 || amount >= 100) throw new PaddleError("PADDLE_DISCOUNT_INVALID", "Geçersiz indirim yüzdesi");
+  const periods = Number(intervals);
+  if (!Number.isInteger(periods) || periods < 1) throw new PaddleError("PADDLE_DISCOUNT_INVALID", "Geçersiz indirim dönemi");
+  return paddleRequest("/discounts", {
+    ...options,
+    method: "POST",
+    body: {
+      description: String(description || "İndirim").slice(0, 500),
+      type: "percentage",
+      amount: String(amount),
+      enabled_for_checkout: enabledForCheckout === true,
+      recur: true,
+      maximum_recurring_intervals: periods,
+    },
+  });
+}
+
+/** Mevcut aboneliğe indirimi bir SONRAKİ fatura döneminden başlayarak uygular (bu dönemin ücreti değişmez). */
+export async function applySubscriptionDiscount(subscriptionId, discountId, options = {}) {
+  const sub = String(subscriptionId || "").trim();
+  if (!/^sub_[a-z0-9]+$/.test(sub)) throw new PaddleError("PADDLE_SUBSCRIPTION_REQUIRED", "Paddle abonelik kimliği gerekli");
+  const discount = String(discountId || "").trim();
+  if (!/^dsc_[a-z0-9]+$/.test(discount)) throw new PaddleError("PADDLE_DISCOUNT_REQUIRED", "Paddle indirim kimliği gerekli");
+  return paddleRequest(`/subscriptions/${sub}`, {
+    ...options,
+    method: "PATCH",
+    body: { discount: { id: discount, effective_from: "next_billing_period" } },
+  });
+}
+
 export async function getDiscount(discountId, options = {}) {
   const id = String(discountId || "").trim();
   if (!id) throw new PaddleError("PADDLE_DISCOUNT_REQUIRED", "Paddle indirim kimliği gerekli");
