@@ -34,6 +34,8 @@ export function userActivityMiddleware(req, res, next) {
     if (req.method === "POST" && /^\/deployments\/[^/]+\/sync$/i.test(path) && res.statusCode < 400) return;
     // Veyra sohbeti salt okunurdur; her mesaj kullanıcı etkinlik akışına/denetim arşivine "değişiklik" olarak yazılmaz.
     if (req.method === "POST" && /^\/assistant\/ask$/i.test(path)) return;
+    // Ölçüm (journey/visit/behavior) ve salt okunur sorgu POST'ları kullanıcı değişikliği değildir; her sayfa/adım "USER_MUTATION" olarak akışı doldurmasın. Başarısızlıklar yine kaydedilir.
+    if (req.method === "POST" && res.statusCode < 400 && /^\/(measurement\/(journey(\/authenticated)?|visit|behavior)|dns\/check|domains\/connections\/[^/]+\/check|deployments\/(inspect-repository|repository-branches))$/i.test(path)) return;
     if (/^\/deployments\/[^/]+\/workspace$/i.test(path) && ["terminalRead","terminalWrite","terminalResize","list"].includes(req.body?.action) && res.statusCode < 400) return;
     const deniedAdminAccess = path.startsWith("/admin/") && req.user && !req.admin;
     if (!req.user || (!MUTATING_METHODS.has(req.method) && !deniedAdminAccess) || (path.startsWith("/admin/") && req.admin)) return;
