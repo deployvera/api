@@ -136,6 +136,7 @@ const projA = fake.findProject(rowA.org_slug, rowA.project_slug);
 assert.equal(projA.keys.length, 1, "varsayılan anahtar yeniden kullanılır");
 assert.deepEqual(projA.keys[0].rateLimit, { count: 5000, window: 3600 });
 assert.equal(projA.platform, "node");
+assert.equal(projA.alerts.length, 0, "uyarılar yoklamayla gider: webhook uyarı kuralı oluşturulmaz");
 // idempotent
 const orgsBefore = fake.state.orgs.size;
 r = await req("POST", et(SA));
@@ -181,6 +182,7 @@ await enableFail(/PUT \/api\/0\/projects\/.*\/keys\//, "key");
 // rollback silmesi de başarısızsa kuyruğa alınır ve sonra temizlenir
 {
   const before = fake.state.orgs.size;
+  fake.state.failures.push({ match: /PUT \/api\/0\/projects\/.*\/keys\//, status: 500, times: 1 });
   fake.state.failures.push({ match: /DELETE \/api\/0\/organizations\//, status: 500, times: 1 });
   r = await req("POST", et(SA2));
   assert.equal(r.status, 502);

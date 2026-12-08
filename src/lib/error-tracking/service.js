@@ -84,6 +84,7 @@ export function createErrorTrackingService({ client, store, config, now = () => 
           : await client.createKey(org, project.slug, { name: keyName, rateLimit });
         const keyPublic = key.public || first?.public;
         if (!keyPublic) throw new GlitchTipError("bad_response");
+        // Uyarılar GlitchTip webhook'uyla değil, API tarafı yoklamayla gider (poll-alerts.js); uyarı kuralı oluşturulmaz.
         const row = await store.create(service.id, {
           orgSlug: org, teamSlug: team.slug, projectSlug: project.slug, projectId: project.id, keyPublic,
         });

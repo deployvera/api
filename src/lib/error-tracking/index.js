@@ -7,6 +7,7 @@ import { reconcileErrorTracking } from "./reconcile.js";
 export { errorTrackingConfig } from "./config.js";
 export { createErrorTrackingRouter } from "./routes.js";
 export { createAlertHandler, createAlertLimiter, ALERT_JSON_OPTIONS, alertParseErrorHandler } from "./alerts.js";
+export { notifyNewIssues, ALERT_POLL_INTERVAL_MS } from "./poll-alerts.js";
 export { evaluateEligibility } from "./eligibility.js";
 export { createErrorTrackingStore } from "./store.js";
 

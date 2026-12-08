@@ -23,6 +23,13 @@ export function createErrorTrackingStore(sql) {
     async reconcileCandidates(limit = 200) {
       return sql`SELECT * FROM error_tracking_reconcile_candidates(${limit})`;
     },
+    /** Uyarı yoklaması (db/231): yalnız etkin satırlar, sahibin e-postasıyla; en eski imleç önce. */
+    async alertCandidates(limit = 200) {
+      return sql`SELECT * FROM error_tracking_alert_candidates(${limit})`;
+    },
+    async setAlertCursor(serviceId, iso) {
+      await sql`SELECT error_tracking_set_alert_cursor(${serviceId}::uuid, ${iso}::timestamptz)`;
+    },
     async pendingList(limit = 20) {
       return sql`SELECT * FROM error_tracking_pending_list(${limit})`;
     },

@@ -37,6 +37,7 @@
     "test:db-admin": "node src/lib/database-connections.smoke.mjs",
     "test:db-tools": "node src/lib/database-admin-tools.smoke.mjs && cd adminer/redis-commander && npm ci --ignore-scripts --omit=optional && node harden.mjs && node integration.mjs",
     "test:connector": "node src/lib/connector-pilot.integration.mjs",
+    "test:error-tracking": "node src/lib/error-tracking/error-tracking.smoke.mjs && node src/lib/error-tracking/error-tracking-alerts.smoke.mjs && node src/lib/error-tracking/usage.smoke.mjs && node src/lib/error-tracking/error-tracking.integration.mjs",
     "test:glitchtip": "node src/lib/glitchtip/scrub.smoke.mjs && node src/lib/glitchtip/auth-events.smoke.mjs && node src/lib/glitchtip/sentry.smoke.mjs",
     "test:security": "node src/lib/activity.smoke.mjs && node src/lib/tenant-isolation.smoke.mjs",
     "start": "node --import ./src/instrument.js src/index.js",
