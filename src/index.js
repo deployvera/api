@@ -4,6 +4,7 @@ import { normalizeMailLang } from "./lib/mail-language.js";
 import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
 import { shouldMailAdmin } from "./lib/admin-mail-policy.js";
 import { coolifyErrorResponse } from "./lib/coolify-error.js";
+import { shouldSendAdminAlert, normalizeAlertServiceId } from "./lib/admin-alert-dedupe.js";
 import { reserveAuthMail, recordAuthMailFailure, reserveNewsletterConfirmMail } from "./lib/auth-mail-guard.js";
 import { checkEmailDomain } from "./lib/email-domain.js";
 import { requireTurnstile } from "./lib/turnstile.js";
@@ -159,6 +160,7 @@ import {
   notifyInvoice,
   InvoiceError,
 } from "./lib/invoices.js";
+import { invoiceDetailHandler, invoiceListHandler } from "./lib/invoice-routes.js";
 import { IyzicoError, verifyWebhookSignature } from "./lib/iyzico.js";
 import {
   createPaddlePortalUrl,
@@ -2075,231 +2077,38 @@ const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max:
  * için taranabilirdi.
  */
   try {
-    await requestReset(req.body.email, { ip: clientIp(req), lang: req.body.lang, theme: req.body.theme });
-  } catch (error) {
-    // Gönderim hatası da dışarı sızmamalı; kayıtlı olmayan adresle aynı
-    // görünmeli. Ama günlüğe düşsün.
-    console.error(`[auth] sıfırlama isteği başarısız: ${error.message}`);
-  }
-
-  res.json({ status: "If the address is registered, a reset link has been sent." });
-});
-
-/** Bağlantıdaki jetonla yeni parolayı yazar. */
-  try {
-    await completeReset(req.body.token, req.body.password);
-    res.json({ status: "Password updated" });
-  } catch (error) {
-    if (error instanceof ResetError) {
-      if (error.code === "RESET_INVALID") authFail(req, "reset_failed", error.code);
-      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
-    }
-    console.error("[auth] şifre sıfırlanamadı:", error);
-    res.status(500).json({ status: "Error resetting password" });
   }
 });
 
-/** Girişte zorunlu şifre değişikliği; bitince oturum açılıyor. */
-const changePasswordIpLimiter = rateLimit({ name: "login-change-ip", max: 20, windowSeconds: 3600, keyFrom: clientIp });
-const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("changeToken") });
-
   try {
-    const { userId, credential } = await consumeChangeChallenge(req.body.changeToken);
-    // Workspace: ilk girişten sonra kapatılan ya da süresi dolan hesabın elindeki değişim jetonu şifre
-    // koyup oturum alamaz; girişteki kodlarla reddedilir.
-    if (internalMode()) {
-      const blocked = await internalAccountGate.blockedReason(userId);
-      if (blocked) {
-        return res.status(403).json({ status: blocked === "ACCOUNT_EXPIRED" ? "Account has expired" : "Account is disabled", code: blocked });
-      }
-    }
-    await forceSetPassword(userId, req.body.password, credential);
-
-    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
-    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
-
-    if (account.status !== "ACTIVE") {
-      return res.status(400).json({ status: "User is not active", code: account.status });
-    }
-    return completeLogin(req, res, account, req.body.remember);
   } catch (error) {
-    if (error instanceof ResetError) {
-      if (error.code === "CHALLENGE_INVALID") authFail(req, "reset_failed", error.code);
-      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
-    }
-    console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
-    res.status(500).json({ status: "Error" });
   }
 });
 
-/** Oturum içinden şifre değiştirme — mevcut şifre isteniyor. */
-router.post("/change-password", requireAuth, reqBody(["currentPassword", "password"]), async (req, res) => {
   try {
-    await changePassword(req.user.id, req.body.currentPassword, req.body.password);
-    // Bu oturum da düştü; panel yeniden giriş isteyecek.
-    clearRefreshCookie(res);
-    res.json({ status: "Password changed" });
   } catch (error) {
-    if (error instanceof ResetError) {
-      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
-    }
+  }
+});
+
+  try {
+  } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-// Veritabanı parolası/oturumu gibi sır erişimleri, kısa ömürlü access tokena
-// ek olarak yakın zamanda girilmiş hesap parolasını (ve açıksa MFA'yı) ister.
-const accountReauthLimiter = rateLimit({
-  // Admins frequently authorize several independent secret/environment
-  // changes in one session. Keep a finite ceiling while leaving customer
-  // brute-force limits unchanged.
-  name: "account-reauth", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 900,
-  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
 });
 
-function canonicalSensitiveReadScope(method, path) {
-  if (String(method).toUpperCase() !== "GET") return null;
-  if (/^\/managed-databases\/[^/?#]+\/logs$/.test(String(path))) return String(path);
-  return match ? `/deployments/${match[1]}/sensitive-logs` : null;
-}
-
-function normalizeRequestedScope(body, { adminAction = false } = {}) {
-  const method = String(body?.method || "").toUpperCase();
-  const path = String(body?.path || "");
-  const methods = adminAction
-    ? new Set(["POST", "PUT", "PATCH", "DELETE"])
-    : new Set(["GET", "POST", "PATCH", "DELETE"]);
-  const allowedPath = adminAction
-    ? path.startsWith("/admin/") && path !== "/admin/reauth"
-    : ACCOUNT_REAUTH_PATH.test(path);
-  if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
-    throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
   }
-  const sensitiveReadPath = canonicalSensitiveReadScope(method, path);
-  return { method, path: sensitiveReadPath || path, reusable: Boolean(sensitiveReadPath) };
-}
 
-router.post(
-  "/account/reauth",
-  requireAuth,
-  accountReauthLimiter,
-  reqBody(["password", "method", "path"]),
-  async (req, res) => {
     try {
-      if (!await verifyCurrentPassword(req.user.id, req.body.password)) {
-        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
-      }
-
-      const state = await mfa.getState(req.user.id);
-      const mfaVerified = !internalMode() && state.enabled;
-      let mfaResult = null;
-      if (mfaVerified) {
-        if (!req.body.code) {
-          return res.status(400).json({ status: "Authenticator code required", code: "MFA_INVALID" });
-        }
-        mfaResult = await mfa.verify(req.user.id, req.body.code);
-      }
-
-      const scope = normalizeRequestedScope(req.body);
-      const grant = scope.reusable
-        ? await mfa.grantAccountReadReauth(req.user.id, scope.method, scope.path)
-        : await mfa.grantAccountReauth(req.user.id, scope.method, scope.path);
-      const adminUnlock = await unlockAfterAccountReauth(req.user.id, {
-        mfaVerified, requested: req.body.unlockAdmin === true,
-      }, {
-        roleOf: async (userId) => (await sql`SELECT auth_user_role(${userId})`)[0]?.auth_user_role,
-        internalMode,
-        grantUnlock: (userId) => mfa.grantUnlock(userId),
-        revokeUnlock: (userId) => mfa.revokeUnlock(userId),
-        audit: () => {
-          req.admin = { id: req.user.id };
-          return admin.logAdmin(req, "ADMIN_UNLOCK", { detail: { method: mfaResult?.method, via: "ACCOUNT_REAUTH" } });
-        },
-      });
-      res.json({
-        status: "ok", mfaRequired: state.enabled, reusable: scope.reusable, ...grant,
-        ...(adminUnlock ? { adminUnlock } : {}),
       });
     } catch (error) {
-      if (error instanceof mfa.MfaError || error instanceof ResetError) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
-      console.error("[auth] hesap yeniden doğrulaması başarısız:", error);
-      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
     }
-  },
-);
 
-async function requireAccountReauth(req, res, next) {
-  // Kişisel erişim anahtarı (PAT) etkileşimsizdir: kapsamı, oturum açıkken kullanıcı
-  // tarafından bilinçli verilmiştir ve izin listesiyle sınırlıdır. Yeniden doğrulama
-  // (parola/MFA) başlığı ajanlar için üretilemez; yönetici hesapları zaten
-  // requirePrivilegedAccountUnlock ile ayrıca kilitlidir.
-  if (req.pat) return next();
   try {
-    const scope = admin.actionScope(req);
-    const sensitiveReadPath = canonicalSensitiveReadScope(scope.method, scope.path);
-    const accepted = sensitiveReadPath
-      ? await mfa.checkAccountReadReauth(
-          req.user.id,
-          req.headers["x-account-reauth"],
-          scope.method,
-          sensitiveReadPath,
-        )
-      : await mfa.consumeAccountReauth(
-          req.user.id,
-          req.headers["x-account-reauth"],
-          scope.method,
-          scope.path,
-        );
-    if (accepted) return next();
-    return res.status(401).json({
-      status: "Recent account verification required",
-      code: "ACCOUNT_REAUTH_REQUIRED",
-    });
-  } catch (error) {
-    console.error("[auth] hesap onayı doğrulanamadı:", error.message);
-    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
   }
 }
 
-// Asistan jetonu yönetimi: oturum + tek kullanımlık hesap yeniden doğrulaması.
-router.use("/assistant-tokens", makeAssistantTokenRouter({
-  store: assistantTokenStore,
-  requireAuth,
-  requireAccountReauth,
-  readLimiter: rateLimit({ name: "assistant-token-read", max: 30, windowSeconds: 600, keyFrom: (req) => req.user.id }),
-  writeLimiter: rateLimit({ name: "assistant-token-write", max: 20, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
-}));
-
-// Veyra "ask" proxy'si: oturum + Origin politikası bu yolda da geçerli (genel CORS ara katmanı). Kapalıyken yalnız 503/{enabled:false}.
-router.use("/assistant", makeVeyraAskRouter({
-  config: veyraConfig,
-  requireAuth,
-  limiters: buildVeyraLimiters(rateLimit),
-  streamGate: makeStreamGate({ redis: redisClient, ttlMs: VEYRA_TIMEOUT_MS + 30_000 }),
-
-  try {
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-  try {
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-
-});
-
-/**
- */
-  }
-
-});
-
   try {
   } catch (error) {
   }
@@ -2311,21 +2120,17 @@ router.use("/assistant", makeVeyraAskRouter({
   }
 });
 
-
-
-});
-
   try {
-});
-
-  try {
-});
-
-  try {
-});
-
+  } catch (error) {
   }
 });
+
+
+
+
+
+
+
 
 
 // ------------------------------------------------------ katalog ve hizmetler ---
@@ -2695,7 +2500,9 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
 
 // ------------------------------------------------------------- faturalar ---
 
+router.get("/invoices", requireAuth, invoiceListHandler({ listInvoices }));
 
+router.get("/invoices/:id", requireAuth, invoiceDetailHandler({ findInvoice, resourceUserId }));
 
 /**
  * Ödemeyi BAŞLATIR — artık doğrudan ONAYLAMIYOR.
@@ -3602,6 +3409,9 @@ function managedDatabaseErrorResponse(res, error) {
 function notifyAdminApiErrorCode(req, error, fallbackCode) {
   if (!req?.user?.id) return Promise.resolve();
   const code = String(error?.code || fallbackCode).slice(0, 80);
+  // İstemci kontrollü değerler (yol/gövde) yalnız UUID ise kabul edilir; aksi hâlde dedupe anahtarı çoğaltılamaz, e-postaya ham metin girmez.
+  const rawServiceId = normalizeAlertServiceId(error?.serviceId || req.params?.serviceId || req.params?.id || req.body?.serviceId || "");
+  const serviceId = rawServiceId === "-" ? "" : rawServiceId;
   const route = `${String(req.method || "").slice(0, 12)} ${String(req.path || "").slice(0, 180)}`;
   return (async () => {
     // Aynı kod + hizmet için 15 dk'da tek e-posta (docs/ops/COOLIFY_LOAD_2026-11-18.md).

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { upgradeDiscountConfig, resolveUpgradeDiscountCode, upgradeOfferPublic, upgradeOfferForMail } from "./upgrade-discount.js";
 const { freemiumUpsellTemplate } = await import("./mailer.js");
 
 const now = new Date("2026-11-25T12:00:00Z");
@@ -13,6 +14,21 @@ assert.equal(upgradeDiscountConfig({ UPGRADE_DISCOUNT_ACTIVE: "false" }, now).ac
 assert.equal(upgradeDiscountConfig({ UPGRADE_DISCOUNT_ENDS: "2026-11-01T00:00:00+03:00" }, now).active, false);
 assert.equal(upgradeDiscountConfig({ UPGRADE_DISCOUNT_ENDS: "2026-12-06T23:59:59+03:00" }, now).active, true);
 assert.equal(upgradeDiscountConfig({ UPGRADE_DISCOUNT_ENDS: "bozuk" }, now).active, false);
+assert.equal(upgradeOfferPublic({ UPGRADE_DISCOUNT_ACTIVE: "false" }, now).code, undefined);
+
+// K1: açık (kimlik doğrulamasız) görünüm indirim kodunu ASLA içermez; yalnız 4 alan döner
+for (const env of [{}, { UPGRADE_DISCOUNT_CODE: "NEW10" }, { UPGRADE_DISCOUNT_ENDS: "2026-12-06T23:59:59+03:00" }, { UPGRADE_DISCOUNT_ACTIVE: "false" }]) {
+  const pub = upgradeOfferPublic(env, now);
+  assert.deepEqual(Object.keys(pub).sort(), ["active", "endsAt", "percent", "scope"]);
+  assert.equal("code" in pub, false, "açık config code içermemeli");
+  const json = JSON.stringify(pub);
+  assert.doesNotMatch(json, /TM40HZD7AM|NEW10/, "kod değeri hiçbir alanda geçmemeli");
+}
+assert.equal(upgradeOfferPublic({}, now).active, true);
+assert.equal(upgradeOfferPublic({ UPGRADE_DISCOUNT_ACTIVE: "false" }, now).active, false);
+// e-posta yolu (sunucu içi) kodu taşımaya devam eder; resolve yolu değişmedi
+assert.equal(upgradeOfferForMail({}, now).code, "TM40HZD7AM");
+assert.equal(upgradeOfferForMail({ UPGRADE_DISCOUNT_ACTIVE: "false" }, now).code, null);
 
 // kod çözümleme: yalnızca yapılandırılmış kod; yönetici test kuponu ve rastgele kodlar reddedilir
 assert.equal(resolveUpgradeDiscountCode("tm40hzd7am", {}, now), "TM40HZD7AM");

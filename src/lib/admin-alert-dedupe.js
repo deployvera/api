@@ -13,7 +13,42 @@ const WINDOW_SECONDS_BY_CODE = new Map([
 ]);
 export const alertWindowSeconds = (code) => WINDOW_SECONDS_BY_CODE.get(code) ?? ALERT_DEDUPE_SECONDS;
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * Hizmet kimliği istek gövdesi/yolundan gelebilir (istemci kontrollü). Yalnız UUID kabul edilir;
+ * aksi hâlde her istekte farklı bir dize ile dedupe anahtarı çoğaltılıp e-posta üretilemez.
+ */
+export const normalizeAlertServiceId = (serviceId) => (UUID_RE.test(String(serviceId ?? "")) ? String(serviceId).toLowerCase() : "-");
+
 export const alertDedupeKey = (code, serviceId) =>
+  `admin-alert:${code}:${PLATFORM_WIDE_CODES.has(code) ? "*" : normalizeAlertServiceId(serviceId)}`;
+
+/** Kod ne olursa olsun saatte en çok bu kadar yönetici hata e-postası (toplu üst sınır). */
+export const ALERT_GLOBAL_MAX_PER_HOUR = 20;
+const GLOBAL_WINDOW_SECONDS = 3600;
+const globalLocal = { windowStart: 0, count: 0 };
+
+function localGlobalCap(now) {
+  const at = now();
+  if (at - globalLocal.windowStart >= GLOBAL_WINDOW_SECONDS * 1000) { globalLocal.windowStart = at; globalLocal.count = 0; }
+  globalLocal.count += 1;
+  return globalLocal.count <= ALERT_GLOBAL_MAX_PER_HOUR;
+}
+
+async function withinGlobalCap(redis, now) {
+  try {
+    const count = await redis.incr("admin-alert:global");
+    if (count === 1) await redis.expire("admin-alert:global", GLOBAL_WINDOW_SECONDS);
+    return count <= ALERT_GLOBAL_MAX_PER_HOUR;
+  } catch {
+    return localGlobalCap(now);
+  }
+}
+
+/** Yalnız testler için: süreç içi toplu sayaç ve tekilleştirme belleğini sıfırlar. */
+export function resetAdminAlertStateForTests() {
+  globalLocal.windowStart = 0; globalLocal.count = 0; local.clear();
+}
 
 const local = new Map();
 
@@ -26,11 +61,15 @@ export async function shouldSendAdminAlert(redis, code, serviceId, { now = Date.
   const windowSeconds = alertWindowSeconds(code);
   try {
     const result = await redis.set(key, "1", { NX: true, EX: windowSeconds });
+    if (result !== "OK") return false;
+    // Pencere içinde ilk görülme: toplu saatlik üst sınırı da aşmıyorsa gönder.
+    return await withinGlobalCap(redis, now);
   } catch {
     const at = now();
     const last = local.get(key);
     if (last !== undefined && at - last < windowSeconds * 1000) return false;
     local.set(key, at);
+    if (!localGlobalCap(now)) return false;
     if (local.size > 500) for (const [k, v] of local) if (at - v >= 6 * 60 * 60 * 1000) local.delete(k);
     return true;
   }

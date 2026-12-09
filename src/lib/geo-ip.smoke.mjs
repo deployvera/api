@@ -67,5 +67,30 @@ console.log("geo-ip smoke ok");
   assert.match(calls[0].sql, /geo_record_visitor_page_view/);
   assert.ok(calls[0].values.includes("/tr"));
   assert.ok(calls[0].values.includes("TR"));
+
+  // K4: işaret alanları — tip, uzunluk, kontrol karakteri ve biçim denetimi; fazladan alanlar yok sayılır
+  calls.length = 0;
+  await recordVisitorPageView(mk("100.64.0.1", {
+    path: "/a\u0000b\nc#frag", lang: "tr\u0000", source: "s".repeat(500), medium: { x: 1 }, campaign: "c\u0007amp\n".repeat(100),
+    referrerHost: "Evil.Example.com/<script>", extra: "X".repeat(10_000), userId: "00000000-0000-0000-0000-000000000000",
+  }), { db, fetchImpl: noNet });
+  assert.equal(calls.length, 1);
+  const [ipV, pathV, uidV, , , , , , langV, sourceV, mediumV, campaignV, refV] = calls[0].values;
+  assert.equal(pathV, "/abc");
+  assert.equal(uidV, null, "kullanıcı kimliği gövdeden alınmaz");
+  assert.equal(langV, "tr");
+  assert.equal(sourceV.length, 80);
+  assert.equal(mediumV, null);
+  assert.ok(campaignV.length <= 120 && !/[\u0000-\u001f]/.test(campaignV));
+  assert.equal(refV, "evil.example.comscript");
+  assert.ok(!calls[0].values.some((v) => typeof v === "string" && v.length > 300), "hiçbir alan 300 karakteri aşmamalı");
+
+  const { cleanBeaconLang, cleanBeaconPath, cleanBeaconText } = await import("./geo-ip.js");
+  for (const bad of ["<script>", "xx_yy", "a".repeat(40), "tr tr", "", 5, null, undefined, {}]) assert.equal(cleanBeaconLang(bad), null, String(bad));
+  for (const good of ["tr", "en-US", "zh-Hans-CN"]) assert.equal(cleanBeaconLang(good), good);
+  assert.equal(cleanBeaconPath(["/x"]), "/");
+  assert.equal(cleanBeaconPath("javascript:alert(1)"), "/");
+  assert.equal(cleanBeaconPath("/" + "a".repeat(500)).length, 200);
+  assert.equal(cleanBeaconText("  \u0000  ", 10), null);
 }
 process.exit(0);

@@ -1,3 +1,4 @@
+import { upgradeOfferForMail } from "./upgrade-discount.js";
 import { UPSELL_LANGS, currencyForLang, upsellCopy, upsellOrderUrl } from "./upgrade-upsell-copy.js";
 import { trialEndValueCopy } from "./trial-end-value-copy.js";
 import { resourceLimitCopy } from "./resource-limit-copy.js";
@@ -311,7 +312,7 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // Internal kurulumunda DeployVera simgesi kullanılmaz: MAIL_LOGO_URL verilmediyse logo hiç gösterilmez.
 const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https://deployvera.com/brand/misc/deployvera-email-icon-nova-88.png");
 
-/** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
 
@@ -331,6 +332,7 @@ export function preheaderHtml(bodyHtml) {
 }
 
 /**
+ */
   void theme;
   const bodyHtml = body(base);
 
@@ -1274,6 +1276,7 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
+  const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const html = layout({
     severity: "danger",
     lang: "tr",
@@ -1518,6 +1521,7 @@ export async function sendNewsletterConfirmMail({ to, link, lang, theme }) {
   return { delivered: true, messageId: info.messageId };
 }
 
+export function freemiumUpsellTemplate({ name, lang = "en", stage = "day7_custom_domain", project = "", limit = "resource", offer = upgradeOfferForMail(), monthlyPrice = null }) {
   lang = normalizeMailLang(lang);
   const normalizedLang = UPSELL_LANGS.includes(String(lang || "").trim().toLowerCase()) ? String(lang).trim().toLowerCase() : "en";
   const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
@@ -1722,6 +1726,7 @@ export function upgradeOfferSender(env = process.env, defaultFrom = FROM) {
  * HTML: düz paragraflar + tek düz metin bağlantısı, sistem yazı tipi; logo/başlık/düğme yok.
  * Yalnız yasal tek satır abonelikten çıkma altbilgisi küçük gri metinle eklenir.
  */
+export function upgradeOfferTemplate({ name, lang = "en", project = "", recentBuilds = null, wall = "none", starter = null, offer = upgradeOfferForMail(), monthlyPrice = null, unsubscribeUrl, panel = PANEL, stage = "initial", initialSubject = "" }) {
   const normalizedLang = UPSELL_LANGS.includes(String(lang || "").trim().toLowerCase()) ? String(lang).trim().toLowerCase() : "en";
   const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
   const copy = stage === "followup"
@@ -1758,6 +1763,7 @@ export function threadMessageId(value) {
  * stage "followup": tür `upgrade_offer_followup`, konu "Re: <ilk konu>", In-Reply-To/References = ilk postanın Message-ID'si.
  * Dönüş: { delivered, messageId, subject } (messageId/subject ilk gönderimde upgrade_offer_sends'e yazılır).
  */
+export async function sendUpgradeOfferMail({ userId, to, name, lang = "en", project = "", recentBuilds = null, wall = "none", starter = null, monthlyPrice = null, offer = upgradeOfferForMail(), stage = "initial", initialSubject = "", initialMessageId = null }) {
   const secret = process.env.SESSION_SECRET;
   if (!secret) throw Object.assign(new Error("unsubscribe secret missing"), { code: "UNSUBSCRIBE_NOT_CONFIGURED" });
   const kind = stage === "followup" ? "upgrade_offer_followup" : "upgrade_offer";

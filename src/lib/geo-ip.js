@@ -326,6 +326,30 @@ export function trafficTelemetryMiddleware({ db = sql } = {}) {
   };
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const LANG_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}$/i;
+
+/** İşaret (beacon) metin alanı: yalnız dize, kontrol karakterleri atılır, kırpılır, uzunluk sınırlanır; boşsa null. */
+export function cleanBeaconText(value, max) {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(CONTROL_CHARS, "").trim().slice(0, max);
+  return cleaned || null;
+}
+
+/** Dil etiketi BCP-47 biçiminde olmalı (ör. tr, en-US); aksi hâlde null. */
+export function cleanBeaconLang(value) {
+  const lang = cleanBeaconText(value, 12);
+  return lang && LANG_RE.test(lang) ? lang : null;
+}
+
+/** Yol "/" ile başlamalı; sorgu/parça atılır, kontrol karakterleri atılır, en çok 200 karakter. */
+export function cleanBeaconPath(value) {
+  if (typeof value !== "string") return "/";
+  const path = value.replace(CONTROL_CHARS, "").split(/[?#]/)[0].trim();
+  return path.startsWith("/") ? path.slice(0, 200) : "/";
+}
+
 /**
  * Kayıtsız veya kayıtlı ziyaretçinin sayfa görüntülemesini yazar (POST /measurement/visit).
  * Yerel/yönetim ziyaretlerinde yazmadan "skipped" döner; veritabanı hatalarını çağırana fırlatır.
@@ -334,10 +358,17 @@ export async function recordVisitorPageView(req, { db = sql, fetchImpl = fetch }
   const ip = normalizeIp(requestIp(req));
   if (!ip || ip === "unknown" || ip === "127.0.0.1" || ip === "::1") return "skipped";
   const body = req.body || {};
+  const path = cleanBeaconPath(body.path);
   if (path.startsWith("/tiramisu")) return "skipped";
 
   const headerGeo = extractHeaderGeo(req.headers);
   const geo = isPublicIp(ip) ? await lookupIpGeo(ip, { db, fetchImpl }) : null;
+  // extractReferrerHost gövdedeki referrerHost'u da biçim denetiminden geçirir (yalnız [a-z0-9.-]).
+  const refHost = extractReferrerHost(req);
+  const source = cleanBeaconText(body.source, 80);
+  const medium = cleanBeaconText(body.medium, 80);
+  const campaign = cleanBeaconText(body.campaign, 120);
+  const lang = cleanBeaconLang(body.lang);
   const ua = String(req.get?.("user-agent") || "").slice(0, 300) || null;
 
   await db`

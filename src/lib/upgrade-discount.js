@@ -46,7 +46,21 @@ export function upgradeDiscountConfig(env = process.env, now = new Date()) {
   };
 }
 
+/**
+ * Açık uç nokta (GET /payments/paddle/config) için güvenli görünüm. İndirim KODU bilerek
+ * yer almaz: uç nokta kimlik doğrulamasızdır ve kod yalnızca sunucu tarafında
+ * (resolveUpgradeDiscountCode) eşleştirilir.
+ */
 export function upgradeOfferPublic(env = process.env, now = new Date()) {
+  const cfg = upgradeDiscountConfig(env, now);
+  return { active: cfg.active, percent: cfg.percent, scope: cfg.scope, endsAt: cfg.endsAt };
+}
+
+/**
+ * Yalnızca sunucu içi kullanım (müşteriye giden e-posta bağlantıları): kodu içerir.
+ * Hiçbir HTTP yanıtına doğrudan konmamalıdır.
+ */
+export function upgradeOfferForMail(env = process.env, now = new Date()) {
   const cfg = upgradeDiscountConfig(env, now);
   return { active: cfg.active, code: cfg.code, percent: cfg.percent, scope: cfg.scope, endsAt: cfg.endsAt };
 }

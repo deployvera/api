@@ -156,10 +156,20 @@ const { shouldSendAdminAlert, alertDedupeKey, ALERT_DEDUPE_SECONDS } = await imp
 const store = new Map();
 const redis = { async set(key, value, opts) { if (opts.NX && store.has(key)) return null; store.set(key, opts.EX); return "OK"; } };
 assert.equal(ALERT_DEDUPE_SECONDS, 900);
+assert.equal(await shouldSendAdminAlert(redis, "DEPLOY_ENGINE_UNAVAILABLE", "11111111-1111-4111-8111-111111111111"), true);
+assert.equal(await shouldSendAdminAlert(redis, "DEPLOY_ENGINE_UNAVAILABLE", "11111111-1111-4111-8111-111111111111"), false);
 // Sağlayıcı geneli kod: başka hizmet de aynı pencereyi paylaşır.
+assert.equal(await shouldSendAdminAlert(redis, "DEPLOY_ENGINE_UNAVAILABLE", "22222222-2222-4222-8222-222222222222"), false);
 assert.equal(alertDedupeKey("DEPLOY_ENGINE_UNAVAILABLE", "a"), alertDedupeKey("DEPLOY_ENGINE_UNAVAILABLE", "b"));
 // Hizmete özgü kod: hizmet başına ayrı.
+assert.equal(await shouldSendAdminAlert(redis, "DEPLOY_FAILED", "11111111-1111-4111-8111-111111111111"), true);
+assert.equal(await shouldSendAdminAlert(redis, "DEPLOY_FAILED", "22222222-2222-4222-8222-222222222222"), true);
+assert.equal(await shouldSendAdminAlert(redis, "DEPLOY_FAILED", "22222222-2222-4222-8222-222222222222"), false);
+assert.equal(store.get(alertDedupeKey("DEPLOY_FAILED", "11111111-1111-4111-8111-111111111111")), 900);
 // İzleme servisi: tüm hizmetler tek anahtarı paylaşır, pencere 6 saat; diğer kodlar 15 dk kalır.
+assert.equal(await shouldSendAdminAlert(redis, "RESOURCE_MONITOR_UNAVAILABLE", "11111111-1111-4111-8111-111111111111"), true);
+assert.equal(await shouldSendAdminAlert(redis, "RESOURCE_MONITOR_UNAVAILABLE", "22222222-2222-4222-8222-222222222222"), false);
+assert.equal(store.get(alertDedupeKey("RESOURCE_MONITOR_UNAVAILABLE", "11111111-1111-4111-8111-111111111111")), 21600);
 assert.equal(store.get(alertDedupeKey("DEPLOY_ENGINE_UNAVAILABLE", "x")), 900);
 // Redis çökerse süreç içi yedek: yine tekilleştirir.
 const broken = { async set() { throw new Error("redis down"); } };
