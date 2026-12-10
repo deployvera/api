@@ -106,3 +106,15 @@ assert.equal(workspaceBrokerConfigured({ WORKSPACE_BROKER_URL: "not a url", WORK
 assert.equal(workspaceBrokerConfigured({ WORKSPACE_BROKER_URL: "https://b.invalid", WORKSPACE_BROKER_SECRET: "s", WORKSPACE_BROKER_CA: "ca" }), true);
 
 console.log("PASS coolify drift derivation (Internal public host, prod custom domain, change guards) and workspace capability flag");
+
+// Canlı Workspace 2026-12-10: iç ve dış taban AYNI (ea.acme.example, herkese açık joker DNS). Adres gerçekten internette: dış sayılır.
+{
+  const same = { INTERNAL_APP_BASE_DOMAIN: "ea.acme.example", INTERNAL_PUBLIC_APP_BASE_DOMAIN: "ea.acme.example" };
+  const state = deriveFqdnState(app("https://demoapp.ea.acme.example,http://demoapp.192.168.10.47.sslip.io"), { internal: true, env: same });
+  assert.equal(state.publicDomain, "demoapp.ea.acme.example", "aynı tabanda ea.acme.example adresi dış ağdır");
+  assert.equal(state.domain, "http://demoapp.192.168.10.47.sslip.io");
+  const sub = { INTERNAL_APP_BASE_DOMAIN: "lan.ea.acme.example", INTERNAL_PUBLIC_APP_BASE_DOMAIN: "ea.acme.example" };
+  const internalOnly = deriveFqdnState(app("https://demoapp.lan.ea.acme.example"), { internal: true, env: sub });
+  assert.equal(internalOnly.publicDomain, null, "katı alt alan iç taban dış sayılmaz");
+  console.log("✓ aynı iç/dış taban: ea.acme.example adresi dış ağ; katı alt alan iç taban iç kalır");
+}

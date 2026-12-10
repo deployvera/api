@@ -17,10 +17,16 @@ const hostOf = (url) => {
 const underBase = (host, base) => Boolean(host && base && host.endsWith(`.${base}`));
 
 /**
+ * Internal: bir ana bilgisayar adı dış ağ adresi mi. Dış taban altındaysa evet; yalnız iç taban dış tabanın katı
+ * alt alanıysa ve adres onun altındaysa hayır. İki taban aynıysa adres herkese açıktır.
  */
 export function isInternalPublicHost(host, env = process.env) {
   const publicBase = internalPublicBaseDomain(env);
   const internalBase = internalAppBaseDomain(env);
+  // İç taban dış tabanın KATI alt alanıysa (ör. lan.ea.acme.example) onun altı iç sayılır. İki taban AYNIYSA
+  // (iki taban da herkese açık joker DNS ise) bu adres gerçekten internetten erişilir: dış sayılır.
+  const internalIsStrictSub = Boolean(internalBase && internalBase !== publicBase && underBase(internalBase, publicBase));
+  return underBase(host, publicBase) && !(internalIsStrictSub && underBase(host, internalBase));
 }
 
 /**
