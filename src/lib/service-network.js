@@ -1,3 +1,4 @@
+import { workspaceBrokerConfigured } from './workspace-capability.js';
 // The host reconciler attaches these aliases only to the canonical service network.
 // Provider UUIDs survive container replacements; display names and IPs do not.
 export function internalEndpoint(uuid, port, kind = 'APPLICATION') {
@@ -9,6 +10,7 @@ export function internalEndpoint(uuid, port, kind = 'APPLICATION') {
 
 export function deploymentNetworkMetadata(row) {
   return { ...row, internal_endpoint: internalEndpoint(row.coolify_app_uuid, row.port,
+    row.coolify_resource_kind || 'APPLICATION'), workspace_broker_configured: workspaceBrokerConfigured() };
 }
 
 export function applicationAccessSettings(domains, exposure = 'PUBLIC') {

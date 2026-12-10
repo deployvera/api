@@ -7,6 +7,8 @@ import {giteaTargetMatchesSignedRepository} from "./gitea-deploy-webhook.js";
 import {assertActorRepositoryAccess} from "./source-actor-access.js";
 import {previewCredentials,PreviewAuthError} from "./preview-auth.js";
 import { deploymentNetworkMetadata } from "./service-network.js";
+import { applyPublicDomainChange } from "./coolify-drift-write.js";
+import { deriveFqdnState, publicDomainChange, internalStaleCustomDomain } from "./coolify-reconcile.js";
 import { validateInitialEnv } from "./initial-env.js";
 import { buildFailureDiagnosis, isPlatformSourceAccessFailure } from "./build-failure-diagnosis.js";
 import { sourceAccessRetryStep } from "./source-access-retry.js";
@@ -1676,20 +1678,42 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
 
 async function syncApplicationMetadata(userId, deployment, application) {
   const metadata = coolify.applicationMetadata(application);
+  const internal = internalMode();
   // A private app keeps its reserved public address without importing provider routes.
+  const state = deriveFqdnState(application, {
+    internal, currentDomain: deployment.domain, hasCustomDomain: Boolean(deployment.custom_domain),
+    exposure: deployment.exposure, normalizeHost: normalizeCustomDomain,
+  });
   const providerBuildPack = ["nixpacks", "railpack", "dockerfile", "dockercompose", "static"].includes(application?.build_pack)
     ? application.build_pack : null;
+  const publicChange = internal ? publicDomainChange(deployment, state.publicDomain) : null;
+  let publicChanged = await applyPublicDomainChange(userId, deployment, publicChange);
+  if (internal && internalStaleCustomDomain(deployment, state)) {
+    await withUser(userId, (tx) => tx`UPDATE deployments SET custom_domain = NULL, custom_domain_www = true, updated_at = NOW() WHERE id = ${deployment.id}`);
+    console.log(`[drift] ${deployment.id}: Workspace'de yanlış içe alınan custom_domain temizlendi`);
+    publicChanged = true;
+  }
+  if (state.domain === undefined && metadata.autoDeploy === undefined && !providerBuildPack) return publicChanged;
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   // Yönetilen GitHub/GitLab kaynaklarında Coolify'ın native anahtarı daima
   // kapalıdır; paneldeki auto_deploy bizim yetki kontrollü webhook'umuzu açar.
   const authorizedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || internalGiteaCloneUrl(deployment.repo_url)
     ? undefined
     : metadata.autoDeploy;
+  const discoveredCustomDomain = state.customDomain;
+  const discoveredWww = state.customDomainWww;
 
+  // Değişen bir şey yoksa yazma (sorgu ve updated_at gürültüsü olmasın; GET'ten de çağrılır).
+  const unchanged = !discoveredCustomDomain
+    && (state.domain === undefined || state.domain === deployment.domain)
+    && (!providerBuildPack || providerBuildPack === deployment.build_pack)
+    && (authorizedAutoDeploy === undefined || authorizedAutoDeploy === deployment.auto_deploy);
+  if (unchanged) return publicChanged;
 
   try {
     await withUser(userId, (tx) => tx`
       UPDATE deployments
+      SET domain = COALESCE(${state.domain ?? null}::text, domain),
           build_pack = COALESCE(${providerBuildPack}::text, build_pack),
           custom_domain_www = CASE WHEN custom_domain IS NULL AND ${discoveredCustomDomain}::text IS NOT NULL
                                    THEN ${discoveredWww}::boolean ELSE custom_domain_www END,
@@ -1705,12 +1729,14 @@ async function syncApplicationMetadata(userId, deployment, application) {
     console.warn(`[deploy] özel alan adı içe aktarılamadı (${deployment.id}): alan adı kullanımda`);
     await withUser(userId, (tx) => tx`
       UPDATE deployments
+      SET domain = COALESCE(${state.domain ?? null}::text, domain),
           build_pack = COALESCE(${providerBuildPack}::text, build_pack),
           auto_deploy = COALESCE(${authorizedAutoDeploy ?? null}::boolean, auto_deploy),
           updated_at = NOW()
       WHERE id = ${deployment.id}
     `);
   }
+  return true;
 }
 
 /**
@@ -2982,6 +3008,79 @@ export async function stopAllForAccount(accountId) {
 // çağrı Coolify'a iki istek demek. Kısa TTL + uçuştaki istekleri birleştirme.
 const SYNC_COALESCE_TTL_MS = 4_000;
 const coalescedSync = createCommitStatusCache({ max: 1024 });
+
+const withDeadline = (promise, ms) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error(`zaman aşımı (${ms} ms)`)), ms);
+  promise.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); });
+});
+const driftSeen = new Map();
+const driftThrottled = (key, minIntervalMs) => {
+  const now = Date.now();
+  if (now - (driftSeen.get(key) ?? 0) < minIntervalMs) return true;
+  driftSeen.set(key, now);
+  if (driftSeen.size > 2000) driftSeen.delete(driftSeen.keys().next().value);
+  return false;
+};
+
+/**
+ * Tek dağıtımın Coolify farkını GET sırasında kapatır (Coolify kazanır). Kısa zaman aşımı ve hata
+ * durumunda DB satırı aynen döner: sayfa asla bozulmaz. Dağıtım başına en çok `minIntervalMs`'de bir Coolify okuması.
+ */
+export async function reconcileDeploymentDrift(userId, deployment, { timeoutMs = 2000, minIntervalMs = 30_000 } = {}) {
+      || !coolify.isConfigured() || driftThrottled(`d:${deployment.id}`, minIntervalMs)) return deployment;
+  try {
+    const application = await withDeadline(coolify.getApplication(deployment.coolify_app_uuid), timeoutMs);
+    if (!application || typeof application !== "object") return deployment;
+    const changed = await syncApplicationMetadata(userId, deployment, application);
+    return changed ? ((await findDeployment(userId, deployment.id)) ?? deployment) : deployment;
+  } catch (error) {
+    console.warn(`[drift] ${deployment.id} Coolify ile karşılaştırılamadı, kayıtlı değerler gösteriliyor: ${error.message}`);
+    return deployment;
+  }
+}
+
+/**
+ * Internal yönetici "dış ağa açık uygulamalar" listesi için: Coolify'daki tek `/applications` listesiyle
+ * (önbellekli, tek istek) dış adresi olan uygulamaları ve listedeki satırları karşılaştırır. Kayıt dışı
+ * (Coolify'da açılmış) uygulamalar için yalnız fark varsa sahipler taranır. Hata/zaman aşımında sessizce vazgeçer.
+ * @returns {Promise<number>} düzeltilen satır sayısı
+ */
+export async function reconcileInternalPublicExposure({ timeoutMs = 3000, minIntervalMs = 20_000 } = {}) {
+  if (!internalMode() || !coolify.isConfigured() || driftThrottled("internal-public", minIntervalMs)) return 0;
+  try {
+    const applications = await withDeadline(coolify.listApplications(), timeoutMs);
+    const byUuid = new Map(applications.filter((app) => app?.uuid).map((app) => [app.uuid, app]));
+    const publicUuids = new Set([...byUuid].filter(([, app]) => deriveFqdnState(app, { internal: true }).publicDomain).map(([uuid]) => uuid));
+    const listed = await sql`SELECT id, owner_id FROM admin_list_public_apps()`;
+    const knownIds = new Set(listed.map((row) => row.id));
+    const knownUuids = new Set();
+    let changed = 0;
+    const fix = async (userId, deployment) => {
+      const app = byUuid.get(deployment.coolify_app_uuid);
+      const state = deriveFqdnState(app, { internal: true, exposure: deployment.exposure });
+      if (await applyPublicDomainChange(userId, deployment, publicDomainChange(deployment, state.publicDomain))) changed += 1;
+    };
+    for (const row of listed) {
+      const deployment = await findDeployment(row.owner_id, row.id);
+      if (!deployment) continue;
+      knownUuids.add(deployment.coolify_app_uuid);
+      await fix(row.owner_id, deployment);
+    }
+    // Listede olmayan ama Coolify'da dış adresi bulunan uygulama var mı: yalnız o zaman sahip taraması.
+    const unlisted = new Set([...publicUuids].filter((uuid) => !knownUuids.has(uuid)));
+    if (unlisted.size) {
+      for (const { user_id: ownerId } of await sql`SELECT user_id FROM monitored_deployment_owners()`) {
+        for (const deployment of await listDeployments(ownerId)) {
+          if (unlisted.has(deployment.coolify_app_uuid) && !knownIds.has(deployment.id)) await fix(ownerId, deployment);
+        }
+      }
+    }
+    return changed;
+  } catch (error) {
+    console.warn(`[drift] dış ağ listesi Coolify ile karşılaştırılamadı: ${error.message}`);
+    return 0;
+  }
+}
 
 /**
  * `syncStatus`'un kısa süre birleştirilen hâli. Önbelleğe ANCAK sahiplik

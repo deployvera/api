@@ -2076,7 +2076,7 @@ const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max:
  * Aksi halde bu uç nokta, hangi e-postaların sistemde olduğunu öğrenmek
  * için taranabilirdi.
  */
-  try {
+  } catch (error) {
   }
 });
 
@@ -3836,9 +3836,12 @@ router.get("/deployments/:id/builds/:buildId/resource-usage",requireAuth,require
 
 router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
   try {
+    let deployment = await findDeployment(resourceUserId(req), req.params.id);
     if (!deployment) {
       return res.status(404).json({ status: "Deployment not found", code: "DEPLOYMENT_NOT_FOUND" });
     }
+    // Coolify'da elle değişen adresler (dış ağ, özel alan adı…): kısa zaman aşımı, hata olursa DB satırı.
+    deployment = await reconcileDeploymentDrift(resourceUserId(req), deployment);
     res.json({ status: "ok", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
