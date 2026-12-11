@@ -400,6 +400,8 @@ export async function processPaddleWebhook(
     stopDeployments = null,
     stopDatabases = null,
     onPaymentCompleted = null,
+    // Ödeme başarısız / past_due: sahibe bildirim (billing-notices.js notifyOwnerPaymentProblem). Hata webhook'u bozmaz.
+    onPaymentFailed = null,
     onSetupPaid = null,
     logger = console,
   } = {},
@@ -508,7 +510,33 @@ export async function processPaddleWebhook(
         ]);
       }
       invalidatePaddleFounderCache();
+      // Yenileme tahsilatı başarısız (Paddle past_due): sahibe bildirim. Anahtar abonelik + dönem sonudur; aynı dönem için tekrarlanan
+      // past_due güncellemeleri tek e-posta üretir.
+      if (onPaymentFailed && String(data?.status || "").toLowerCase() === "past_due") {
+        try {
+          await onPaymentFailed({
+            dedupeKey: `paddle-pastdue:${subscriptionId}:${data?.current_billing_period?.ends_at ?? ""}`,
+            userId: custom.userId || outcome?.user_id || null, paddleCustomerId: customerId || null,
+            amount: subUnitPrice, currency: currencyCode, sandbox: isSandbox, reason: "Paddle aboneliği past_due (yenileme tahsilatı başarısız)",
+          });
+        } catch (err) { logger.warn(`[paddle] ödeme sorunu bildirimi hatası: ${err?.message ?? err}`); }
+      }
       return { handled: true, eventId, eventType, outcome };
+    }
+
+    if (eventType === "transaction.payment_failed") {
+      const currencyCode = String(data?.currency_code || data?.details?.totals?.currency_code || "USD").toUpperCase();
+      const total = amountFromLowestDenomination(data?.details?.totals?.grand_total ?? data?.details?.totals?.total ?? 0, currencyCode);
+      const code = String(data?.payments?.find?.((p) => p?.error_code)?.error_code ?? "").slice(0, 80);
+      if (onPaymentFailed) {
+        try {
+          await onPaymentFailed({
+            dedupeKey: `paddle:${eventId}`, userId: custom.userId || null, paddleCustomerId: String(data?.customer_id || "") || null,
+            amount: total, currency: currencyCode, sandbox: isSandbox, reason: code ? `Paddle hata kodu: ${code}` : "Paddle ödemesi başarısız",
+          });
+        } catch (err) { logger.warn(`[paddle] ödeme sorunu bildirimi hatası: ${err?.message ?? err}`); }
+      }
+      return { handled: true, eventId, eventType };
     }
 
       // Kurulum hizmeti: abonelik/fatura kaydı oluşturulmaz; operatör için destek talebi açılır.
@@ -540,6 +568,7 @@ export async function processPaddleWebhook(
       const adminTestDiscountId = await resolveAdminTestDiscountId({ env, db });
 
       let discountPercent = null;
+      let discountCode = null;
       if (total <= 0) {
         discountPercent = 100;
       } else if (discountId) {
@@ -547,6 +576,8 @@ export async function processPaddleWebhook(
         if (dObj?.type === "percentage" && Number.isFinite(Number(dObj.amount))) {
           discountPercent = Math.min(100, Math.max(0, Number(dObj.amount)));
         }
+        // Kurucu indirimi kodsuzdur (otomatik uygulanır); kupon kodları Paddle indirim nesnesinin `code` alanındadır.
+        discountCode = String(dObj?.code ?? "").trim().slice(0, 64) || null;
       }
       if (discountPercent == null && preDiscountSubtotal > 0 && discountAmount > 0) {
         discountPercent = Math.min(100, Math.round((discountAmount / preDiscountSubtotal) * 10000) / 100);
@@ -579,6 +610,16 @@ export async function processPaddleWebhook(
         )
       `;
       invalidatePaddleFounderCache();
+      // Faturada gösterilecek indirim bilgisi (kod / yüzde / tür). Tutarlar zaten kayıtlıdır; yalnız etiket verisi yazılır, hata ödemeyi bozmaz.
+      if (outcome?.invoice_id && (discountAmount > 0 || discountId || isFreeDiscount)) {
+        try {
+          const founderId = discountId ? await resolveFounderDiscountId({ env, db }).catch(() => null) : null;
+          const kind = isFreeDiscount ? "FREE" : discountId && discountId === founderId ? "FOUNDER" : discountCode ? "CODE" : null;
+          await db`SELECT invoice_set_discount_meta(${outcome.invoice_id}::uuid, ${kind}, ${discountCode}, ${discountPercent}, ${discountAmount})`;
+        } catch (err) {
+          logger.warn(`[paddle] fatura indirim bilgisi yazılamadı: ${err?.message ?? err}`);
+        }
+      }
       // Paddle gerçektir: komisyon, net kazanç ve fatura numarası işlem kaydına yazılır. Hata ödemeyi bozmaz;
       // günlük senkron eksiği tamamlar.
       await recordPaddleTransaction(data, { db, isSandbox }).catch((err) => {

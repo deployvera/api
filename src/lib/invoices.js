@@ -1,11 +1,14 @@
 import crypto from "crypto";
 import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
+import { findPlan, priceForBillingCycle } from "./services.js";
 import { sendInvoiceMail, sendPaymentMail, sendOverdueMail, sendSuspendedMail } from "./mailer.js";
 import { getBillingProfile } from "./profile.js";
 import { decrypt, encrypt, isValidTurkishNationalId, normalizeNationalId, normalizePhone } from "../config/crypto.js";
 import * as iyzico from "./iyzico.js";
 import { isTurkeyCountry, normalizeIdentityDocument } from "./billing-region.js";
+import { invoiceBreakdown } from "./invoice-breakdown.js";
+import { notifyInvoiceEvent } from "./billing-notices.js";
 
 /**
  * Faturalar ve ödemeler.
@@ -72,6 +75,31 @@ export async function invoiceForService(
     )
   `;
 
+  // Kurucu indirimli sipariş: hizmetin `unit_price`ı indirim SONRASIDIR (services.js createService), faturada liste fiyatı/indirim
+  // saklanmazdı. Döküm için indirim tutarı unit_price / (1 - yüzde) - unit_price olarak türetilir (kuruş yuvarlaması ±0,01 olabilir);
+  // KDV ve toplam DEĞİŞMEZ.
+  const founderPercent = Number(service.discount_percent);
+  if (founderPercent > 0 && Number(invoice.discount_amount ?? 0) === 0) {
+    let discountAmount = null;
+    if (founderPercent < 100 && Number(service.unit_price) > 0) {
+      const list = Number(service.unit_price) / (1 - founderPercent / 100);
+      discountAmount = Math.round((list - Number(service.unit_price)) * 100) / 100;
+    } else if (founderPercent >= 100) {
+      // %100 kurucu indirimi: hizmetin unit_price'ı 0'dır; liste fiyatı planın güncel fiyatından türetilir (bulunamazsa tutar yazılmaz,
+      // döküm "Tam indirim (%100)" etiketiyle tutarsız gösterilir).
+      const plan = await findPlan(service.plan_id).catch(() => null);
+      const list = plan ? Number(priceForBillingCycle(plan, service.billing_cycle, service.currency ?? "TRY")) : 0;
+      discountAmount = Number.isFinite(list) && list > 0 ? Math.round(list * 100) / 100 : null;
+    }
+    if (founderPercent < 100 ? discountAmount != null : true) {
+      await sql`SELECT invoice_set_discount_meta(${invoice.id}, ${"FOUNDER"}, ${null}, ${Math.min(100, founderPercent)}, ${discountAmount})`
+        .catch((error) => console.warn(`[invoices] indirim bilgisi yazılamadı: ${error.message}`));
+      invoice.discount_kind = "FOUNDER";
+      invoice.discount_percent = Math.min(100, founderPercent);
+      if (discountAmount != null) invoice.discount_amount = discountAmount;
+    }
+  }
+
   if (!shouldPay) return { ...invoice, paid: false };
 
   const [{ invoice_mark_paid: ok }] = await sql`
@@ -87,6 +115,9 @@ export async function invoiceForService(
   );
   return { ...(fresh ?? invoice), paid: ok };
 }
+
+/** Fatura satırına API'nin hesapladığı tutar dökümünü ekler (liste fiyatı, indirim, net, KDV, toplam); panel yalnız gösterir. */
+export const withBreakdown = (row) => ({ ...row, breakdown: invoiceBreakdown(row) });
 
 export function listInvoices(userId) {
   // İlk satırın açıklaması listede "kalemler" sütununu dolduruyor; tüm
@@ -105,6 +136,7 @@ export function listInvoices(userId) {
     FROM invoices i
     LEFT JOIN services s ON s.id = i.service_id
     ORDER BY i.issued_at DESC
+  `).then((rows) => rows.map(withBreakdown));
 }
 
 export async function findInvoice(userId, invoiceId) {
@@ -123,6 +155,7 @@ export async function findInvoice(userId, invoiceId) {
     SELECT * FROM payments WHERE invoice_id = ${invoiceId} ORDER BY paid_at DESC
   `);
 
+  return { ...withBreakdown(rows[0]), lines, payments };
 }
 
 export class InvoiceError extends Error {
@@ -425,6 +458,10 @@ export async function notifyInvoice(email, invoice, { paid = false, lang, theme 
   await send({ to: email, invoice, lang, theme }).catch((error) => {
     console.warn(`[mail] fatura bildirimi gönderilemedi: ${error.message}`);
   });
+  // Sahibe para hareketi bildirimi (fatura kesildi / ödendi): ödeme yolları bu ortak fonksiyondan geçtiği için (sipariş, otomatik
+  // ödeme, ücretsiz fatura, iyzico/Paddle sonuçları) her biri kancayı devralır. Dedupe ve Internal/sandbox kuralları billing-notices.js'tedir;
+  // atlanırsa faturalama turu (dakikada bir) aynı olayı yine bulur.
+  void notifyInvoiceEvent(invoice?.id);
 }
 
 /** Vadesi geçmiş, hâlâ ödenmemiş fatura hatırlatması. */

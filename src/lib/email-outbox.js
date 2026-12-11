@@ -206,6 +206,7 @@ export function createEmailOutbox({ db = sql, now = () => new Date(), warn = con
   return { recordResult, record, isSuppressed, summary, listFailed, failureRate };
 }
 
+export const RETRYABLE_KINDS = Object.freeze(["invoice_overdue", "invoice_suspended", "billing_recovery"]);
 
 export function isRetryable(kind, errorCode) {
   return RETRYABLE_KINDS.includes(kind) && !NEVER_RETRY_KINDS.includes(kind) && !NON_DELIVERY_CODES.includes(errorCode);

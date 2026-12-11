@@ -65,6 +65,7 @@ ok("internal: scrub middleware is gated by the flag and method");
 
 // 4) Ticari e-posta türleri son kapıda düşer; OTP/şifre/güvenlik e-postaları düşmez.
   "freemium_upsell", "upgrade_offer", "upgrade_offer_followup", "feature_announcement", "resource_limit", "referral_invite_prompt", "referral_joined",
+  "admin_service_order", "admin_trial_started", "admin_billing_event", "billing_recovery"]) {
   assert.equal(mailer.isInternalCommercialMailKind(kind), true, kind);
 }
 for (const kind of ["otp", "password_reset", "login_alert", "ticket_reply", "deployment_failure"]) {

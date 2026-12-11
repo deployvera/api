@@ -7,6 +7,7 @@ import { sendComplimentaryExpiryMail } from "./mailer.js";
 import { maskRecipient } from "./email-outbox.js";
 import { processPaidDomainRegistrations } from "./domain-registrations.js";
 import { internalMode } from "./internal-mode.js";
+import { deliverOwnerBillingEvents, deliverRecoveryMails } from "./billing-notices.js";
 
 /**
  * Faturalama döngüsü: yenileme faturaları + vade takibi.
@@ -100,8 +101,17 @@ async function remindOverdue() {
       // sessizce boş döner (hata değil, hiç satır yok gibi görünür).
       const [invoice] = await withUser(
         row.user_id,
+        (tx) => tx`
+          SELECT i.*, s.status AS service_status FROM invoices i
+          LEFT JOIN services s ON s.id = i.service_id WHERE i.id = ${row.id}`,
       );
       if (!invoice) continue;
+      // Hizmet bu turda zaten askıya alındıysa "vade geçti" e-postası, aynı anda giden "askıya alındı" e-postasının ikizi olurdu:
+      // tek e-posta (askıya alma) yeterli; hatırlatma kapatılır, yenileme öncesi uyarı rolünü billing-notices.js "RENEWAL_HELPER" üstlenir.
+      if (invoice.service_status === "SUSPENDED") {
+        await sql`SELECT billing_mark_overdue_reminded(${row.id})`;
+        continue;
+      }
       await notifyOverdue(row.user_email, invoice);
       await sql`SELECT billing_mark_overdue_reminded(${row.id})`;
       sent += 1;
@@ -216,6 +226,14 @@ async function remindExpiringComplimentaryServices() {
   return sent;
 }
 
+/** Bildirim aşaması hata verirse faturalama döngüsünün geri kalanını (askıya alma, alan adları…) durdurmaz. */
+async function safeStage(label, work) {
+  try { return await work(); } catch (error) {
+    console.error(`[billing] ${label} başarısız: ${error.message}`);
+    return { sent: 0 };
+  }
+}
+
 /** Tek bir döngü: yenile → hatırlat → askıya al (normal + deneme). Sıra
  * bilinçli: önce bugünün faturası kesilir, sonra dünden kalan hatırlatılır,
  * en son ödenmeyenler askıya alınır. */
@@ -234,6 +252,7 @@ export async function runBillingCycle({ internal = internalMode() } = {}) {
       `;
       return {
         cancelled: 0, renewed: 0, reminded: 0, suspended: 0, trialsSuspended: 0,
+        ownerNotified: 0, recoveryMailed: 0,
       };
     }
     const cancelled = await expireInitialOrders();
@@ -246,6 +265,10 @@ export async function runBillingCycle({ internal = internalMode() } = {}) {
       await Promise.all([stopAllForService(row.user_id, row.id), stopAllManagedDatabasesForService(row.user_id, row.id)]);
     }
     const reminded = await remindOverdue();
+    // Sahibe para hareketi e-postaları (sipariş/ödeme/ödenmedi) ve müşteri kurtarma e-postaları; Internal'da çalışmaz (bu dal zaten internal değil).
+    // Askıya alma adımlarından SONRA: bu turda askıya alınan hizmete kurtarma e-postası gitmez.
+    const ownerNotified = (await safeStage("sahip bildirimleri", () => deliverOwnerBillingEvents())).sent ?? 0;
+    const recoveryMailed = (await safeStage("kurtarma e-postaları", () => deliverRecoveryMails())).sent ?? 0;
     const complimentaryReminded = await remindExpiringComplimentaryServices();
     const complimentarySuspended = await suspendExpiredComplimentaryServices();
     // Alan adı kayıtları: ödenmişleri kaydeder; hata fırlatmaz.
@@ -256,6 +279,7 @@ export async function runBillingCycle({ internal = internalMode() } = {}) {
     `;
     return {
       cancelled, renewed, reminded, suspended, trialsSuspended,
+      ownerNotified, recoveryMailed,
     };
   });
   if (!locked.acquired) {

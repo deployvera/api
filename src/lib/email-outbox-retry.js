@@ -25,6 +25,8 @@ const SPIKE_ALERT_TTL_SECONDS = 3600;
 const FAILURE_SENDERS = {
   invoice_overdue: sendOverdueMail,
   invoice_suspended: sendSuspendedMail,
+  // Ödeme kurtarma e-postası (db/238): aşama satır bağlamından gelir; fatura ödendi/iptal edildiyse yukarıdaki UNPAID kapısı durdurur.
+  billing_recovery: async (args) => (await import("./billing-notices.js")).resendRecoveryMail(args),
 };
 
 /** Yeniden denenebilir bir satırı sunucudaki güncel veriden yeniden üretip gönderir. */
@@ -34,6 +36,8 @@ export async function retryRow(row, {
   getInvoice = async (userId, invoiceId) => (await import("./invoices.js")).findInvoice(userId, invoiceId),
   isSuppressed = isRecipientSuppressed,
   senders = FAILURE_SENDERS,
+  // Yalnız billing_recovery: gönderim anındaki uygunluk (hizmet askıda mı, vade geçti mi, bastırma, sandbox, Internal...) ana seçimle aynı kurallardır.
+  recoveryEligible = async (invoiceId, notice) => (await import("./billing-notices.js")).recoveryStillEligible(invoiceId, notice, { db }),
   userEmail = async (userId) => (await withUser(userId, (tx) => tx`SELECT email FROM users`))[0]?.email,
 } = {}) {
   const send = senders[row.kind];
@@ -53,12 +57,18 @@ export async function retryRow(row, {
     await retire("RETRY_NOT_APPLICABLE");
     return { id: row.id, outcome: "NOT_APPLICABLE" };
   }
+  // Askıya alma faturayı UNPAID bırakır; bu yüzden "UNPAID" tek başına yetmez: kurtarma e-postası askıdaki/süresi geçmiş siparişe gitmez.
+  if (row.kind === "billing_recovery" && !(await recoveryEligible(context.invoiceId, String(context.stage ?? "")))) {
+    await retire("RETRY_NOT_APPLICABLE");
+    return { id: row.id, outcome: "NOT_APPLICABLE" };
+  }
   if (await isSuppressed(email)) {
     // Aynı satır SKIPPED_SUPPRESSED olarak kapanır.
     await createEmailOutbox({ db }).recordResult({ kind: row.kind, to: email, retryOf: row.id, code: "MAIL_RECIPIENT_SUPPRESSED" });
     return { id: row.id, outcome: "SKIPPED_SUPPRESSED" };
   }
   try {
+    const result = await send({ to: email, invoice, context, outbox: { retryOf: row.id, userId: row.user_id } });
     return { id: row.id, outcome: result?.delivered === true ? "SENT" : "FAILED" };
   } catch {
     // sendTracked sonucu zaten aynı satıra yazdı; hata metni dışarı taşınmaz.

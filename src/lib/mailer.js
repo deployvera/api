@@ -5,6 +5,8 @@ import { resourceLimitCopy } from "./resource-limit-copy.js";
 import { milestoneCopy } from "./user-milestone-copy.js";
 import { firstLiveCopy } from "./first-live-copy.js";
 import { purgeWarningCopy } from "./suspended-purge-copy.js";
+import { invoiceBreakdown, discountLabel, listPriceLabel, hasDiscountAmount } from "./invoice-breakdown.js";
+import { recoveryCopy } from "./billing-recovery-copy.js";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 import emailFeedbackStore from "./email-feedback-store.js";
@@ -117,6 +119,7 @@ const sendSmtpMail = createGuardedSmtpSender({
 const INTERNAL_COMMERCIAL_MAIL_KINDS = new Set([
   "freemium_upsell", "upgrade_offer", "upgrade_offer_followup", "feature_announcement", "resource_limit",
   "first_deploy_review", "referral_invite_prompt", "referral_joined",
+  "admin_service_order", "admin_trial_started", "admin_billing_event", "billing_recovery",
 ]);
 export const isInternalCommercialMailKind = (kind) => INTERNAL_COMMERCIAL_MAIL_KINDS.has(String(kind));
 
@@ -312,6 +315,7 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // Internal kurulumunda DeployVera simgesi kullanılmaz: MAIL_LOGO_URL verilmediyse logo hiç gösterilmez.
 const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https://deployvera.com/brand/misc/deployvera-email-icon-nova-88.png");
 
+/** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
   return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
@@ -722,10 +726,12 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
   });
 }
 
+async function sendAdminNotification(template, kind = "admin_notification", meta = {}) {
   if (!ADMIN_NOTIFICATION_EMAIL) {
     console.warn("[mail] ADMIN_NOTIFICATION_EMAIL tanımlı değil; yönetici bildirimi gönderilmedi");
     return { delivered: false };
   }
+  if (undelivered(kind, ADMIN_NOTIFICATION_EMAIL, meta)) {
     console.log(`[mail] (gönderilmedi) yönetici → ${template.subject}`);
     return { delivered: false };
   }
@@ -735,6 +741,8 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
     subject: template.subject,
     text: template.text,
     html: template.html,
+  }, meta);
+  if (info?.skipped) return { delivered: false };
   console.log(`[mail] yönetici bildirimi gönderildi → ${template.subject} (${info.messageId})`);
   return { delivered: true, messageId: info.messageId };
 }
@@ -925,8 +933,55 @@ const money = (amount, currency = "TRY") => {
 
 // [fatura no, KDV hariç tutar, içindeki KDV, genel toplam (KDV dahil)]. Fiyatlar KDV dahildir; vergi üstüne eklenmez, toplamın içinden ayrıştırılır.
 const invoiceLabels = { tr: ["Fatura no", "KDV hariç tutar", "İçindeki KDV", "Genel toplam (KDV dahil)"], en: ["Invoice no.", "Amount before VAT", "VAT included", "Total (VAT included)"], zh: ["发票编号", "不含税金额", "其中含增值税", "合计（含税）"], de: ["Rechnungsnummer", "Betrag ohne MwSt", "Enthaltene MwSt.", "Insgesamt (inkl. MwSt)"], fr: ["N° de facture", "Montant HT", "TVA incluse", "Total TTC"] };
+// Binlik ayraçlı tutar (tr/de/fr: 1.098,42; en/zh: 1,098.42). Eski `money` (ayraçsız) yalnız yönetici bildirimlerinde kalır.
+const LOCALE_NUM = { tr: "tr-TR", de: "de-DE", fr: "fr-FR", en: "en-US", zh: "zh-CN" };
+const moneyL = (amount, currency = "TRY", lang = "tr") => {
+  const text = new Intl.NumberFormat(LOCALE_NUM[lang] ?? "en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(amount) || 0);
+  return `${text} ${String(currency).trim() === "TRY" ? "₺" : String(currency).trim()}`;
+};
+
+const invoiceRow = (c, label, value, { strong = false, mono = true, muted = false } = {}) => `
         <tr>
+        </tr>`;
+
+/**
+ * Fatura satırları: fatura no -> (liste fiyatı, indirim) -> KDV hariç net tutar -> KDV -> genel toplam.
+ * İndirim yoksa eski düzen (no, toplam, KDV, KDV hariç) aynen korunur. Tutarlar sunucudaki `invoiceBreakdown`dan gelir;
+ * burada hesaplanmaz (KDV hesabı değişmez).
+ */
+const invoiceRows = (c, invoice, lang) => {
+  const labels = invoiceLabels[lang] || invoiceLabels.tr;
+  const b = invoiceBreakdown(invoice);
+  const cur = invoice.currency;
+  const rows = [invoiceRow(c, labels[0], String(invoice.number))];
+  if (b.discount) {
+    if (hasDiscountAmount(b.discount)) rows.push(invoiceRow(c, listPriceLabel(lang), moneyL(b.list_price, cur, lang)));
+    rows.push(invoiceRow(c, discountLabel(b.discount, lang), hasDiscountAmount(b.discount) ? `−${moneyL(b.discount.amount, cur, lang)}` : "—"));
+    rows.push(invoiceRow(c, labels[1], moneyL(invoice.subtotal, cur, lang)));
+    rows.push(invoiceRow(c, `${labels[2]} (%${invoice.tax_rate})`, moneyL(invoice.tax_amount, cur, lang)));
+    rows.push(invoiceRow(c, labels[3], moneyL(invoice.total, cur, lang), { strong: true }));
+  } else {
+    rows.push(invoiceRow(c, labels[3], moneyL(invoice.total, cur, lang), { strong: true }));
+    rows.push(invoiceRow(c, `${labels[2]} (%${invoice.tax_rate})`, moneyL(invoice.tax_amount, cur, lang)));
+    rows.push(invoiceRow(c, labels[1], moneyL(invoice.subtotal, cur, lang)));
+  }
+  return `
+      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 24px;border-collapse:collapse;">${rows.join("")}
       </table>`;
+};
+
+/** Düz metin sürümü için aynı döküm satırları. */
+const invoiceTextLines = (invoice, lang) => {
+  const b = invoiceBreakdown(invoice);
+  const cur = invoice.currency;
+  const lines = [`${invoice.number}`];
+  if (b.discount) {
+    if (hasDiscountAmount(b.discount)) lines.push(`${listPriceLabel(lang)}: ${moneyL(b.list_price, cur, lang)}`);
+    lines.push(hasDiscountAmount(b.discount) ? `${discountLabel(b.discount, lang)}: −${moneyL(b.discount.amount, cur, lang)}` : discountLabel(b.discount, lang));
+  }
+  lines.push(`${(invoiceLabels[lang] || invoiceLabels.tr)[3]}: ${moneyL(invoice.total, cur, lang)}`);
+  return lines.join("\n");
+};
 
 /** Yeni fatura bildirimi. */
 export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
@@ -935,6 +990,7 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
     ? "Hizmetiniz için fatura oluşturuldu. Ayrıntıları panelinizden görüntüleyebilirsiniz."
     : "An invoice was created for your service. You can view the details in your panel.");
 
+  const text = `${title}\n\n${lead}\n\n${invoiceTextLines(invoice, lang)}\n${panelUrl}\n`;
 
   const html = layout({
     theme,
@@ -959,6 +1015,7 @@ export function paymentTemplate({ invoice, lang, theme, panelUrl, hasAttachment 
           : "Your official PDF invoice is attached to this email.")
     : null;
 
+  const text = `${title}\n\n${lead}${attachmentNote ? `\n\n${attachmentNote}` : ""}\n\n${invoiceTextLines(invoice, lang)}\n${panelUrl}\n`;
 
   const html = layout({
     severity: "success",
@@ -982,6 +1039,7 @@ export function overdueTemplate({ invoice, lang, theme, panelUrl }) {
 
 ${lead}
 
+${invoiceTextLines(invoice, lang)}
 ${panelUrl}
 `;
 
@@ -1020,6 +1078,7 @@ export function suspendedTemplate({ invoice, lang, theme, panelUrl, trial = fals
 
 ${lead}
 
+${invoiceTextLines(invoice, lang)}
 ${panelUrl}
 `;
 
@@ -1078,6 +1137,114 @@ export const sendInvoiceMail = (options) => sendInvoiceLike("invoice_issued", in
 export const sendPaymentMail = (options) => sendInvoiceLike("invoice_paid", paymentTemplate, options);
 export const sendOverdueMail = (options) => sendInvoiceLike("invoice_overdue", overdueTemplate, options);
 export const sendSuspendedMail = (options) => sendInvoiceLike("invoice_suspended", suspendedTemplate, options);
+
+/* ------------------------------------------------------------------------------------------------
+ * Sahibe para hareketi bildirimleri (db/238, billing-notices.js). Alıcı ADMIN_NOTIFICATION_EMAIL'dir (sabit adres yok).
+ * Sandbox/test faturaları konuda "[TEST]" önekiyle gider.
+ * ---------------------------------------------------------------------------------------------- */
+const OWNER_EVENT_TITLES = {
+  OWNER_CREATED: "Yeni sipariş faturası",
+  OWNER_PAID: "Ödeme alındı",
+  OWNER_FAILED_INITIAL: "Ödeme tamamlanmadı (sipariş)",
+  OWNER_FAILED_RENEWAL: "Yenileme ödenmedi",
+  PAYMENT_FAILED: "Ödeme başarısız",
+};
+const OWNER_EVENT_LEADS = {
+  OWNER_CREATED: "Bir müşteri yeni bir sipariş verdi ve fatura kesildi.",
+  OWNER_PAID: "Bir fatura ödendi.",
+  OWNER_FAILED_INITIAL: "Sipariş faturası belirlenen süredir ödenmedi; ödeme terk edilmiş olabilir.",
+  OWNER_FAILED_RENEWAL: "Yenileme faturasının vadesi geçti ve ödeme alınamadı.",
+  PAYMENT_FAILED: "Ödeme sağlayıcısı bir ödemenin başarısız olduğunu bildirdi.",
+};
+
+/** @param {{event:string, ctx:object, panel?:string}} p  event: OWNER_CREATED | OWNER_PAID | OWNER_FAILED | PAYMENT_FAILED */
+  const kind = event === "OWNER_FAILED" ? (ctx.billing_kind === "RENEWAL" ? "OWNER_FAILED_RENEWAL" : "OWNER_FAILED_INITIAL") : event;
+  const title = OWNER_EVENT_TITLES[kind] ?? "Faturalama olayı";
+  const tag = ctx.is_sandbox ? "[TEST] " : "";
+  const hasInvoice = Boolean(ctx.number);
+  const amount = hasInvoice || ctx.total != null ? moneyL(ctx.total ?? 0, ctx.currency ?? "TRY", "tr") : null;
+  const b = hasInvoice ? invoiceBreakdown(ctx) : null;
+  const kindLabel = ctx.billing_kind === "RENEWAL" ? "Yenileme" : ctx.billing_kind === "INITIAL" ? "İlk sipariş" : null;
+  const customerUrl = ctx.user_id ? `${panel}/tiramisu/users/${ctx.user_id}` : `${panel}/tiramisu/users`;
+  const invoicesUrl = `${panel}/tiramisu/invoices`;
+
+  const rows = [
+    ["Müşteri", ctx.email ?? "—", false],
+    hasInvoice ? ["Fatura", String(ctx.number), true] : null,
+    amount ? ["Tutar", amount, true] : null,
+    ["Para birimi", String(ctx.currency ?? "—"), true],
+    kindLabel ? ["Tür", kindLabel, false] : null,
+    ctx.provider_label ? ["Sağlayıcı", ctx.provider_label, false] : null,
+    b?.discount ? ["İndirim", hasDiscountAmount(b.discount) ? `${discountLabel(b.discount, "tr")} · −${moneyL(b.discount.amount, ctx.currency, "tr")}` : discountLabel(b.discount, "tr"), false] : null,
+    ctx.plan_name ? ["Paket", `${ctx.plan_name}${ctx.billing_cycle ? ` · ${ctx.billing_cycle === "YEARLY" ? "yıllık" : "aylık"}` : ""}`, false] : null,
+    ctx.due_at && (kind === "OWNER_FAILED_INITIAL" || kind === "OWNER_FAILED_RENEWAL")
+      ? ["Vade", new Date(ctx.due_at).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" }), false] : null,
+    ctx.reason ? ["Neden", String(ctx.reason).slice(0, 200), false] : null,
+    ctx.user_role === "admin" ? ["Hesap", "yönetici hesabı", false] : null,
+    ctx.is_sandbox ? ["Ortam", "sandbox / test", false] : null,
+  ].filter(Boolean);
+
+  const text = `${tag}${title}\n\n${OWNER_EVENT_LEADS[kind] ?? ""}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join("\n")}\n\nMüşteri: ${customerUrl}\nFaturalar: ${invoicesUrl}\n`;
+  const html = layout({
+    lang: "tr",
+    severity: kind === "OWNER_PAID" ? "success" : kind.startsWith("OWNER_FAILED") || kind === "PAYMENT_FAILED" ? "warning" : "default",
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(OWNER_EVENT_LEADS[kind] ?? "")}</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 24px;border-collapse:collapse;">${rows.map(([k, v, mono]) => invoiceRow(c, k, v, { mono })).join("")}
+      </table>
+      ${cta(customerUrl, "Müşteriyi aç")}
+      <p class="nb-muted" style="margin:16px 0 0;font-size:14px;line-height:1.6;"><a href="${escapeHtml(invoicesUrl)}" style="color:${c.muted};">Faturalar listesi</a></p>`,
+  });
+  return { subject, text, html };
+}
+
+export const sendAdminBillingEventMail = (options) =>
+  sendAdminNotification(adminBillingEventTemplate(options), "admin_billing_event", {
+    userId: options?.ctx?.user_id ?? null,
+    context: { invoiceId: options?.ctx?.invoice_id ?? null, event: options?.event ?? null },
+  });
+
+/* ------------------------------------------------------------------------------------------------
+ * Müşteri kurtarma e-postaları (db/238, billing-recovery-copy.js). Ödemesi tamamlanmayan ilk siparişe ve ödenmeyen yenilemeye.
+ * email_outbox'a `billing_recovery` türüyle yazılır ve başarısız olursa email-outbox-retry yeniden dener (fatura ödendiyse/iptalse durur).
+ * ---------------------------------------------------------------------------------------------- */
+export function billingRecoveryTemplate({ name, lang, notice, invoice, cardEnabled = false, panel = PANEL }) {
+  const L = normalizeMailLang(lang);
+  const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
+  const id = /^[0-9a-f-]{36}$/i.test(String(invoice.id ?? invoice.invoice_id ?? "")) ? (invoice.id ?? invoice.invoice_id) : null;
+  const href = id ? `${panel}/clientarea/invoices/${id}${cardEnabled ? "/pay" : ""}` : `${panel}/clientarea/invoices`;
+  const copy = recoveryCopy({
+    lang: L, notice, firstName, number: invoice.number, plan: invoice.plan_name, cpu: invoice.cpu_limit, memoryMb: invoice.memory_mb,
+    diskGb: invoice.disk_gb, apps: invoice.app_quota, total: invoice.total, currency: invoice.currency, dueAt: invoice.due_at,
+    periodStart: invoice.period_start, cardEnabled, paymentFailure: invoice.payment_failure === true,
+  });
+  const text = `${copy.greeting}\n\n${copy.lead}\n${copy.facts.length ? `${copy.facts.map((f) => `- ${f}`).join("\n")}\n` : ""}\n${copy.paras.join("\n\n")}\n\n${href}\n\n${copy.sign}\n`;
+  const html = layout({
+    lang: copy.lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
+      <p class="nb-muted" style="margin:0 0 ${copy.facts.length ? 8 : 16}px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      ${copy.facts.length ? `<ul class="nb-muted" style="margin:0 0 16px;padding-left:20px;font-size:15px;line-height:1.6;color:${c.muted};">${copy.facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>` : ""}
+      ${copy.paras.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
+      ${cta(href, escapeHtml(copy.cta))}
+      <p class="nb-muted" style="margin:16px 0 0;font-size:14px;color:${c.muted};">${escapeHtml(copy.sign)}</p>`,
+  });
+  return { subject: copy.subject, text, html };
+}
+
+/** Başarısızlıkta atar (sendTracked sonucu email_outbox'a FAILED yazar ve yeniden denenir); alıcı/yapılandırma eksikse {delivered:false}. */
+export async function sendBillingRecoveryMail({ userId, to, name, lang, notice, invoice, cardEnabled = false, outbox = {} }) {
+  const mail = billingRecoveryTemplate({ name, lang, notice, invoice, cardEnabled });
+  const meta = { userId: userId ?? outbox.userId ?? null, context: { invoiceId: invoice.id ?? invoice.invoice_id, stage: notice }, retryOf: outbox.retryOf ?? null };
+  if (undelivered("billing_recovery", to, meta)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${mail.subject}`);
+    return { delivered: false };
+  }
+  const info = await sendTracked("billing_recovery", { ...senderHeaders(), to, subject: mail.subject, text: mail.text, html: mail.html }, meta);
+  if (info?.skipped) return { delivered: false };
+  console.log(`[mail] ${notice} → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId };
+}
 
   lang = normalizeMailLang(lang);
   const text = `${copy.title}\n\n${copy.lead}\n\n${panelUrl}\n`;

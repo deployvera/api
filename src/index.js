@@ -127,6 +127,7 @@ import { acceptRetentionOffer, retentionOfferFor, RetentionOfferError } from "./
 import { cancelPaddleSubscriptionForService } from "./lib/service-cancel.js";
 import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
+import { notifyInvoiceEvent, notifyOwnerPaymentProblem } from "./lib/billing-notices.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as coolifyClient from "./lib/coolify.js";
 import { makeBridgeItemOwners } from "./lib/bridge-item-owners.js";
@@ -2062,20 +2063,7 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
   }
 });
 
-// ------------------------------------------------------- şifre sıfırlama ---
-
-const resetRequestIpLimiter = rateLimit({ name: "reset-request-ip", max: 5, windowSeconds: 3600, keyFrom: clientIp });
-const resetRequestAccountLimiter = rateLimit({ name: "reset-request-account", max: 2, windowSeconds: 3600, keyFrom: ipAndEmail });
-const resetCompleteIpLimiter = rateLimit({ name: "reset-complete-ip", max: 20, windowSeconds: 3600, keyFrom: clientIp });
-const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("token") });
-
-/**
- * Sıfırlama bağlantısı ister.
- *
- * Yanıt HER ZAMAN aynı: adres kayıtlı olsa da olmasa da "gönderildi".
- * Aksi halde bu uç nokta, hangi e-postaların sistemde olduğunu öğrenmek
- * için taranabilirdi.
- */
+  try {
   } catch (error) {
   }
 });
@@ -2092,29 +2080,18 @@ const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max:
 
   try {
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-});
 
-  }
+}
 
-    try {
-      });
-    } catch (error) {
-    }
-
-  try {
   }
 }
 
-  try {
-  } catch (error) {
-  }
-});
 
   try {
+    }
     });
   } catch (error) {
   }
@@ -2126,7 +2103,7 @@ const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max:
 });
 
 
-
+    }
 
 
 
@@ -2472,6 +2449,8 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
       lang: req.body.lang,
       theme: req.body.theme,
     });
+    // Sahibe "yeni sipariş faturası" (+ otomatik ödendiyse "ödeme alındı") e-postası notifyInvoice içindeki kancadan gider
+    // (billing-notices.js; eski sendAdminServiceOrderMail yerine, aynı olay için tek e-posta).
 
     // Ödendiyse hizmet etkinleşti; güncel hâlini döndürüyoruz.
     const current = (await findService(resourceUserId(req), service.id)) ?? service;
@@ -2874,7 +2853,10 @@ router.post("/payments/paddle/webhook", paymentWebhookLimiter, async (req, res) 
           });
           recordServerJourney(userId, "payment");
         },
+        // Sahibe "ödeme alındı" (billing-notices.js): fatura Paddle webhook'unda PAID olduğu anda; tekrar eden webhook ikinci e-posta üretmez.
+        onPaymentFailed: (problem) => notifyOwnerPaymentProblem(problem),
         onPaymentCompleted: ({ user_id, invoice_id, transactionId }) => {
+          void notifyInvoiceEvent(invoice_id);
           recordServerJourney(user_id, "payment");
           void notifyPaddlePaymentCompleted({
             userId: user_id,
