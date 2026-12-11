@@ -6,6 +6,7 @@ import {
 } from "./onboarding-nudge.js";
 import { readFileSync } from "node:fs";
 import { onboardingNudgeSender, onboardingNudgeTemplate, onboardingNudgeUnsubscribe } from "./mailer.js";
+import sql from "../config/db.js";
 
 // Config: on by default and signed by the founder; one switch turns it off.
 assert.deepEqual(onboardingNudgeConfig({}), { enabled: true, senderName: "Alex Founder", delayMinutes: 15 });
@@ -195,3 +196,6 @@ assert.equal(await enqueueOnboardingNudge("u1", { db: live.db, config: on }), tr
 assert.match(live.calls[0].query, /onboarding_nudge_enqueue/);
 
 console.log("✓ onboarding nudge: first-person founder note for every new account, 5 languages x 4 stages, one send and one outcome per claimed account");
+
+// mailer.js writes to the outbox through the shared pool; close it so the process can exit.
+await sql.end({ timeout: 1 });
