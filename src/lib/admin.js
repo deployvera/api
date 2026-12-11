@@ -9,6 +9,7 @@ import { createFullRefund } from "./paddle.js";
 import { recordPaddleAdjustment } from "./paddle-transactions.js";
 import { requireMobileAdmin, useReadWindow } from "./admin-mobile.js";
 import { captureAdminLifecycle } from "./log-archive-capture.js";
+import { invalidatePlanCatalog } from "./plan-catalog-cache.js";
 
 /**
  * Yönetici yetkisi.
@@ -401,6 +402,8 @@ export const listPlansAll = () => sql`SELECT * FROM admin_list_plans()`;
 
 export async function updatePlan(planId, input) {
   for(const key of ["monthlyPriceEur","yearlyPriceEur"]) if(input[key]!=null && (typeof input[key]!=="number" || !Number.isFinite(input[key]) || input[key]<0)) throw new Error("Invalid EUR price");
+  try {
+  return await sql.begin(async tx => {
   const [plan] = await tx`
     SELECT * FROM admin_update_plan(
       ${planId}, ${input.monthlyPrice}, ${input.yearlyPrice},
@@ -415,9 +418,23 @@ export async function updatePlan(planId, input) {
   }
   return plan;
   });
+  } finally {
+    // Katalog önbelleği: yazı işlemi bittikten (commit ya da hata) sonra düşer; hatada gereksiz ama zararsız.
+    invalidatePlanCatalog();
+  }
 }
 
 export async function setPlanPaddle(adminId, planId, { productId = null, monthlyPriceId = null, yearlyPriceId = null } = {}) {
+  try {
+    const [plan] = await sql`
+      SELECT * FROM admin_set_plan_paddle(
+        ${adminId}, ${planId}, ${productId}, ${monthlyPriceId}, ${yearlyPriceId}
+      )
+    `;
+    return plan;
+  } finally {
+    invalidatePlanCatalog();
+  }
 }
 
 export async function setServiceStatus(serviceId, status) {

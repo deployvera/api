@@ -10,6 +10,11 @@ const SKIP_TRAFFIC_PREFIXES = ["/api/health", "/health", "/api/admin", "/admin",
 
 const memoryCache = new Map();
 let backfillInFlight = null;
+// geo_list_unresolved_ips() birçok tabloyu (geo_traffic_log dahil) baştan sona tarar; yönetici sayfaları
+// her açılışta tetiklediği için üretimde binlerce tam tarama oluşuyordu. Arka plan işi en sık dakikada bir çalışır.
+const BACKFILL_MIN_INTERVAL_MS = 60_000;
+let lastBackfillAt = null;
+export function resetBackfillThrottleForTests() { lastBackfillAt = null; backfillInFlight = null; }
 let ipWhoBlockedUntil = 0;
 
 function parseIpWho(data) {
@@ -235,7 +240,11 @@ export async function recordUserSignupGeo(userId, req, { db = sql, fetchImpl = f
 }
 
 /** Önceden kayıt olmuş kullanıcı/giriş/trafik IP'lerini küçük partiler hâlinde arka planda çözer. */
+export function backfillMissingIpGeo({ limit = 20, db = sql, fetchImpl = fetch, now = Date.now, minIntervalMs = BACKFILL_MIN_INTERVAL_MS } = {}) {
   if (backfillInFlight) return backfillInFlight;
+  const startedAt = now();
+  if (lastBackfillAt !== null && startedAt - lastBackfillAt < minIntervalMs) return Promise.resolve();
+  lastBackfillAt = startedAt;
   backfillInFlight = (async () => {
     try {
       const rows = await db`SELECT ip FROM geo_list_unresolved_ips(${limit})`;

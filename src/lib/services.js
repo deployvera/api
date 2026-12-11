@@ -4,6 +4,7 @@ import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 import { BILLING_CURRENCIES, currencyForCountry } from "./billing-region.js";
 import { internalMode } from "./internal-mode.js";
+import { planCatalogCache } from "./plan-catalog-cache.js";
 
 /**
  * Ürün kataloğu ve abonelikler.
@@ -34,6 +35,11 @@ export function priceForBillingCycle(plan, cycle, currency = "TRY") {
 
 export function listPlans({ category = null, includeUnavailable = false, currency = "TRY" } = {}) {
   if (!BILLING_CURRENCIES.has(currency)) throw new OrderError("INVALID_CURRENCY", "Unsupported currency");
+  // Herkese açık vitrin okuması: 30 sn önbellek, yönetici paket yazısında anında düşer (bkz. plan-catalog-cache.js).
+  return planCatalogCache.get(`${category ?? ""}|${includeUnavailable ? 1 : 0}|${currency}`, () => queryPlans({ category, includeUnavailable, currency }));
+}
+
+function queryPlans({ category, includeUnavailable, currency }) {
   return sql`
     SELECT id, category, kind, name,
            CASE WHEN ${currency}='USD' THEN monthly_price_usd WHEN ${currency}='EUR' THEN monthly_price_eur ELSE monthly_price END AS monthly_price,
