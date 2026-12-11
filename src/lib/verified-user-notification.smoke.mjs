@@ -16,6 +16,7 @@ for(const scenario of ['success','invalid','expired','active','race','mail-failu
  runInNewContext(route,{
   redisClient:{get:async()=>scenario==='expired'?null:'correct',incr:async()=>1,expire:async()=>{},del:async()=>{}},otpKey:()=>'',otpAttemptsKey:()=>'',OTP_TTL_SECONDS:300,OTP_MAX_ATTEMPTS:5,
   otpDestinationFromRow:()=>({target:user.email}),hashOtp:()=>scenario==='invalid'?'incorrect':'correct',Buffer,crypto,
+  recordMarketingEvent:async()=>{},recordServerJourney:()=>{},authFail:()=>{},clientIp:()=>'127.0.0.1',activateRegistrationSubscriber:async()=>{},awardUserMilestone:async()=>{},
   enqueueOnboardingNudge:async id=>{assert.equal(activated,true,'onboarding note is queued only after activation');assert.equal(id,user.id);nudgeCount++;if(scenario==='mail-failure')throw Error('fixture queue failure')},
   sendAdminVerifiedUserMail:async options=>{assert.equal(activated,true,'notification follows committed activation');mailCount++;mailOptions=options;if(scenario==='mail-failure')throw Error('fixture SMTP failure')},
   issueToken:()=>({token:'fixture-token',expiresInSeconds:600}),startSession:async()=>({token:'fixture-refresh',ttlSeconds:600}),deviceInfoFrom:()=>({}),setRefreshCookie:()=>{},publicUser:u=>u,

@@ -188,6 +188,9 @@ test("--http starts without DEPLOYVERA_TOKEN and exits cleanly on SIGTERM", asyn
   const bin = new URL("../bin/deployvera-mcp.js", import.meta.url).pathname;
   const child = spawn(process.execPath, [bin, "--http"], { env: { PATH: process.env.PATH, PORT: "0" } });
   await new Promise((resolve, reject) => { child.stdout.on("data", (d) => /listening/.test(String(d)) && resolve()); child.on("exit", () => reject(new Error("exited early"))); });
+  // The "listening" line is printed just before the SIGTERM handlers are registered; give the child a moment so the
+  // signal never lands in that window (it would end the process by signal, exit code null, instead of 0).
+  await new Promise((resolve) => setTimeout(resolve, 150));
   const code = await new Promise((resolve) => { child.on("exit", resolve); child.kill("SIGTERM"); });
   assert.equal(code, 0);
 });

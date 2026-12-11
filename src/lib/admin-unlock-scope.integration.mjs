@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import postgres from "postgres";
 
+// Yönetim alanı kapsamı: tüm yönetici okumaları kilit ister (4842230), yazma ve hassas okuma ayrıca işlem bazlı reauth ister.
 if (process.env.NODE_ENV !== "test" || process.env.DB_HOST !== "127.0.0.1") throw new Error("Local test database required");
 const { issueToken } = await import("./session.js");
 const mfa = await import("./mfa.js");
@@ -51,13 +52,32 @@ try {
   assert.equal((await call("/admin/services", { jwt: customer.jwt })).status, 404);
   assert.equal((await call(`/admin/users/${customer.id}/status`, { method: "POST", jwt: customer.jwt, body: { status: "ACTIVE" } })).status, 404);
 
+  const readPaths = [
     "/admin/overview", "/admin/users?scope=ALL", `/admin/users/${customer.id}`, `/admin/users/${customer.id}/workspace`,
     "/admin/services", "/admin/databases", "/admin/deployments", "/admin/invoices", "/admin/plans", "/admin/tickets",
     "/admin/logins", "/admin/audit", "/admin/revenue", "/admin/domain-prices", "/admin/domain-registrations",
+  ];
+  const deploymentReadPaths = [`/admin/deployments/${missing}`, `/admin/deployments/${missing}/builds`,
+    `/admin/deployments/${missing}/build-settings`, `/admin/deployments/${missing}/security`,
+    `/admin/deployments/${missing}/source-migration`];
+
+  // Okumalar kilitsiz: ADMIN_UNLOCK_REQUIRED (okuma da kilit ister).
+  for (const path of [...readPaths, ...deploymentReadPaths]) {
     const result = await call(path, { jwt: admin.jwt });
+    assert.equal(result.status, 403, `${path}: ${result.status} ${JSON.stringify(result.body)}`);
+    assert.equal(result.body.code, "ADMIN_UNLOCK_REQUIRED", path);
+  }
+
+  // Kilit açılınca okumalar 200 döner.
+  const grant = await mfa.grantUnlock(admin.id);
+  const unlocked = { "X-Admin-Unlock": grant.token };
+  for (const path of readPaths) {
+    const result = await call(path, { jwt: admin.jwt, headers: unlocked });
     assert.equal(result.status, 200, `${path}: ${result.status} ${JSON.stringify(result.body)}\n${logs}`);
   }
   // Dağıtım ayrıntısı/derleme geçmişi/ayarları kapıyı geçer; hedef yoksa uygulama kodu 404 döner.
+  for (const path of deploymentReadPaths) {
+    const result = await call(path, { jwt: admin.jwt, headers: unlocked });
     assert.equal(result.body?.code, "DEPLOYMENT_NOT_FOUND", `${path}: ${result.status} ${JSON.stringify(result.body)}`);
   }
 

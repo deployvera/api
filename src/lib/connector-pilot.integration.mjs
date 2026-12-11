@@ -22,6 +22,11 @@ const originalFetch = global.fetch;
 const coolifyPatches = [];
 global.fetch = async (url, options = {}) => {
   if (String(url).startsWith("https://coolify.example.test/api/v1/applications/")) {
+    const method = String(options.method || "GET").toUpperCase();
+    const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    // The build-limit sync reads the env list after the limits patch; it must see a real (empty) list.
+    if (method === "GET" && String(url).includes("/envs")) return json([]);
+    if (method === "PATCH") coolifyPatches.push(JSON.parse(String(options.body || "{}")));
     return new Response(JSON.stringify({ status: "ok" }), {
       status: 200,
       headers: { "content-type": "application/json" },

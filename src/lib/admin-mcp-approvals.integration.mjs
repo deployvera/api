@@ -6,6 +6,9 @@ import postgres from "postgres";
 import { createRealData } from "../../scripts/ops/lib/admin-mcp-data.mjs";
 
 if (process.env.NODE_ENV !== "test" || process.env.DB_HOST !== "127.0.0.1") throw new Error("Local test database required");
+// Every fixture customer shares the example.test domain and was just created, which the bulk-signup rule
+// (SIGNUP_BULK_DOMAIN_LIMIT, default 3) correctly flags and skips. This test is about approvals, not that rule.
+process.env.SIGNUP_BULK_DOMAIN_LIMIT = "1000";
 const sqlApp = (await import("../config/db.js")).default;
 const owner = postgres({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT), database: process.env.DB_NAME,
   user: process.env.DB_OWNER, password: process.env.DB_OWNER_PASSWORD, onnotice: () => {} });
@@ -438,7 +441,20 @@ try {
   assert.ok(annShown.payload.display.recipients.every((r) => /^.{0,2}\*\*\*@/.test(r.masked)));
   assert.deepEqual(Object.keys(annShown.payload.display.preview).sort(), ["de", "en", "fr", "tr", "zh"]);
   assert.equal(await approve(n1.approval_id, adminId), "approved");
+  // Onaydan sonra bir müşteri bülten çıkışı yapar: kitle değişir, onay artık eşleşmez (yeni onay gerekir), kimseye posta gitmez
   await owner`INSERT INTO newsletter_opt_outs (email) VALUES (${annTrial.email.toLowerCase()})`;
+  const mailsBeforeMismatch = announceMails.length;
+  assert.equal(await refusal(() => data.send_error_tracking_announcement({ approval_id: n1.approval_id })), "APPROVAL_MISMATCH");
+  assert.equal(announceMails.length, mailsBeforeMismatch, "uyumsuz onayla posta gitmez");
+  // Yeni kitle için taze onay: çıkış yapan kitlede yok, gönderim başarılı
+  const n1b = await data.send_error_tracking_announcement({});
+  assert.equal(n1b.status, "approval_required");
+  assert.notEqual(n1b.approval_id, n1.approval_id);
+  const [annShown2] = await sqlApp`SELECT * FROM admin_mcp_approval_get(${n1b.approval_id}, ${adminId})`;
+  assert.ok(!annShown2.payload.user_ids.includes(annTrial.id), "çıkış yapan yeni kitlede değil");
+  assert.ok(annShown2.payload.user_ids.includes(annPaid.id));
+  assert.equal(await approve(n1b.approval_id, adminId), "approved");
+  const nRes = await data.send_error_tracking_announcement({ approval_id: n1b.approval_id });
   assert.equal(nRes.status, "executed");
   assert.ok(!JSON.stringify(nRes).includes("@"));
   const mine = (id) => announceMails.filter((m) => m.userId === id);
@@ -447,6 +463,7 @@ try {
   for (const id of wantOut) assert.equal(mine(id).length, 0);
   assert.equal(mine(annPaid.id)[0].key, "error-tracking-2026-12");
   assert.equal((await owner`SELECT count(*)::int AS n FROM feature_announcements WHERE user_id = ${annPaid.id}`)[0].n, 1);
+  const [annAudit] = await owner`SELECT * FROM admin_audit WHERE action = 'FEATURE_ANNOUNCEMENT_SEND' AND detail->>'approval_id' = ${n1b.approval_id}`;
   assert.equal(annAudit.target_type, "feature_announcement");
   assert.ok(!JSON.stringify(annAudit.detail).includes("@"));
   // Yeniden çalıştırma: duyurulan tekrar gitmez
