@@ -1504,6 +1504,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
       coolify.getApplication(deployment.coolify_app_uuid),
       ensureProject(targetOwnerId, targetService),
     ]);
+    sourceEnvironmentUuid = await coolify.resolveApplicationEnvironmentUuid(application, sourceService.coolify_project_uuid);
     if (!sourceEnvironmentUuid) {
       throw new DeployError("DEPLOY_ENGINE_MOVE_UNAVAILABLE", "VeraCore Engine kaynak ortamı bulunamadı");
     }

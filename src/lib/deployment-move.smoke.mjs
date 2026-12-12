@@ -82,9 +82,24 @@ for (const buildPack of ['nixpacks', 'dockercompose']) {
 }
 console.log('✓ Compose restarts regenerate all services through the Compose buildpack');
 
+// Coolify 4.7.x returns only environment_id; the source environment uuid is resolved from the project.
+const resolveSource = providerSource.match(/export (async function resolveApplicationEnvironmentUuid[\s\S]*?)\n}\n/)[1] + '\n}';
+const projectRequests = [];
+const resolveEnvironmentUuid = runInNewContext(`(${resolveSource})`, {
+  request: async (path) => { projectRequests.push(path); return { environments: [{ id: 131, uuid: 'other-env' }, { id: 132, uuid: 'fake00000000000000000003', name: 'production' }] }; },
+});
+assert.equal(await resolveEnvironmentUuid({ environment: { uuid: 'nested-env' }, environment_id: 132 }, 'project'), 'nested-env');
+assert.equal(projectRequests.length, 0);
+assert.equal(await resolveEnvironmentUuid({ environment_id: 132 }, 'project'), 'fake00000000000000000003');
+assert.deepEqual(projectRequests, ['/projects/project']);
+assert.equal(await resolveEnvironmentUuid({ environment_id: 999 }, 'project'), null);
+assert.equal(await resolveEnvironmentUuid({}, 'project'), null);
+console.log('✓ service move: source environment uuid resolves from nested environment or environment_id');
+
 // Different project/service owners: execute the real orchestrator, no provider calls on denial.
 const moveSource=source.match(/export (async function moveDeployment[\s\S]*?)\nasync function setStatus/)[1];
  const target='11111111-1111-4111-8111-111111111111',calls=[];let moved=false;
+ const dep={id:'project',service_id:'source',status:'LIVE',coolify_app_uuid:'app'};let storedSource=null;
  class E extends Error{constructor(code){super(code);this.code=code}}
  managedLifecycleResources:async()=>[],snapshotLinkedResourceMoves:async()=>[],moveLinkedResources:async()=>{},
  authenticatedResourceActor:()=> 'actor',findDeployment:async()=>({...dep,service_id:moved?target:'source'}),
@@ -92,6 +107,9 @@ const moveSource=source.match(/export (async function moveDeployment[\s\S]*?)\na
  acquireServiceMutationLocks:async()=>({serviceIds:[],token:'lock'}),releaseServiceMutationLocks:async()=>calls.push('unlock'),acquireBuildSlot:async()=>{},releaseBuildSlot:async()=>{},
  reserveCapacity:async(user)=>{assert.equal(user,'company');calls.push('reserve');return{id:'reservation',effectiveCount:2}},
  applyServiceResourceShare:async(user)=>{assert.equal(user,'company');return{cpus:1,memoryMb:1024,diskGb:10,resourcePool:true}},
+ withUser:async(user,fn)=>{assert.equal(user,'owner');return fn(async(strings,...values)=>{const q=strings.join('?');assert.ok(!/SET\s+user_id/i.test(q));if(q.includes('SET service_id')){moved=true;storedSource=values}return[]})},
  releaseCapacity:async(user)=>assert.equal(user,'company'),reconcileServiceResources:async()=>{},setStatus:async()=>{},
+ if(allowed){await move('owner','project',target);assert.equal(moved,true);assert.ok(storedSource.includes(shape==='nested'?'old':'fake00000000000000000003'));assert.deepEqual(calls,['reserve','consume','provider','unlock'])}
  else{await assert.rejects(move('owner','project',target),{code:'TARGET_SERVICE_SHARING_REQUIRED'});assert.deepEqual(calls,[])}
+ console.log('✓ shared move: '+(allowed?'company capacity; source owner preserved ('+shape+' payload)':'denied before any provider change'));
 }

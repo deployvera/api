@@ -913,6 +913,21 @@ export const createPrivateKey = (name, privateKey) =>
 export const deletePrivateKey = (uuid) => request(`/security/keys/${uuid}`, { method: "DELETE" });
 
 export const getApplication = (uuid) => request(`/applications/${uuid}`);
+/**
+ * Uygulamanın ortam uuid'sini çözer. Eski Coolify yanıtı iç içe `environment.uuid`
+ * döndürür; 4.7.x yalnızca sayısal `environment_id` verir, bu durumda ortam
+ * uuid'si uygulamanın projesindeki ortam listesinden eşleştirilir.
+ */
+export async function resolveApplicationEnvironmentUuid(application, projectUuid) {
+  if (application?.environment?.uuid) return application.environment.uuid;
+  const environmentId = application?.environment_id;
+  if (environmentId == null || !projectUuid) return null;
+  const project = await request(`/projects/${projectUuid}`);
+  const environment = Array.isArray(project?.environments)
+    ? project.environments.find((item) => String(item?.id) === String(environmentId))
+    : null;
+  return environment?.uuid || null;
+}
 /** Sunucuda hâlâ tutulan, geri dönülebilir uygulama imajları. */
 export const listApplicationRollbackImages = (uuid) =>
 /** Coolify'ın mevcut çalışma ayarlarıyla seçilen eski imajı yayına alır. */
