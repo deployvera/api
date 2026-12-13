@@ -91,6 +91,7 @@ app.use("/api", express.json());
 const fakeAuth = (req, res, next) => {
   const u = req.headers["x-test-user"];
   if (!u) return res.status(401).json({ status: "Unauthorized" });
+  req.user = { id: String(u), email: `${u}@example.test` };
   next();
 };
 const findService = async (userId, id) => { const s = services.get(id); return s && s.user_id === userId && s.status !== "TERMINATED" ? { ...s } : undefined; };
@@ -122,12 +123,15 @@ r = await req("POST", et(ENDED));
 assert.equal(r.status, 403); assert.equal(r.body.reason, "trial_ended");
 assert.equal(fake.state.orgs.size, 0, "uygunsuz planda GlitchTip'e hiç çağrı yapılmaz");
 r = await req("GET", et(FREE));
+assert.deepEqual(r.body, { eligible: false, reason: "free_plan", enabled: false, status: null, dsn: null, webUrl: null, ingestRateLimit: null, retentionDays: 30 });
 r = await req("GET", et(TRIAL));
+assert.deepEqual(r.body, { eligible: true, reason: null, enabled: false, status: null, dsn: null, webUrl: null, ingestRateLimit: null, retentionDays: 30 });
 console.log("✓ uygunsuz plan: 403 + GET durumu");
 
 // ---- etkinleştirme: ücretli (standard)
 r = await req("POST", et(SA));
 assert.equal(r.status, 201, r.raw);
+assert.deepEqual(Object.keys(r.body).sort(), ["dsn", "eligible", "enabled", "ingestRateLimit", "reason", "retentionDays", "status", "webUrl"]);
 assert.equal(r.body.enabled, true); assert.equal(r.body.status, "active"); assert.equal(r.body.eligible, true); assert.equal(r.body.reason, null);
 assert.deepEqual(r.body.ingestRateLimit, { count: 5000, windowSeconds: 3600 });
 const rowA = await store.get(SA.id);
@@ -144,6 +148,18 @@ const orgsBefore = fake.state.orgs.size;
 r = await req("POST", et(SA));
 assert.equal(r.status, 200); assert.equal(fake.state.orgs.size, orgsBefore, "ikinci POST yeni organizasyon açmaz");
 assert.equal(r.body.dsn, `https://${rowA.key_public}@gt.example.test/${rowA.project_id}`);
+
+// ---- GlitchTip arayüzüne doğrudan erişim: hesap e-postası organizasyona davet edilir
+assert.equal(r.body.webUrl, "https://gt.example.test/");
+r = await req("POST", et(SA, "/access"));
+assert.equal(r.status, 200, r.raw);
+assert.deepEqual(r.body, { email: "user-a@example.test", alreadyMember: false, url: "https://gt.example.test/" });
+assert.deepEqual(fake.state.orgs.get(rowA.org_slug).members.get("user-a@example.test"), { orgRole: "manager", teams: [rowA.team_slug] }, "owner değil manager");
+r = await req("POST", et(SA, "/access"));
+assert.equal(r.body.alreadyMember, true, "ikinci davet 409 -> zaten üye");
+assert.equal((await req("POST", et(SA, "/access"), { user: "user-b" })).status, 404, "başka hesap davet isteyemez");
+assert.equal((await req("POST", et(TRIAL, "/access"))).status, 404, "etkin olmayan hizmette davet yok");
+console.log("✓ GlitchTip erişimi: davet, tekrar, yetkisiz");
 r = await req("GET", et(SA)); assert.equal(r.status, 200); assert.equal(r.body.enabled, true);
 // plan başına hız sınırları
 for (const [svcRow, expected, user] of [[TRIAL, 1000, "user-a"], [BASIC, 1000, "user-a"], [SB, 20000, "user-b"]]) {

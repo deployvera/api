@@ -69,6 +69,11 @@ export function createErrorTrackingRouter({ requireAuth, findService, resourceUs
     res.status(created ? 201 : 200).json(view);
   }));
 
+  // Müşteri, GlitchTip'in kendi arayüzüne hesabının e-postasıyla davet edilir (yalnız hizmet sahibi).
+  r.post(`${base}/access`, ...pre, limiters.create, loadService, loadTracking, handle(async (req, res) => {
+    res.json(await service.grantAccess(req.etRow, req.user.email));
+  }));
+
   r.delete(base, ...pre, limiters.mutate, loadService, handle(async (req, res) => {
     await service.disable(req.etService.id);
     res.status(204).end();

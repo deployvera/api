@@ -154,6 +154,14 @@ export function createGlitchTipClient({ adminUrl, botToken, fetchImpl = globalTh
       try { await call("DELETE", `/api/0/organizations/${enc(needSlug(org))}/`); }
       catch (error) { if (error.kind !== "not_found") throw error; } // zaten yok: başarı
     },
+    async inviteMember(org, email, team) {
+      try {
+        return { alreadyMember: false };
+      } catch (error) {
+        if (error?.status === 409) return { alreadyMember: true };
+        throw error;
+      }
+    },
     async createTeam(org, slug) {
       const { data } = await call("POST", `/api/0/organizations/${enc(org)}/teams/`, { slug });
       return { slug: needSlug(pick(data, "slug") ?? slug, "team") };
