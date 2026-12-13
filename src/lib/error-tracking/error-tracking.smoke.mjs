@@ -50,6 +50,8 @@ assert.deepEqual(E({ plan_id: "container-basic", is_trial: true, period_ends_at:
 assert.deepEqual(E({ plan_id: "container-standard" }), { eligible: true, reason: null });
 assert.deepEqual(E({ plan_id: "container-standard", status: "SUSPENDED" }), { eligible: false, reason: "not_configured" });
 assert.deepEqual(E({ plan_id: "container-standard", status: "TERMINATED" }), { eligible: false, reason: "not_configured" });
+assert.deepEqual(E({ plan_id: "container-standard", unit_price: 0 }), { eligible: true, reason: null }, "fiyatı 0 olan ücretli plan (hediye/yönetici hizmeti) uygundur");
+assert.deepEqual(E({ plan_id: "container-standard", unit_price: 0, status: "SUSPENDED" }), { eligible: false, reason: "not_configured" }, "askıdaki hediye hizmet uygun değildir");
 assert.deepEqual(E({ plan_id: "container-pro", unit_price: 0, is_complimentary_grant: true }), { eligible: true, reason: null });
 assert.deepEqual(E({ plan_id: "shared-x", plan_kind: "MANUAL" }), { eligible: false, reason: "not_configured" });
 console.log("✓ uygunluk: free_plan / trial_ended / ücretli");
