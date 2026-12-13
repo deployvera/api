@@ -43,6 +43,13 @@ export async function startFakeGlitchTip({ token = "bot-token-for-tests", defaul
         if (!state.orgs.delete(m[1])) return send(res, 404, {});
         return send(res, 204);
       }
+      if ((m = path.match(/^\/api\/0\/organizations\/([^/]+)\/members\/$/)) && req.method === "POST") {
+        const org = state.orgs.get(m[1]);
+        if (!org) return send(res, 404, {});
+        org.members ??= new Map();
+        if (org.members.has(body.email)) return send(res, 409, {});
+        return send(res, 201, { email: body.email });
+      }
       if ((m = path.match(/^\/api\/0\/organizations\/([^/]+)\/teams\/$/)) && req.method === "POST") {
         if (!state.orgs.has(m[1])) return send(res, 404, {});
         state.orgs.get(m[1]).teams.add(body.slug);

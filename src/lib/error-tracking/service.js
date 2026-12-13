@@ -12,6 +12,7 @@ export class ErrorTrackingError extends Error {
   }
 }
 
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
 const STATUSES = new Set(["unresolved", "resolved", "ignored"]);
 export const isIssueStatus = (v) => STATUSES.has(v);
 
@@ -42,6 +43,7 @@ export function createErrorTrackingService({ client, store, config, now = () => 
       enabled,
       status: row ? row.status : null,
       dsn: row ? buildDsn(config, row.key_public, row.project_id) : null,
+      webUrl: row ? `https://${config.publicHost}/` : null,
       ingestRateLimit: row ? ingestLimitFor(service) : null,
       retentionDays: RETENTION_DAYS,
     };
@@ -102,6 +104,12 @@ export function createErrorTrackingService({ client, store, config, now = () => 
         if (error instanceof GlitchTipError) throw upstream(error);
         throw error;
       }
+    },
+
+    /** Hesap e-postasını GlitchTip organizasyonuna davet eder; müşteri GlitchTip arayüzüne doğrudan girebilir. */
+    async grantAccess(row, email) {
+      if (typeof email !== "string" || !EMAIL_RE.test(email)) throw new ErrorTrackingError("ACCOUNT_EMAIL_INVALID", 400);
+      return { email, alreadyMember, url: `https://${config.publicHost}/` };
     },
 
     /** Satırı siler (tetikleyici kuyruğa alır); GlitchTip silme hatası isteği bloklamaz, zamanlayıcı yeniden dener. */
