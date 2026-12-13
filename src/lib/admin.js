@@ -442,6 +442,10 @@ export async function setServiceStatus(serviceId, status) {
   return service;
 }
 
+export async function revokeComplimentaryService(adminId, serviceId) {
+  const [service] = await sql`SELECT * FROM admin_revoke_complimentary_service(${adminId}, ${serviceId})`;
+}
+
 export async function cancelInvoice(invoiceId) {
   const [invoice] = await sql`SELECT * FROM admin_cancel_invoice(${invoiceId})`;
   return invoice;
