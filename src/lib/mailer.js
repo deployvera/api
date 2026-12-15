@@ -702,7 +702,6 @@ export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, them
     landing ? `giriş: ${landing}` : "",
   ].filter(Boolean).join(" · ");
 
-  const title = "Yeni kullanıcı hesabı doğrulandı";
   const html = layout({
     lang: "tr",
     body: (c) => `
@@ -1438,12 +1437,45 @@ export async function sendDeploymentFailureMail({ to, deployment, theme = "auto"
   return { delivered: true };
 }
 
+/** Başarısız derleme nedeni: yalnız sabit tanı kodundan gelen kısa etiket, günlük metni asla. */
+export const FAILURE_REASON_TR = {
+  database_credentials: "Veritabanı kimlik bilgileri eksik veya geçersiz",
+  dns: "Sunucu adı çözümlenemedi",
+  database_unreachable: "Bağlantı reddedildi veya zaman aşımı",
+  database_schema: "Veritabanı şeması hazır değil",
+  port: "Uygulama portu açılamadı",
+  disk: "Disk alanı yetersiz",
+  permissions: "Dosya erişim izni hatası",
+  missing_module: "Başlangıç dosyası veya bağımlılık bulunamadı",
+  source_transfer: "Repo çekilirken bağlantı koptu",
+  native_dependency: "Sistem veya platform paketi kurulamadı",
+  missing_start: "Başlatma komutu bulunamadı",
+  node_version: "Node sürümü uyumsuzluğu",
+  memory: "Bellek yetersizliği",
+  source_access: "Kaynak depoya erişilemedi",
+  dependencies: "Bağımlılık kurulumu başarısız",
+  configuration: "Ortam değişkeni (.env) eksik veya geçersiz",
+  compile: "Derleme sırasında kod hatası",
+  startup_error: "Uygulama açılırken hata verdi",
+  unknown: "Neden günlükten belirlenemedi",
+};
+
+/** Tanı kodundan e-postada gösterilecek neden satırı; kod yoksa null. */
+export function failureReasonLabel(reason) {
+  const base = FAILURE_REASON_TR[reason?.code];
+  if (!base) return null;
+  return reason.code !== "unknown" && reason.confidence === "possible" ? `${base} (olası)` : base;
+}
+
 /** Operasyon ekibine gönderilen kısa build hatası uyarısı. Günlük ve sırlar e-postaya alınmaz. */
 export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const name = String(deployment.name || "Uygulama").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
+  const firstBuild = !runtime && deployment.firstBuild === true;
+  const cause = runtime ? null : failureReasonLabel(deployment.failureReason);
   const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
+  const text = `${subject}\n\nHata kodu: ${errorCode}\n${cause ? `Olası neden: ${cause}\n` : ""}Uygulama: ${name}\nMüşteri: ${customerEmail}\n\nGüvenli build ayrıntıları: ${adminUrl}\n`;
   const html = layout({
     severity: "danger",
     lang: "tr",

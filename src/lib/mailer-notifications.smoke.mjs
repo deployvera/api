@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 process.env.INTERNAL_MODE = "false"; // production-wording test: independent of the ambient Internal mode
 const {
+  adminDeploymentFailureTemplate,
   adminVerifiedUserTemplate,
   adminServiceOrderTemplate,
   adminTicketActivityTemplate,
@@ -128,6 +129,22 @@ const buildFailure = deploymentFailureTemplate({
 assert.match(buildFailure.text, /clientarea\/deployments\/deployment-1/);
 assert.match(buildFailure.html, /site &lt;unsafe&gt;/);
 assert.doesNotMatch(buildFailure.html, /site <unsafe>/);
+
+const adminFirst = adminDeploymentFailureTemplate({
+  deployment: { id: "d1", name: "site", firstBuild: true, failureReason: { code: "configuration", confidence: "detected" } },
+  customerEmail: "a@example.com",
+});
+assert.match(adminFirst.text, /Olası neden: Ortam değişkeni \(\.env\) eksik veya geçersiz/);
+assert.match(adminFirst.html, /Olası neden/);
+const adminPossible = adminDeploymentFailureTemplate({
+  deployment: { id: "d1", name: "site", failureReason: { code: "compile", confidence: "possible" } },
+  customerEmail: "a@example.com",
+});
+assert.match(adminPossible.subject, /^\[Dağıtım\] Derleme başarısız/);
+assert.match(adminPossible.text, /\(olası\)/);
+// Tanı yoksa satır hiç eklenmez; çalışma zamanı hatalarında da neden gösterilmez.
+assert.doesNotMatch(adminDeploymentFailureTemplate({ deployment: { id: "d1", name: "site" }, customerEmail: "a@example.com" }).text, /Olası neden/);
+assert.doesNotMatch(adminDeploymentFailureTemplate({ deployment: { id: "d1", name: "site", failureKind: "runtime", failureReason: { code: "port", confidence: "detected" } }, customerEmail: "a@example.com" }).text, /Olası neden/);
 
 for (const failureKind of ["runtime", "health"]) {
   const failure = deploymentFailureTemplate({
