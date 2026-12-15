@@ -58,11 +58,14 @@ export function configurationFingerprint(settings, envs) {
   const hash = (value) => createHash("sha256").update(String(value)).digest("hex");
   const list = (Array.isArray(envs) ? envs : []).filter((env) => env && !env.is_preview && typeof env.key === "string")
     .map((env) => [env.key, hash(env.value ?? "")]).sort((a, b) => a[0].localeCompare(b[0]));
+  const { buildPack, port, isStatic, baseDirectory, dockerfileLocation, startCommand, publishDirectory, installCommand } = settings || {};
+  return hash(JSON.stringify({ s: [buildPack, port, isStatic, baseDirectory, dockerfileLocation, startCommand, publishDirectory, installCommand || ""], e: list })).slice(0, 32);
 }
 
 const REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** Önceki başarısız derlemeyi okuyup "değişiklik yoksa aynı hata" bulgularını üretir; okunamazsa boş döner. */
+async function repeatFindings({ uuid, io, currentSha, envKeys, fingerprint, previous, settings = {} }) {
   if (!io.latestBuild) return [];
   try {
     const latest = await io.latestBuild(uuid);
@@ -72,6 +75,7 @@ const REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
     let entries = logs;
     if (typeof logs === "string") { try { entries = JSON.parse(logs); } catch { /* düz metin */ } }
     const text = Array.isArray(entries) ? entries.map((entry) => entry?.output || "").join("\n") : String(logs || "");
+    // Kod dışı, bilinen neden: ayar düzeltilir; "aynı hata tekrar eder" uyarısı yerine düzeltme gösterilir.
     const unchanged = Boolean(previous?.fingerprint && previous.fingerprint === fingerprint
       && Date.parse(previous.checkedAt || 0) <= Date.parse(latest.created_at || 0) + 60_000);
       latest, diagnosisCode: await io.diagnose(logs), missingEnv: missingEnvNamesFromLog(text), currentSha, envKeys, unchanged,
@@ -135,6 +139,7 @@ const FIX_BODY = {
   buildPack: (to) => ({ build_pack: to }),
   startCommand: (to) => ({ start_command: to }),
   publishDirectory: (to) => ({ publish_directory: to }),
+  installCommand: (to) => ({ install_command: to }),
 };
 
 /**
@@ -171,6 +176,7 @@ export async function runBuildPreflight({ uuid, application, deployment, source 
     if (!inputs?.detection) io.logger.warn(`[build-preflight] depo kuralları atlandı: deployment=${short} reason=${repoSkipped || "NO_INPUTS"}`);
     const fingerprint = configurationFingerprint(settings, envs);
     const previous = io.readPrevious ? await io.readPrevious(preflightStoreKey(deployment.id)).catch(() => null) : null;
+    result.findings.push(...await repeatFindings({ uuid, io, currentSha, envKeys: facts.envKeys, fingerprint, previous, settings }));
     result.blocked = result.findings.some((item) => item.severity === "block");
 
     const applied = [];
