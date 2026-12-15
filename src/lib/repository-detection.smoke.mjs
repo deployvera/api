@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  detectDeployment, gatherDetectionInputs, heavyBuildSignals, minimumVersionFromRange, parseDockerfilePort, sanitizeEntryName,
 } from "./repository-detection.js";
 
 const files = (...names) => names.map((name) => ({ name, type: "file" }));
@@ -440,3 +441,76 @@ assert.equal(parseDockerfilePort("A".repeat(70_000) + "\nEXPOSE 3000"), null);
   assert.equal(hugeText.dockerfileText, null);
 }
 
+// --- Ağır derleme sinyalleri ---
+{
+  const codes = (input) => heavyBuildSignals(input).map((signal) => signal.code);
+  assert.deepEqual(heavyBuildSignals(), []);
+  assert.deepEqual(detect().buildSignals, []);
+  // Sade Express projesi: sinyal yok.
+  assert.deepEqual(codes({ entries: files("package.json"), manifest: { scripts: { start: "node server.js" }, dependencies: { express: "4" } } }), []);
+
+  // BLA: bağımlılık (orta) ya da betikte açık çağrı (yüksek); ölçülmüş süre aralığı taşır.
+  const blaDep = heavyBuildSignals({ manifest: { devDependencies: { "bla-agents": "3.8.3" } } })[0];
+  assert.deepEqual(blaDep, { code: "bla_hardening", confidence: "medium", measured: { minSeconds: 39, maxSeconds: 100, basis: "bla_cold_73_chunks" } });
+  assert.equal(heavyBuildSignals({ manifest: { scripts: { postbuild: "bla harden dist" } } })[0].confidence, "high");
+
+  // Next.js + tip denetimi + tsc -b ölçümü.
+  const next = heavyBuildSignals({ manifest: { scripts: { build: "tsc -b && next build" }, dependencies: { next: "15" } } });
+  assert.deepEqual(next.map((signal) => signal.code), ["nextjs", "typecheck_in_build"]);
+  assert.equal(next[0].confidence, "high");
+  assert.equal(next[0].measured.basis, "next_build_sample");
+  assert.equal(next[1].measured.basis, "tsc_build_sample");
+  // tsc ama -b değil: tip denetimi var, ölçüm yok (uydurma süre yazılmaz).
+  const vueTsc = heavyBuildSignals({ manifest: { scripts: { build: "vue-tsc --noEmit && vite build" } } })[0];
+  assert.equal(vueTsc.code, "typecheck_in_build");
+  assert.equal(vueTsc.measured, undefined);
+  assert.deepEqual(codes({ manifest: { scripts: { build: "astro check && astro build" } } }), ["typecheck_in_build"]);
+  // "tsconfig" gibi alt dize tip denetimi sayılmaz.
+  assert.deepEqual(codes({ manifest: { scripts: { build: "vite build --config tsconfig-paths" } } }), []);
+
+  // Monorepo: workspaces alanı veya kök araç dosyaları.
+  assert.deepEqual(codes({ manifest: { workspaces: ["apps/*"] } }), ["monorepo"]);
+  assert.deepEqual(codes({ manifest: { workspaces: { packages: ["a"] } } }), ["monorepo"]);
+  for (const name of ["turbo.json", "nx.json", "pnpm-workspace.yaml", "lerna.json", "rush.json"]) assert.deepEqual(codes({ entries: files(name) }), ["monorepo"], name);
+  // Dizin olarak gelen turbo.json sayılmaz.
+  assert.deepEqual(codes({ entries: [{ name: "turbo.json", type: "dir" }] }), []);
+
+  // İndirme yapan paketler.
+  assert.deepEqual(codes({ manifest: { dependencies: { puppeteer: "22" } } }), ["puppeteer_download"]);
+  assert.deepEqual(codes({ manifest: { dependencies: { "puppeteer-core": "22" } } }), [], "puppeteer-core tarayıcı indirmez");
+  assert.deepEqual(codes({ manifest: { devDependencies: { cypress: "13" } } }), ["cypress_download"]);
+  assert.deepEqual(codes({ manifest: { devDependencies: { "@playwright/test": "1" } } }), [], "playwright install betikte yoksa işaretlenmez");
+  assert.deepEqual(codes({ manifest: { scripts: { postinstall: "playwright install --with-deps chromium" } } }), ["playwright_install"]);
+  assert.deepEqual(codes({ manifest: { dependencies: { "@prisma/client": "5" } } }), ["prisma_generate"]);
+  assert.deepEqual(codes({ manifest: { scripts: { build: "prisma generate && tsc" } } }), ["typecheck_in_build", "prisma_generate"]);
+
+  // sharp: yalnız 0.33 öncesi.
+  assert.deepEqual(codes({ manifest: { dependencies: { sharp: "^0.32.6" } } }), ["sharp_legacy"]);
+  assert.deepEqual(codes({ manifest: { dependencies: { sharp: "0.29.0" } } }), ["sharp_legacy"]);
+  assert.deepEqual(codes({ manifest: { dependencies: { sharp: "^0.33.5" } } }), []);
+  assert.deepEqual(codes({ manifest: { dependencies: { sharp: "latest" } } }), [], "belirsiz aralıkta sessiz");
+
+  // Yerel modüller: düşük güven, paket adları.
+  const native = heavyBuildSignals({ manifest: { dependencies: { bcrypt: "5", "node-sass": "9" } } })[0];
+  assert.deepEqual(native, { code: "native_modules", confidence: "low", packages: ["node-sass", "bcrypt"] });
+
+  // Büyük kilit dosyası: listedeki boyuta göre; süre yazılmaz.
+  assert.deepEqual(heavyBuildSignals({ entries: [{ name: "package-lock.json", type: "file", size: 2_500_000 }] }), [{ code: "large_lockfile", confidence: "medium" }]);
+  assert.deepEqual(codes({ entries: [{ name: "package-lock.json", type: "file", size: 400_000 }] }), []);
+  assert.deepEqual(codes({ entries: [{ name: "package-lock.json", type: "file" }] }), [], "boyut bilinmiyorsa sessiz");
+
+  // Python ML paketleri: requirements.txt satır başı adlarından.
+  assert.deepEqual(codes({ requirementsText: "flask==3\ntorch==2.3.0\n# tensorflow\ntensorflow-gpu>=2" }), ["pytorch", "tensorflow"]);
+  assert.deepEqual(codes({ requirementsText: "torchvision==0.18\ntorchaudio\n" }), [], "yalnız torch adı");
+  assert.deepEqual(codes({ requirementsText: "tensorflow-cpu==2.16" }), [], "zaten CPU sürümü");
+
+  // detectDeployment üzerinden: manifest yalnız package.json varsa kullanılır; requirements.txt metni geçer.
+  const viaDetect = detect({ entries: files("package.json", "requirements.txt"), manifest: { dependencies: { next: "15" } }, requirementsText: "torch\n" });
+  assert.deepEqual(viaDetect.buildSignals.map((signal) => signal.code), ["nextjs", "pytorch"]);
+  assert.deepEqual(detect({ entries: files("README.md"), manifest: { dependencies: { next: "15" } } }).buildSignals, [], "package.json yoksa manifest yok sayılır");
+  // Kötü niyetli girdi: sinyaller asla dosya içeriği taşımaz.
+  const hostile = heavyBuildSignals({ manifest: { scripts: { build: "next build # SECRET=abc" }, dependencies: { next: "x" } } });
+  assert.ok(!JSON.stringify(hostile).includes("SECRET"));
+}
+
+console.log("✓ repository deployment detection (flags, static rules, versions, EXPOSE, hostile input, build signals)");
