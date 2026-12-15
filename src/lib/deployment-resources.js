@@ -1,5 +1,6 @@
 /**
  * Derleme (build) sınırları: ücretsiz pakette bir derleme en çok 2 GB RAM ve 1 CPU çekirdeği kullanır;
+ * ücretli paketler 8 GB'ı korur ve CPU tavanı alır (basic 3, standard 4, pro 6; PAID_BUILD_CPUS_JSON ile değişir).
  * Değerler uygulamanın DEPLOYVERA_BUILD_MEMORY / DEPLOYVERA_BUILD_CPUS değişkenlerine yazılır
  * (scripts/ops/fix-coolify-build-memory.py okur; yama yalnızca AŞAĞI çekebilir, 8g üstü kırpılır).
  */
@@ -8,6 +9,7 @@ export const BUILD_LIMIT_ENV_KEYS = Object.freeze(["DEPLOYVERA_BUILD_MEMORY", "D
 const BUILD_LIMIT_VALUE = { memory: /^[1-9][0-9]{0,5}[mg]$/i, cpus: /^[0-9]{1,2}(?:\.[0-9]{1,2})?$/ };
 
 /** Ücretli paketlerin derleme CPU tavanı (çekirdek). Bilinmeyen/yeni paket sınırsız kalır (Coolify yaması varsayılanı). */
+export const PAID_BUILD_CPUS_DEFAULT = Object.freeze({ "container-basic": "3", "container-standard": "4", "container-pro": "6" });
 
 function paidBuildCpus(planId, env) {
   let table = PAID_BUILD_CPUS_DEFAULT;
