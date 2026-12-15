@@ -314,8 +314,11 @@ export async function getAccountWindow(userId, jti) {
   return { expiresAt, expiresInSeconds: Math.ceil((expiresAt - Date.now()) / 1000) };
 }
 
+/** Çıkışta bütün geçici yönetim ve hesap onayları da düşer. node-redis del() yalnız ilk argümanı siler; anahtarlar dizi olarak verilir. */
+export const revokeReauth = (userId) => redisClient.del([
   reauthKey(userId),
   actionReauthKey(userId),
   accountReauthKey(userId),
   accountReadReauthKey(userId),
   accountWindowKey(userId),
+]);
