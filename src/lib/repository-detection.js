@@ -166,6 +166,70 @@ function staticPackage(manifest) {
   return { publishDirectoryHint: hints.size === 1 ? [...hints][0] : null };
 }
 
+// Ağır derleme sinyalleri: derleme başlamadan "neden uzun sürebilir" sorusunu yanıtlar. Yalnız KOD döner
+// (panel metni 5 dilde kendisi yazar). `measured` yalnız ölçülmüş üretim verisi olan sinyallerde vardır:
+//   bla_cold_73_chunks   BLA sertleştirme, 73 chunk, önbellek boş: 39-100 sn
+//   next_build_sample    docs/ops/npm-layer-cache.md, 7 Ekim 2026 Next.js derlemesi: next build 169-184 sn
+//   tsc_build_sample     statik bir derlemede `tsc -b`: ~16 sn
+const MEASURED = {
+  bla: { minSeconds: 39, maxSeconds: 100, basis: "bla_cold_73_chunks" },
+  next: { minSeconds: 169, maxSeconds: 184, basis: "next_build_sample" },
+  tscBuild: { minSeconds: 16, maxSeconds: 16, basis: "tsc_build_sample" },
+};
+// shortcut: 1 MB eşiği ölçüme dayanmıyor (yalnız "uzun sürebilir" denir); kurulum süresi ölçülünce güncelle.
+const LARGE_LOCKFILE_BYTES = 1_000_000;
+const MONOREPO_FILES = ["turbo.json", "nx.json", "pnpm-workspace.yaml", "lerna.json", "rush.json"];
+const NATIVE_PACKAGES = ["node-sass", "bcrypt", "canvas", "sqlite3", "better-sqlite3", "node-gyp"];
+const BUILD_SCRIPT_NAMES = ["preinstall", "install", "postinstall", "prebuild", "build", "postbuild"];
+
+/**
+ * Derlemeyi uzatan, depo kökünden görülebilen özellikler. Saf; içerik döndürmez, yalnız kod/güven/paket adı.
+ * confidence: "high" (betikte/bağımlılıkta doğrudan görüldü) | "medium" | "low" (olası).
+ */
+export function heavyBuildSignals({ entries, manifest, requirementsText } = {}) {
+  const signals = [];
+  const add = (code, confidence, extra = {}) => signals.push({ code, confidence, ...extra });
+  const fileMap = new Map(fileEntries(entries).map((entry) => [entry.name, entry]));
+  const pkg = isPlainObject(manifest) ? manifest : null;
+  const deps = pkg ? dependencyNames(pkg) : new Set();
+  const scripts = pkg && isPlainObject(pkg.scripts) ? pkg.scripts : {};
+  const buildScripts = BUILD_SCRIPT_NAMES.map((name) => scripts[name]).filter((value) => typeof value === "string").join(" && ").slice(0, 4_000);
+
+  const blaScript = /\bbla(?:-agents)?\s+(?:harden|protect)\b|\bbla_harden\b/.test(buildScripts);
+  if (deps.has("bla-agents") || blaScript) add("bla_hardening", blaScript ? "high" : "medium", { measured: MEASURED.bla });
+
+  if (deps.has("next")) add("nextjs", /\bnext\s+build\b/.test(buildScripts) ? "high" : "medium", { measured: MEASURED.next });
+
+  const tscBuild = /\btsc\s+(?:-b|--build)\b/.test(buildScripts);
+  if (tscBuild || /\b(?:tsc|vue-tsc|svelte-check)\b|\bastro\s+check\b/.test(buildScripts)) {
+    add("typecheck_in_build", "high", tscBuild ? { measured: MEASURED.tscBuild } : {});
+  }
+
+  if ((pkg && (Array.isArray(pkg.workspaces) || isPlainObject(pkg.workspaces))) || MONOREPO_FILES.some((name) => fileMap.has(name))) add("monorepo", "high");
+
+  if (deps.has("puppeteer")) add("puppeteer_download", "high");
+  if (deps.has("cypress")) add("cypress_download", "high");
+  if (/\bplaywright\s+install\b/.test(buildScripts)) add("playwright_install", "high");
+  if (/\bprisma\s+generate\b/.test(buildScripts) || deps.has("@prisma/client")) add("prisma_generate", "medium");
+  const sharpRange = pkg ? [pkg.dependencies, pkg.devDependencies].find((field) => isPlainObject(field) && typeof field.sharp === "string")?.sharp : null;
+  const sharpMinimum = sharpRange ? minimumVersionFromRange(sharpRange, 2) : null;
+  // 0.33 öncesi sharp kurulumda libvips indirir ya da kaynaktan derler; 0.33+ hazır @img ikilileriyle gelir.
+  if (sharpMinimum && /^0\.(?:[0-9]|[12][0-9]|3[0-2])$/.test(sharpMinimum)) add("sharp_legacy", "medium");
+  const natives = NATIVE_PACKAGES.filter((name) => deps.has(name));
+  if (natives.length) add("native_modules", "low", { packages: natives });
+
+  const lock = ["package-lock.json", "yarn.lock", "pnpm-lock.yaml"].map((name) => fileMap.get(name)).find((entry) => entry?.size >= LARGE_LOCKFILE_BYTES);
+  if (lock) add("large_lockfile", "medium");
+
+  if (typeof requirementsText === "string") {
+    const names = new Set(requirementsText.split(/\r?\n/).slice(0, 2_000)
+      .map((line) => /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(line.replace(/#.*$/, ""))?.[1]?.toLowerCase()).filter(Boolean));
+    if (names.has("torch")) add("pytorch", "high");
+    if (names.has("tensorflow") || names.has("tensorflow-gpu")) add("tensorflow", "high");
+  }
+  return signals;
+}
+
 /**
  * Derive how a repository should be deployed from already-fetched root data.
  * Conservative: unsure -> false/null. Compose is never recommended (not run as-is here).
@@ -222,6 +286,7 @@ export function detectDeployment({ entries, manifest, composer, dockerfileText, 
     portFile,
     envNames,
     envFile,
+    buildSignals: heavyBuildSignals({ entries, manifest: packageJson ? manifest : null, requirementsText }),
   };
 }
 

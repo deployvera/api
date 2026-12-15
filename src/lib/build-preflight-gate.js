@@ -192,6 +192,8 @@ export async function runBuildPreflight({ uuid, application, deployment, source 
     if (summary.blocked && source !== "MANUAL") summary.blocked = false;
     summary.source = source;
     summary.fingerprint = fingerprint;
+    // Ağır derleme sinyalleri (yalnız kod): panel derleme sürerken "neden uzun sürüyor" diye gösterir.
+    summary.buildSignals = Array.isArray(inputs?.detection?.buildSignals) ? inputs.detection.buildSignals : [];
     if (currentSha) summary.commit = String(currentSha).slice(0, 40);
     if (result.findings.length) {
       io.logger.log(`[build-preflight] deployment=${short} source=${source} codes=${result.findings.map((item) => `${item.code}:${item.severity}`).join(",")} applied=${applied.join(",") || "-"} blocked=${summary.blocked}`);
