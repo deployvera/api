@@ -196,6 +196,7 @@ import {
 } from "./lib/idempotency.js";
 import { getDeploymentSecurity } from "./lib/image-scan.js";
 import { startFirstBuild } from "./lib/first-build.js";
+import { isWindowIntent } from "./lib/account-reauth-window.js";
 import { unlockAfterAccountReauth } from "./lib/account-reauth-unlock.js";
 import { sweepSuspendedAccountResources } from "./lib/suspended-resource-sweeper.js";
 import { inspectRepository, repositoryBranches } from "./lib/repository-inspection.js";
