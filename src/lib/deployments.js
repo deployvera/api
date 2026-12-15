@@ -1659,6 +1659,9 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
       console.warn(`[deploy] runtime bildirim kilidi yenilenemedi: ${error.message}`);
     });
   }
+  // Kod dışı bilinen neden (kilit dosyası vb.): ön kontrol ayarı düzeltip bir kez yeniden derler; e-posta gitmez.
+    const { startAutoHeal } = await import("./build-auto-heal.js");
+  }
   // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
   if (notify && notifyAllowed) {
     const errorCode = notify.failureKind === "runtime" ? "RUNTIME_CRASH_LOOP"

@@ -194,6 +194,7 @@ function nodeEngine(manifest) {
   }
 
   const nodeOnly = detection.packageJson && !detection.python && !detection.composer;
+  if (NODE_PACKS.has(buildPack) && !isStatic && nodeOnly && isObject(manifest) && !startCommand && listingComplete
     && !START_OVERRIDE_FILES.some(has)) {
     const scripts = isObject(manifest.scripts) ? manifest.scripts : {};
     const hasStart = typeof scripts.start === "string" && scripts.start.trim();
@@ -201,6 +202,10 @@ function nodeEngine(manifest) {
     if (!hasStart && !hasMain && !has("index.js")) {
       const entries = NODE_ENTRY_FILES.filter(has);
       const deps = new Set([...Object.keys(isObject(manifest.dependencies) ? manifest.dependencies : {}), ...Object.keys(isObject(manifest.devDependencies) ? manifest.devDependencies : {})]);
+      // Railpack SPA'ları ve kendi ipuçlarını kendisi başlatır: yalnız tek giriş dosyası varsa güvenli düzeltme alır.
+      if (buildPack === "railpack" && entries.length !== 1) {
+        // bilinçli olarak boş: engel/uyarı yok
+      } else if (detection.staticSite || NIXPACKS_SELF_START_DEPS.some((name) => deps.has(name))) {
         findings.push(finding("warn", "static_site_not_static", {
           tr: `Bu proje statik bir site gibi görünüyor ve start betiği yok. Derleme başarısız olursa Derleme ayarlarında "Statik site" seçeneğini açın${detection.publishDirectoryHint ? `, yayın dizini ${detection.publishDirectoryHint}` : ""}.`,
           en: `This looks like a static site with no start script. If the build fails, turn on "Static site" in Build settings${detection.publishDirectoryHint ? ` with publish directory ${detection.publishDirectoryHint}` : ""}.`,
@@ -533,4 +538,41 @@ export function evaluateRepeatFailure({ latest, diagnosisCode, missingEnv = [], 
     tr: `Bu commit son derlemede ${label.tr} nedeniyle başarısız oldu${unchanged ? " ve o zamandan beri ayarlar ile ortam değişkenleri değişmedi" : ""}. Değişiklik yapmadan tekrar denemek aynı sonucu verir; derleme günlüğündeki ilk hatayı düzeltip yeni commit gönderin veya ayarı değiştirin.`,
     en: `This commit failed in the last build because of ${label.en}${unchanged ? ", and the settings and environment variables have not changed since" : ""}. Retrying without changes gives the same result; fix the first error in the build log and push a new commit, or change the setting.`,
   }, { kb: diagnosisCode })];
+}
+
+// Son başarısız derlemenin günlüğünden öğrenilen, koda dokunmayan güvenli düzeltmeler (yalnız Nixpacks/Railpack:
+// kurulum komutu bizim ayarımızdır; Dockerfile kullanıcının dosyasıdır, ona dokunulmaz).
+const LEARNED_FIXES = [
+  {
+    code: "npm_lockfile_out_of_sync",
+    pattern: /`?npm ci`? can only install packages when your package\.json and package-lock\.json[\s\S]{0,80}in sync|npm (?:ERR!|error) code EUSAGE[\s\S]{0,400}Missing: \S+ from lock file/i,
+    to: "npm install",
+    tr: "Son derleme, package-lock.json dosyası package.json ile uyumsuz olduğu için durdu (npm ci). Bu derlemede bağımlılıkları \"npm install\" ile kurduk. Kalıcı çözüm: projede npm install çalıştırıp güncel package-lock.json'u commit edin.",
+    en: "The last build stopped because package-lock.json is out of sync with package.json (npm ci). This build installs dependencies with \"npm install\". For a lasting fix, run npm install and commit the updated package-lock.json.",
+  },
+  {
+    code: "npm_lockfile_missing",
+    pattern: /`?npm ci`? command can only install with an existing package-lock\.json/i,
+    to: "npm install",
+    tr: "Son derleme, depoda package-lock.json olmadığı için durdu (npm ci). Bu derlemede bağımlılıkları \"npm install\" ile kurduk. Daha hızlı ve tekrarlanabilir derleme için package-lock.json'u commit edin.",
+    en: "The last build stopped because the repository has no package-lock.json (npm ci). This build installs dependencies with \"npm install\". Commit package-lock.json for faster, repeatable builds.",
+  },
+  {
+    code: "pnpm_lockfile_outdated",
+    pattern: /ERR_PNPM_OUTDATED_LOCKFILE/,
+    to: "pnpm install --no-frozen-lockfile",
+    tr: "Son derleme, pnpm-lock.yaml package.json ile uyumsuz olduğu için durdu. Bu derlemede kilit dosyasını güncelleyerek kurduk. Kalıcı çözüm: pnpm install çalıştırıp güncel pnpm-lock.yaml'ı commit edin.",
+    en: "The last build stopped because pnpm-lock.yaml is out of sync with package.json. This build updates the lockfile while installing. For a lasting fix, run pnpm install and commit the updated pnpm-lock.yaml.",
+  },
+];
+
+/**
+ * @param {object} input
+ * @param {string} input.logText   Son başarısız derlemenin günlük metni (yalnız bellekte)
+ * @param {object} input.settings  applicationBuildSettings + installCommand
+ * @returns {object[]} "fix" bulguları (en fazla bir tane)
+ */
+  const rule = LEARNED_FIXES.find((item) => item.pattern.test(String(logText)));
+  if (!rule) return [];
+  return [finding("fix", rule.code, { tr: rule.tr, en: rule.en }, { fix: { field: "installCommand", from: "", to: rule.to }, kb: "dependencies", learned: true })];
 }
