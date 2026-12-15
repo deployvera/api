@@ -295,6 +295,7 @@ export async function requireAuth(req, res, next, ...options) {
   }
 
   req.user = { id: payload.sub, email: payload.email, role: payload.role };
+  req.authJti = payload.jti || null;
   req.authVerified = true;
   touchUserActivity(payload.sub);
   return next();

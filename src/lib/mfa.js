@@ -3,6 +3,7 @@ import sql from "../config/db.js";
 import redisClient from "../config/redis.js";
 import { grantUnlockToken } from "./admin-unlock-grant.js";
 import { issueLoginChallenge, consumeLoginChallenge } from "./login-challenge.js";
+import { windowSeconds } from "./account-reauth-window.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import {
   generateSecret,
@@ -48,6 +49,7 @@ const reauthKey = (userId) => `admin:reauth:${userId}`;
 const actionReauthKey = (userId) => `admin:reauth-action:${userId}`;
 const accountReauthKey = (userId) => `account:reauth-action:${userId}`;
 const accountReadReauthKey = (userId) => `account:reauth-read:${userId}`;
+const accountWindowKey = (userId) => `account:reauth-window:${userId}`;
 const attemptsKey = (userId) => `mfa:attempts:${userId}`;
 
 const MAX_ATTEMPTS = 5;
@@ -287,7 +289,33 @@ export async function checkAccountReadReauth(userId, token, method, path) {
   return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
 
+/**
+ * Kullanıcı başına tek, MUTLAK süreli pencere: yeni doğrulama değeri baştan yazar,
+ * kullanım süreyi uzatmaz. Erişim jetonunun jti'sine bağlıdır (başka oturum/jeton
+ * yenilemesi pencereyi kullanamaz).
+ */
+export async function grantAccountWindow(userId, jti) {
+  if (!jti) return null;
+  const seconds = windowSeconds();
+  const expiresAt = Date.now() + seconds * 1000;
+  await redisClient.set(accountWindowKey(userId), `${jti}:${expiresAt}`, { EX: seconds });
+  return { expiresAt, expiresInSeconds: seconds };
+}
+
+export async function getAccountWindow(userId, jti) {
+  if (!jti) return null;
+  const stored = await redisClient.get(accountWindowKey(userId));
+  if (!stored) return null;
+  const at = stored.lastIndexOf(":");
+  const expiresAt = Number(stored.slice(at + 1));
+  const a = Buffer.from(stored.slice(0, at));
+  const b = Buffer.from(String(jti));
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b) || !(expiresAt > Date.now())) return null;
+  return { expiresAt, expiresInSeconds: Math.ceil((expiresAt - Date.now()) / 1000) };
+}
+
   reauthKey(userId),
   actionReauthKey(userId),
   accountReauthKey(userId),
   accountReadReauthKey(userId),
+  accountWindowKey(userId),

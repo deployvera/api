@@ -12,7 +12,10 @@ const {
   grantAccountReadReauth,
   checkAccountReadReauth,
   revokeReauth,
+  grantAccountWindow,
+  getAccountWindow,
 } = await import("./mfa.js");
+const { isWindowIntent, windowSeconds } = await import("./account-reauth-window.js");
 
 const userId = crypto.randomUUID();
 
@@ -74,6 +77,39 @@ assert.equal(
   true,
   "sanitized log polling grant remains reusable during its short TTL",
 );
+
+// --- 5 dakikalık mutlak pencere ---
+assert.equal(windowSeconds(undefined), 300);
+assert.equal(windowSeconds("99999"), 600, "üst sınır 10 dk");
+assert.equal(windowSeconds("abc"), 300);
+for (const [m, p] of [
+  ["GET", "/deployments/a/logs"], ["GET", "/deployments/a/builds/b"], ["GET", "/deployments/a/sensitive-logs"],
+  ["GET", "/managed-databases/a/logs"], ["GET", "/deployments/a/envs"], ["POST", "/deployments/a/envs"],
+  ["POST", "/deployments/a/envs/bulk"], ["DELETE", "/deployments/a/envs/k"],
+]) assert.equal(isWindowIntent(m, p), true, `${m} ${p} pencereye dahil`);
+for (const [m, p] of [
+  ["POST", "/mfa/setup"], ["DELETE", "/me"], ["PATCH", "/me"], ["POST", "/me/access-tokens"],
+  ["POST", "/assistant-tokens"], ["POST", "/oauth/authorize/approve"], ["POST", "/approvals/a/approve"],
+  ["DELETE", "/github"], ["POST", "/services/a/cancel"], ["DELETE", "/services/a"],
+  ["DELETE", "/deployments/a"], ["POST", "/deployments/a/workspace"], ["PATCH", "/deployments/a/preview-auth"],
+  ["POST", "/database-connections/a/session"], ["GET", "/managed-databases/a/dump"],
+  ["POST", "/managed-databases/a/restore"], ["GET", "/managed-databases/a/connection"],
+  ["PUT", "/deployments/a/envs"], ["GET", "/deployments/a/envs/x"],
+]) assert.equal(isWindowIntent(m, p), false, `${m} ${p} pencere DIŞI`);
+
+const win = await grantAccountWindow(userId, "jti-1");
+assert.ok(win.expiresInSeconds <= 300 && win.expiresInSeconds > 0);
+assert.ok(await getAccountWindow(userId, "jti-1"), "aynı kullanıcı+jeton pencereyi kullanır");
+assert.equal(await getAccountWindow(userId, "jti-2"), null, "başka oturum/jeton kullanamaz");
+assert.equal(await getAccountWindow(crypto.randomUUID(), "jti-1"), null, "başka kullanıcı kullanamaz");
+assert.equal(await getAccountWindow(userId, undefined), null);
+const first = (await getAccountWindow(userId, "jti-1")).expiresAt;
+assert.equal((await getAccountWindow(userId, "jti-1")).expiresAt, first, "kullanım pencereyi uzatmaz");
+await redisClient.set(`account:reauth-window:${userId}`, `jti-1:${Date.now() - 1}`, { EX: 60 });
+assert.equal(await getAccountWindow(userId, "jti-1"), null, "süre dolan pencere kapalı");
+await grantAccountWindow(userId, "jti-1");
+await revokeReauth(userId);
+assert.equal(await getAccountWindow(userId, "jti-1"), null, "çıkışta pencere kapanır");
 
 await revokeReauth(userId);
 await redisClient.quit();
