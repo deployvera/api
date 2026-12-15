@@ -7,11 +7,19 @@ class DeployError extends Error {constructor(code,message){super(message);this.c
 const creationSource = source.slice(source.indexOf('export function normalizeCreationBuildPack'), source.indexOf('\nasync function internalGiteaAllowed')).replace('export ', '');
 const creation = runInNewContext(creationSource + '\nnormalizeCreationBuildPack', { DeployError, BUILD_PACKS: new Set(['nixpacks','railpack','static','dockerfile']) });
 for (const pack of ['dockercompose', 'unknown', '', null, {}]) assert.throws(() => creation(pack), { code: 'BUILD_SETTINGS_UNSUPPORTED' });
+const packConsts=source.slice(source.indexOf('const AUTO_BUILD_PACKS'),source.indexOf('const versionEnvKey'))+source.slice(source.indexOf('const versionEnvKey'),source.indexOf('\n',source.indexOf('const versionEnvKey')));
 const normalizers=source.slice(source.indexOf('export function normalizePublishDirectory'),source.indexOf('const SERVICE_MUTATION_LOCK_TTL_SECONDS')).replaceAll('export ','');
 const section=source.slice(source.indexOf('function settingsFromProvider'),source.indexOf('/** Stop the old public container')).replaceAll('export ','');
 const sourceEnv={SOURCE_LOCATION_ENABLED:'true'};
+const packHelpers=runInNewContext('const STATIC_BUILD_PACKS=new Set(["nixpacks","railpack"]);'+packConsts+';({AUTO_BUILD_PACKS,VERSION_ENV_KEYS,versionEnvKey})');
 const normalize=runInNewContext(normalizers+'\n'+section+'\nnormalizeBuildSettings',baseContext);
 const input={isStatic:false,port:3000,nodeVersion:'22',phpVersion:'auto',pythonVersion:'3.12',installCommand:'npm ci',buildCommand:'npm run build',startCommand:'npm run start'};
+assert.equal(normalize(input,'railpack').nodeVersion,'22');
+assert.equal(normalize(input,'railpack').pythonVersion,'3.12');
+assert.equal(normalize(input,'railpack').installCommand,'npm ci');
+assert.throws(()=>normalize({...input,phpVersion:'8.4'},'railpack'),{code:'BUILD_SETTINGS_UNSUPPORTED'},'RAILPACK_PHP_VERSION is not documented');
+assert.equal(normalize({...input,phpVersion:'keep'},'railpack').phpVersion,'keep');
+assert.throws(()=>normalize(input,'dockerfile'),{code:'BUILD_SETTINGS_UNSUPPORTED'});
 assert.equal(normalize(input,'nixpacks').nodeVersion,'22');
 assert.equal(normalize(input,'nixpacks').pythonVersion,'3.12');
 assert.equal(normalize({...input,isStatic:true,publishDirectory:'/dist'},'nixpacks').port,80);
@@ -99,3 +107,23 @@ assert.throws(()=>normalize({...switchInput,buildPack:'dockerfile',nodeVersion:'
 for(const pack of ['static','dockercompose','unknown','']) assert.throws(()=>normalize({...switchInput,buildPack:pack},'nixpacks'),{code:'BUILD_PACK_CHANGE_UNSUPPORTED'});
 assert.throws(()=>normalize({...switchInput,buildPack:'nixpacks'},'static'),{code:'BUILD_PACK_CHANGE_UNSUPPORTED'});
 assert.throws(()=>normalize({...switchInput,buildPack:'nixpacks'},'dockercompose'),{code:'BUILD_SETTINGS_UNSUPPORTED'});
+
+// Railpack mapping: RAILPACK_* version envs, carried on Nixpacks -> Railpack switch.
+async function railpackScenario({from='nixpacks',to='railpack',node='22',envs0}){
+ const calls=[];let envs=envs0.map(e=>({...e}));
+ let app={build_pack:from,ports_exposes:'3000',is_static:false,is_spa:false,publish_directory:'/dist',fqdn:'https://a.example',install_command:'',build_command:'',start_command:'',settings:{is_auto_deploy_enabled:false}};
+ const coolify={applicationBuildSettings:a=>({buildPack:a.build_pack,port:Number(a.ports_exposes),isStatic:a.is_static,isSpa:a.is_spa,publishDirectory:a.publish_directory}),getApplication:async()=>({...app}),listEnvs:async()=>envs.map(e=>({...e})),setApplicationAutoDeploy:async()=>{},listApplicationDeployments:async()=>[],
+ setApplicationBuildSettings:async(u,s)=>{app={...app,build_pack:s.buildPack,ports_exposes:String(s.port),install_command:s.installCommand,build_command:s.buildCommand,start_command:s.startCommand};},
+ setEnv:async(u,key,value)=>{calls.push('set:'+key);const i=envs.findIndex(e=>e.key===key);if(i>=0)envs[i]={...envs[i],value};else envs.push({key,value,uuid:key});},deleteEnv:async(u,id)=>{calls.push('del:'+id);envs=envs.filter(e=>e.uuid!==id)}};
+ const ctx={...baseContext,coolify,console,Promise,findDeployment:async()=>({id:'app',service_id:'s',coolify_app_uuid:'p',status:'LIVE'}),assertServiceOperable:()=>{},acquireServiceMutationLocks:async()=>({serviceIds:['s'],token:'l'}),releaseServiceMutationLocks:async()=>{},acquireBuildSlot:async()=>{},releaseBuildSlot:async()=>{},findSourceMigration:async()=>null,sourceMigrationOpenStates:[],withUser:async(u,fn)=>fn(()=>{}),withoutUnchangedSourceLocation:i=>i};
+ const fn=runInNewContext(normalizers+'\n'+section+'\nupdateDeploymentBuildSettings',ctx);
+ await fn('owner','app',{...input,buildPack:to,nodeVersion:node,phpVersion:'auto',pythonVersion:'auto'});
+ return {envs,calls,app};
+}
+let rp=await railpackScenario({from:'railpack',to:'railpack',envs0:[]});
+assert.equal(rp.envs.find(e=>e.key==='RAILPACK_NODE_VERSION').value,'22');assert.ok(!rp.envs.some(e=>e.key.startsWith('NIXPACKS_')));
+rp=await railpackScenario({node:'keep',envs0:[{key:'NIXPACKS_NODE_VERSION',value:'20',uuid:'old'}]});
+assert.equal(rp.envs.find(e=>e.key==='RAILPACK_NODE_VERSION').value,'20','keep carries the pinned version to the new name');assert.ok(!rp.envs.some(e=>e.key==='NIXPACKS_NODE_VERSION'));
+rp=await railpackScenario({node:'22',envs0:[{key:'NIXPACKS_NODE_VERSION',value:'20',uuid:'old'}]});
+assert.equal(rp.envs.find(e=>e.key==='RAILPACK_NODE_VERSION').value,'22');assert.ok(!rp.envs.some(e=>e.key==='NIXPACKS_NODE_VERSION'));
+console.log('✓ railpack version env mapping and nixpacks->railpack carry-over');
