@@ -92,6 +92,11 @@ import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor,
 // Varsayılan KAPALI.
 const BUILD_PACKS = new Set(["nixpacks", "dockerfile", "static", "railpack", ...(composeDeploymentsEnabled() ? ["dockercompose"] : [])]);
 const STATIC_BUILD_PACKS = new Set(["nixpacks", "railpack"]);
+// Otomatik derleyiciler; Dockerfile/Compose sürüm ve komutları kendi dosyalarından alır.
+const AUTO_BUILD_PACKS = STATIC_BUILD_PACKS;
+// Railpack belgeleri RAILPACK_NODE_VERSION ve RAILPACK_PYTHON_VERSION'ı doğrular; PHP için sürüm değişkeni yok (composer.json okunur).
+const VERSION_ENV_KEYS = { nixpacks: { node: "NIXPACKS_NODE_VERSION", python: "NIXPACKS_PYTHON_VERSION" }, railpack: { node: "RAILPACK_NODE_VERSION", python: "RAILPACK_PYTHON_VERSION" } };
+const versionEnvKey = (buildPack, language) => VERSION_ENV_KEYS[buildPack]?.[language];
 const TRANSITIONAL = new Set(["QUEUED", "BUILDING", "STARTING"]);
 const BUILD_SLOT_TTL_SECONDS = 2 * 60 * 60;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -852,7 +857,14 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
       sourceProvider: gitlabSource ? "GITLAB" : giteaSource ? "GITEA" : githubSource ? "GITHUB" : "PUBLIC",
     })
     : null;
+  const auto = AUTO_BUILD_PACKS.has(buildPack);
+  const nodeVersion = auto ? normalizeNodeVersion(input.nodeVersion) : null;
   const phpVersion = buildPack === "nixpacks" ? normalizePhpVersion(input.phpVersion) : null;
+  if (buildPack === "railpack" && normalizePhpVersion(input.phpVersion)) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "PHP sürüm seçimi Nixpacks ile kullanılabilir");
+  const pythonVersion = auto ? normalizePythonVersion(input.pythonVersion) : null;
+  const installCommand = auto ? normalizeBuildCommand(input.installCommand, "installCommand") : null;
+  const buildCommand = auto ? normalizeBuildCommand(input.buildCommand, "buildCommand") : null;
+  const startCommand = auto ? normalizeBuildCommand(input.startCommand, "startCommand") : null;
   const isStatic = input.isStatic === true;
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP için statik site modunu kapatın");
   if (isStatic && !STATIC_BUILD_PACKS.has(buildPack)) {
@@ -954,7 +966,9 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
     // denetimleri atlayabileceği için ilk build'den önce kapatılır.
     // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
+    if (nodeVersion) await coolify.setEnv(appUuid, versionEnvKey(buildPack, "node"), nodeVersion);
     if (phpVersion) await coolify.setEnv(appUuid, "DEPLOYVERA_PHP_VERSION", phpVersion);
+    if (pythonVersion) await coolify.setEnv(appUuid, versionEnvKey(buildPack, "python"), pythonVersion);
     for (const entry of initialEnv) {
       try { await coolify.setEnv(appUuid, entry.key, entry.value, { ...environmentScope(entry.key, entry.buildTime).options, is_multiline: entry.value.includes("\n") }); }
       catch { throw new DeployError("ENV_WRITE_FAILED", "Başlangıç ortam değişkenleri kaydedilemedi"); }
@@ -2353,13 +2367,16 @@ function parseIncludeWww(value) {
 const rowIncludeWww = (deployment) => deployment.custom_domain_www !== false;
 
 function settingsFromProvider(application, envs) {
+  const pack = application.build_pack === "railpack" ? "railpack" : "nixpacks";
   const version = (...keys) => {
     const raw = String(keys.map(key => envs.find(env => !env.is_preview && env.key === key)?.value).find(Boolean) || "auto");
     return raw === "auto" || /^\d+(?:\.\d+){0,2}$/.test(raw) ? raw : "custom";
   };
   return {
     ...coolify.applicationBuildSettings(application),
+    nodeVersion: version(versionEnvKey(pack, "node")),
     phpVersion: version("DEPLOYVERA_PHP_VERSION", "NIXPACKS_PHP_VERSION"),
+    pythonVersion: version(versionEnvKey(pack, "python")),
     composeFile: application.build_pack === "dockercompose" ? application.docker_compose_location : undefined,
     installCommand: application.install_command || "",
     buildCommand: application.build_command || "",
@@ -2387,6 +2404,9 @@ function assertBuildSettingsTarget(deployment) {
   const nodeVersion = input.nodeVersion === "keep" ? "keep" : normalizeNodeVersion(input.nodeVersion);
   const phpVersion = input.phpVersion === "keep" ? "keep" : normalizePhpVersion(input.phpVersion);
   const pythonVersion = input.pythonVersion === "keep" ? "keep" : normalizePythonVersion(input.pythonVersion);
+  const chosen = value => value && value !== "keep";
+  if (!AUTO_BUILD_PACKS.has(buildPack) && (chosen(nodeVersion) || chosen(phpVersion) || chosen(pythonVersion))) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Sürüm seçimi Nixpacks veya Railpack ile kullanılabilir; Dockerfile sürümünü deponuzda değiştirin");
+  if (buildPack === "railpack" && chosen(phpVersion)) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "PHP sürüm seçimi Nixpacks ile kullanılabilir");
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP uygulaması için statik site modunu kapatın");
   return { buildPack, buildPackChanged: buildPack !== currentBuildPack, port, isStatic, nodeVersion: nodeVersion || "auto", phpVersion: phpVersion || "auto", pythonVersion: pythonVersion || "auto",
     ...sourceLocationFor(input, buildPack),
@@ -2425,6 +2445,23 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
     if (builds.some(build => ["queued", "in_progress"].includes(String(build.status).toLowerCase()))) throw new DeployError("BUILD_IN_PROGRESS", "Derleme bitince ayarları değiştirin");
     changed = true;
     await coolify.setApplicationBuildSettings(deployment.coolify_app_uuid, settings, deployment.exposure === "PRIVATE" ? "" : application.fqdn);
+    if (AUTO_BUILD_PACKS.has(settings.buildPack)) {
+      const live = key => envs.filter(env => !env.is_preview && env.key === key);
+      const pairs = [["node", settings.nodeVersion], ["python", settings.pythonVersion]];
+      for (const [language, value] of pairs) {
+        const key = versionEnvKey(settings.buildPack, language);
+        // Nixpacks <-> Railpack geçişinde diğer yöntemin değişkeni silinir; "keep" ise değeri yeni ada taşınır.
+        const oldKey = before.buildPack !== settings.buildPack ? versionEnvKey(before.buildPack, language) : undefined;
+        const carried = oldKey && oldKey !== key ? live(oldKey)[0]?.value : undefined;
+        if (value === "keep") { if (carried) await coolify.setEnv(deployment.coolify_app_uuid, key, carried); }
+        else if (value && value !== "auto") await coolify.setEnv(deployment.coolify_app_uuid, key, value);
+        else for (const env of live(key)) await coolify.deleteEnv(deployment.coolify_app_uuid, env.uuid);
+        if (carried) for (const env of live(oldKey)) await coolify.deleteEnv(deployment.coolify_app_uuid, env.uuid);
+      }
+      if (settings.buildPack === "nixpacks" && settings.phpVersion !== "keep") {
+        for (const env of live("NIXPACKS_PHP_VERSION")) await coolify.deleteEnv(deployment.coolify_app_uuid, env.uuid);
+        if (settings.phpVersion && settings.phpVersion !== "auto") await coolify.setEnv(deployment.coolify_app_uuid, "DEPLOYVERA_PHP_VERSION", settings.phpVersion);
+        else for (const env of live("DEPLOYVERA_PHP_VERSION")) await coolify.deleteEnv(deployment.coolify_app_uuid, env.uuid);
       }
     }
     const [confirmedApplication, confirmedEnvs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
@@ -2432,6 +2469,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
     if (confirmed.buildPack !== settings.buildPack || confirmed.port !== settings.port || confirmed.isStatic !== settings.isStatic ||
         ["installCommand", "buildCommand", "startCommand"].some(key => confirmed[key].trim() !== settings[key]) ||
         ["baseDirectory", "dockerfileLocation"].some(key => settings[key] !== undefined && confirmed[key] !== settings[key]) ||
+        (AUTO_BUILD_PACKS.has(settings.buildPack) && ["nodeVersion", "phpVersion", "pythonVersion"].some(key => !(key === "phpVersion" && settings.buildPack !== "nixpacks") && settings[key] !== "keep" && confirmed[key] !== settings[key]))) {
       throw new DeployError("BUILD_SETTINGS_NOT_APPLIED", "Sağlayıcı ayarları doğrulanamadı; ayarları yenileyip kontrol edin");
     }
     await withUser(userId, tx => tx`UPDATE deployments SET port = ${settings.port}, updated_at = NOW() WHERE id = ${deploymentId}`);
@@ -2441,6 +2479,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
       try {
         await coolify.setApplicationBuildSettings(deployment.coolify_app_uuid, { ...before, buildPackChanged }, application.fqdn);
         const now = await coolify.listEnvs(deployment.coolify_app_uuid);
+        for (const key of ["NIXPACKS_NODE_VERSION", "RAILPACK_NODE_VERSION", "DEPLOYVERA_PHP_VERSION", "NIXPACKS_PHP_VERSION", "NIXPACKS_PYTHON_VERSION", "RAILPACK_PYTHON_VERSION"]) {
           const previous = envs.find(env => !env.is_preview && env.key === key);
           if (previous) await coolify.setEnv(deployment.coolify_app_uuid, key, previous.value);
           else for (const env of now.filter(env => !env.is_preview && env.key === key)) await coolify.deleteEnv(deployment.coolify_app_uuid, env.uuid);
