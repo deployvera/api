@@ -1620,6 +1620,7 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
       ? {
         email: before.email,
         name: before.name,
+        firstBuild: !before.last_deployed_at,
         notifyCustomer: before.build_failure_notifications === true,
         abuseFlagged: abuseFlaggedForAdminMail(before),
         failureKind: extra.lastError === "runtime_crash_loop" ? "runtime" : extra.lastError === "runtime_unhealthy" ? "health" : "build",
@@ -1648,6 +1649,10 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
   if (notify && notifyAllowed) {
     const errorCode = notify.failureKind === "runtime" ? "RUNTIME_CRASH_LOOP"
       : notify.failureKind === "health" ? "RUNTIME_HEALTHCHECK_FAILED" : "BUILD_FAILED";
+    const deployment = {
+      id: deploymentId, name: notify.name, failureKind: notify.failureKind, errorCode,
+      firstBuild: notify.firstBuild, failureReason: extra.failureReason ?? null,
+    };
     // Kötüye kullanım işaretli hesapların (askıda, karantinada veya ücretsiz planda proxy adı taşıyan)
     // derleme hataları admin kutusunu doldurmasın: risk bildirimi ve /tiramisu kötüye kullanım sayfası yeterli.
     if (notify.abuseFlagged) {
@@ -3276,6 +3281,7 @@ export async function syncStatus(userId, deploymentId) {
     }
     return updateStatus("FAILED", {
       lastError: diagnosis.code === "source_transfer" ? "source_transfer" : latest?.status ?? null,
+      failureReason: diagnosis,
     });
   }
 
