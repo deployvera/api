@@ -15,16 +15,20 @@ import {
 // --- Saf plan eşlemesi -------------------------------------------------------
 const base = { id: "01234567-89ab-4def-8123-456789abcdef", cpu_limit: 1, memory_mb: 1024, disk_gb: 5 };
 assert.deepEqual(buildLimitsForService({ ...base, plan_id: FREE_PLAN_ID }), { memory: "2g", cpus: "1" });
+for (const [plan, cpus] of [["container-basic", "3"], ["container-standard", "4"], ["container-pro", "6"]]) {
   assert.deepEqual(buildLimitsForService({ ...base, plan_id: plan }), { memory: null, cpus }, plan);
 }
 for (const plan of ["container-future", undefined, "__proto__", "constructor"]) assert.equal(buildLimitsForService({ ...base, plan_id: plan }), null, String(plan));
 assert.deepEqual(buildLimitsForService({ plan_id: "container-pro" }, { PAID_BUILD_CPUS_JSON: '{"container-pro":"6","container-future":"2.5","container-basic":"x"}' }), { memory: null, cpus: "6" });
 assert.deepEqual(buildLimitsForService({ plan_id: "container-future" }, { PAID_BUILD_CPUS_JSON: '{"container-future":"2.5"}' }), { memory: null, cpus: "2.5" });
 assert.deepEqual(buildLimitsForService({ plan_id: "container-basic" }, { PAID_BUILD_CPUS_JSON: '{"container-basic":"x"}' }), null);
+assert.deepEqual(buildLimitsForService({ plan_id: "container-basic" }, { PAID_BUILD_CPUS_JSON: "{bad" }), { memory: null, cpus: "3" });
 // Fiyatı 0 olan ücretli/hediye hizmet ve deneme ücretsiz sayılmaz (canlıda container-pro 0.00 hizmetleri var).
+assert.deepEqual(buildLimitsForService({ ...base, plan_id: "container-pro", unit_price: "0.00", is_trial: true, is_complimentary_grant: true }), { memory: null, cpus: "6" });
 assert.deepEqual(buildLimitsForService({ plan_id: FREE_PLAN_ID }, { FREE_BUILD_MEMORY: "1536m", FREE_BUILD_CPUS: "0.5" }), { memory: "1536m", cpus: "0.5" });
 assert.deepEqual(buildLimitsForService({ plan_id: FREE_PLAN_ID }, { FREE_BUILD_MEMORY: "2g; id", FREE_BUILD_CPUS: "0" }), { memory: "2g", cpus: "1" });
 assert.deepEqual(deploymentResourceShare({ ...base, plan_id: FREE_PLAN_ID }, 1).buildLimits, { memory: "2g", cpus: "1" });
+assert.deepEqual(deploymentResourceShare({ ...base, plan_id: "container-pro" }, 1).buildLimits, { memory: null, cpus: "6" });
 assert.ok(!("buildLimits" in deploymentResourceShare({ ...base, plan_id: "container-future" }, 1)));
 assert.deepEqual([...BUILD_LIMIT_ENV_KEYS], ["DEPLOYVERA_BUILD_MEMORY", "DEPLOYVERA_BUILD_CPUS"]);
 
