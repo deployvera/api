@@ -41,6 +41,7 @@ import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} fr
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
 import {makePublicPorts} from "./lib/public-ports.js";
 import {makeClientIpMode} from "./lib/client-ip-mode.js";
+import {makeDeploymentStorage} from "./lib/deployment-storage.js";
 import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
 import { awardUserMilestone } from "./lib/user-milestone.js";
@@ -2107,14 +2108,12 @@ router.get("/mfa", requireAuth, async (req, res) => {
 
 /** Kurulum: anahtar ve QR adresi üretir. Henüz etkin değil. */
 router.post("/mfa/setup", requireAuth, requireAccountReauth, async (req, res) => {
-  try {
-    const { secret, uri } = await mfa.startEnrollment(req.user.id, req.user.email);
-    res.json({ status: "ok", secret, uri });
   } catch (error) {
-    if (error instanceof mfa.MfaError) {
-      return res.status(400).json({ status: error.message, code: error.code });
-    }
-    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
   }
 });
 
@@ -2128,42 +2127,46 @@ router.post("/mfa/setup", requireAuth, requireAccountReauth, async (req, res) =>
   }
 });
 
-
-
-  try {
-  } catch (error) {
-  }
-
-});
-
   try {
   } catch (error) {
   }
 });
-
-    }
-
-
-  } catch (error) {
-  }
 
   try {
   } catch (error) {
   }
 });
 
+  try {
+  } catch (error) {
+  }
 });
 
-  }
+}
 
-  async (req, res) => {
-    try {
-      res.json({
-      });
-    } catch (error) {
-    }
-  },
-);
+  }
+}
+
+  try {
+  } catch (error) {
+  }
+}
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  }
+});
+
+
 
 
 
@@ -4009,6 +4012,21 @@ router.put("/deployments/:id/public-port", requireAuth, publicExposureAdminOnly,
 });
 router.delete("/deployments/:id/public-port", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
   try { res.json({ status: "Public port released", released: await publicPorts.release(resourceUserId(req), req.params.id) }); }
+  catch (error) { deployErrorResponse(res, error); }
+});
+
+// Kalıcı depolama (named volume): durum Coolify'dadır; değişiklik bir sonraki dağıtımda uygulanır.
+const deploymentStorage = makeDeploymentStorage({ findDeployment, assertOperable: assertServiceOperable, coolify: coolifyClient, DeployError });
+router.get("/deployments/:id/storage", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
+  try { res.json({ storage: await deploymentStorage.get(resourceUserId(req), req.params.id) }); }
+  catch (error) { deployErrorResponse(res, error); }
+});
+router.put("/deployments/:id/storage", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["mountPath"]), async (req, res) => {
+  try { res.json({ status: "Storage saved", storage: await deploymentStorage.set(resourceUserId(req), req.params.id, req.body) }); }
+  catch (error) { deployErrorResponse(res, error); }
+});
+router.delete("/deployments/:id/storage", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["confirm"]), async (req, res) => {
+  try { res.json({ status: "Storage removed", storage: await deploymentStorage.remove(resourceUserId(req), req.params.id, req.body) }); }
   catch (error) { deployErrorResponse(res, error); }
 });
 
