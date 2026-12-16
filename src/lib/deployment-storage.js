@@ -15,6 +15,7 @@ const ERRORS = Object.freeze({
   STORAGE_PATH_FORBIDDEN: "Bu dizin sistem veya uygulama dizinidir; örneğin /app/data gibi bir alt dizin seçin",
   STORAGE_FIELDS_INVALID: "Yalnız mountPath alanı gönderilebilir",
   STORAGE_UNSUPPORTED: "Bu kaynak türünde (Compose, veritabanı, bağlı kaynak) kalıcı depolama eklenemiyor",
+  STORAGE_UNAVAILABLE: "Kalıcı depolama henüz kullanıma açılmadı",
   STORAGE_CONFIRM_REQUIRED: "Depolamayı kaldırmak içindeki dosyaları siler; confirm: true gönderin",
 });
 
@@ -35,6 +36,8 @@ export function parseMountPath(value) {
 }
 
 export function storageEnabled(env = process.env) {
+  // Varsayılan KAPALI: host disk kotası volume'ları kapsamıyorsa (customer-disk-quota-reconciler) ücretsiz hesap diski doldurabilir.
+  return String(env.DEPLOYMENT_STORAGE_ENABLED || "").toLowerCase() === "true";
 }
 
 export function makeDeploymentStorage({ findDeployment, assertOperable, coolify, DeployError, enabled = storageEnabled }) {

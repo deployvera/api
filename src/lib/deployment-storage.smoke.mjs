@@ -14,6 +14,9 @@ for (const forbidden of ["/", "/app", "/etc", "/etc/ssl", "/proc", "/usr/local",
 // Benzer ama izinli adlar (ön ek eşleşmesi değil, dizin sınırı).
 for (const ok of ["/usrdata", "/etcetera", "/run2", "/home/app", "/var/lib/mysql", "/data"]) assert.equal(parseMountPath(ok).mountPath, ok, ok);
 
+assert.equal(storageEnabled({}), false);
+assert.equal(storageEnabled({ DEPLOYMENT_STORAGE_ENABLED: "1" }), false);
+assert.equal(storageEnabled({ DEPLOYMENT_STORAGE_ENABLED: "TRUE" }), true);
 
 const deployments = {
   own: { id: "own", coolify_app_uuid: "app1", coolify_resource_kind: "APPLICATION", service_status: "ACTIVE" },
