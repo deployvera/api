@@ -140,6 +140,10 @@ async function resolveCreatedDatabaseUuid(created, providerName) {
 }
 
 async function ensureProject(userId, service) {
+  if (service.coolify_project_uuid) {
+    return { projectUuid: service.coolify_project_uuid, serverUuid: coolify.serviceServerUuid(service) };
+  }
+  const serverUuid = coolify.pickServer();
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
     `DeployVera hizmeti ${service.id}`,
@@ -148,8 +152,10 @@ async function ensureProject(userId, service) {
     throw new ManagedDatabaseError("DATABASE_PROVIDER_ERROR", "Veritabanı projesi oluşturulamadı");
   }
   await withUser(userId, (tx) => tx`
+    UPDATE services SET coolify_project_uuid = ${project.uuid}, coolify_server_uuid = ${serverUuid}, updated_at = NOW()
     WHERE id = ${service.id}
   `);
+  return { projectUuid: project.uuid, serverUuid };
 }
 
 export async function findOwn(userId, id) {
@@ -265,6 +271,7 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
 
     let created;
     try {
+      const { projectUuid, serverUuid } = await ensureProject(userId, service);
       const providerName = `db-${reservation.id.slice(0, 8)}-${databaseName}`.slice(0, 63);
       // ACTIVE parent cgroup toplam CPU/RAM'i kestiği için yeni DB boş hizmet
       // kapasitesine kadar burst edebilir. Pool aktif değilse mevcut dar DB
@@ -272,6 +279,7 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
       const poolAllocation = deploymentResourceShare(service, 1);
       created = await coolify.createManagedDatabase({
         projectUuid,
+        serverUuid,
         name: providerName,
         databaseName,
         username,

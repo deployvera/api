@@ -36,7 +36,36 @@ let activeToken = TOKEN;
 /** Dağıtımlara verilecek otomatik adreslerin taban alan adı. */
 export const BASE_DOMAIN = process.env.DEPLOY_BASE_DOMAIN || "";
 
+/**
+ * Varsayılan sunucu (Coolify'da tanımlı): bugünkü tek sunucu. Yerleşim kaydı olmayan
+ * (coolify_server_uuid NULL) eski hizmetler hep burada sayılır; bu değer değiştirilmemeli.
+ */
 const SERVER_UUID = process.env.COOLIFY_SERVER_UUID || "";
+/** Yeni hizmetlerin yerleşebileceği sunucular (virgüllü, öncelik sırasıyla). Tanımsızsa yalnız varsayılan. */
+const PLACEMENT_SERVER_UUIDS = (process.env.COOLIFY_PLACEMENT_SERVER_UUIDS || "")
+  .split(",").map((uuid) => uuid.trim()).filter(Boolean);
+
+/** Hizmetin bütün kaynaklarının (uygulama, DB, özel ağ, cgroup) bulunduğu sunucu. */
+export const serviceServerUuid = (service) => service?.coolify_server_uuid || SERVER_UUID;
+
+/**
+ * Yeni bir hizmet için sunucu seçer; hizmetin sonraki kaynakları hep aynı sunucuda kalır.
+ * Tek aday varsa o. Birden fazlaysa ölçümü olanlardan en çok boş RAM'li, eşitlikte daha az
+ * uygulamalı olan; hiç ölçüm yoksa listenin ilki (operatör sırayla yönlendirir).
+ */
+export function pickServer({
+  servers = PLACEMENT_SERVER_UUIDS.length ? PLACEMENT_SERVER_UUIDS : [SERVER_UUID],
+  usage = {},
+} = {}) {
+  const measured = servers.filter((uuid) => Number.isFinite(usage[uuid]?.freeMemoryMb));
+  if (!measured.length) return servers[0] || SERVER_UUID;
+  return measured.reduce((best, uuid) => {
+    const current = usage[best];
+    const next = usage[uuid];
+    if (next.freeMemoryMb !== current.freeMemoryMb) return next.freeMemoryMb > current.freeMemoryMb ? uuid : best;
+    return (next.apps ?? 0) < (current.apps ?? 0) ? uuid : best;
+  });
+}
 
 /** Coolify projelerinde kullanılacak ortam adı. */
 const ENVIRONMENT = process.env.COOLIFY_ENVIRONMENT || "production";
@@ -481,9 +510,11 @@ const databaseLimits = ({ cpus, memoryMb, resourcePool = false, cgroupParent } =
 
 export function buildManagedDatabasePayload({
   projectUuid, name, databaseName, username, password, rootPassword, engine,
+  cpus, memoryMb, resourcePool = false, cgroupParent, serverUuid = SERVER_UUID,
 }) {
   const common = {
     project_uuid: projectUuid,
+    server_uuid: serverUuid,
     environment_name: ENVIRONMENT,
     name,
     is_public: false,
@@ -810,11 +841,13 @@ export async function createPublicApplication({
   resourcePool = false,
   cgroupParent,
   autoDeploy = true,
+  serverUuid = SERVER_UUID,
 }) {
   return withNoindex(await request("/applications/public", {
     method: "POST",
     body: {
       project_uuid: projectUuid,
+      server_uuid: serverUuid,
       environment_name: ENVIRONMENT,
       git_repository: repoUrl,
       git_branch: branch,
@@ -855,6 +888,7 @@ export async function createPrivateGitHubApplication({
   diskGb,
   resourcePool = false,
   cgroupParent,
+  serverUuid = SERVER_UUID,
 }) {
   if (!githubAppUuid) throw new CoolifyError(0, "Coolify GitHub App kaynağı seçilmedi");
   const repository = new URL(repoUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
@@ -862,6 +896,7 @@ export async function createPrivateGitHubApplication({
     method: "POST",
     body: {
       project_uuid: projectUuid,
+      server_uuid: serverUuid,
       environment_name: ENVIRONMENT,
       github_app_uuid: githubAppUuid,
       git_repository: repository,
@@ -885,11 +920,13 @@ export async function createPrivateGitHubApplication({
 export async function createPrivateDeployKeyApplication({
   port = 3000, isStatic = false, isSpa = false, publishDirectory, baseDirectory, dockerfileLocation,
   composeLocation, composeDomains, domain, exposure = "PUBLIC", cpus, memoryMb, diskGb, resourcePool = false, cgroupParent,
+  serverUuid = SERVER_UUID,
 }) {
   return withNoindex(await request("/applications/private-deploy-key", {
     method: "POST",
     body: {
       project_uuid: projectUuid,
+      server_uuid: serverUuid,
       environment_name: ENVIRONMENT,
       private_key_uuid: privateKeyUuid,
       git_repository: repoUrl,

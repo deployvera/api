@@ -107,8 +107,11 @@ const moveSource=source.match(/export (async function moveDeployment[\s\S]*?)\na
  acquireServiceMutationLocks:async()=>({serviceIds:[],token:'lock'}),releaseServiceMutationLocks:async()=>calls.push('unlock'),acquireBuildSlot:async()=>{},releaseBuildSlot:async()=>{},
  reserveCapacity:async(user)=>{assert.equal(user,'company');calls.push('reserve');return{id:'reservation',effectiveCount:2}},
  applyServiceResourceShare:async(user)=>{assert.equal(user,'company');return{cpus:1,memoryMb:1024,diskGb:10,resourcePool:true}},
+ ensureProject:async(user)=>{assert.equal(user,'company');return{projectUuid:'company-project',serverUuid:'srv-1'}},consumeCapacity:async()=>calls.push('consume'),
  withUser:async(user,fn)=>{assert.equal(user,'owner');return fn(async(strings,...values)=>{const q=strings.join('?');assert.ok(!/SET\s+user_id/i.test(q));if(q.includes('SET service_id')){moved=true;storedSource=values}return[]})},
  releaseCapacity:async(user)=>assert.equal(user,'company'),reconcileServiceResources:async()=>{},setStatus:async()=>{},
+ coolify:{serviceServerUuid:()=>serviceServer,getApplication:async()=>shape==='nested'?{environment:{uuid:'old'}}:{environment_id:132},resolveApplicationEnvironmentUuid:resolveEnvironmentUuid,ensureProjectEnvironment:async()=>({uuid:'new'}),moveApplication:async()=>calls.push('provider'),setApplicationResourceLimits:async()=>{},restartApplication:async()=>({deployment_uuid:'replacement'})}});
+ if(serviceServer!=='srv-1'){await assert.rejects(move('owner','project',target),{code:'CROSS_SERVER_MOVE_UNSUPPORTED'});assert.equal(moved,false);assert.ok(!calls.includes('provider'));console.log('✓ cross-server move refused before any provider change');continue}
  if(allowed){await move('owner','project',target);assert.equal(moved,true);assert.ok(storedSource.includes(shape==='nested'?'old':'fake00000000000000000003'));assert.deepEqual(calls,['reserve','consume','provider','unlock'])}
  else{await assert.rejects(move('owner','project',target),{code:'TARGET_SERVICE_SHARING_REQUIRED'});assert.deepEqual(calls,[])}
  console.log('✓ shared move: '+(allowed?'company capacity; source owner preserved ('+shape+' payload)':'denied before any provider change'));

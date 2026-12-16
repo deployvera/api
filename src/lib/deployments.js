@@ -520,8 +520,16 @@ export async function reconcileAllDeploymentResources() {
   return owners.length;
 }
 
+/**
+ * Hizmet için Coolify projesi yoksa açar; ilk açılışta sunucusunu da seçip kaydeder.
+ * Hizmetin bütün kaynakları bu sunucuda kalır (özel ağ ve cgroup sunucuya özgü).
+ */
 async function ensureProject(userId, service) {
+  if (service.coolify_project_uuid) {
+    return { projectUuid: service.coolify_project_uuid, serverUuid: coolify.serviceServerUuid(service) };
+  }
 
+  const serverUuid = coolify.pickServer();
   const project = await coolify.createProject(
     `deployvera-${service.id.slice(0, 8)}`,
     `DeployVera hizmeti ${service.id}`,
@@ -530,9 +538,11 @@ async function ensureProject(userId, service) {
   if (!uuid) throw new DeployError("DEPLOY_ENGINE_ERROR", "VeraCore Engine proje kimliği döndürmedi");
 
   await withUser(userId, (tx) => tx`
+    UPDATE services SET coolify_project_uuid = ${uuid}, coolify_server_uuid = ${serverUuid}, updated_at = NOW()
     WHERE id = ${service.id}
   `);
 
+  return { projectUuid: uuid, serverUuid };
 }
 
 const installationId = (value) => {
@@ -904,6 +914,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
 
     const slug = buildSlug(input.name || repoUrl.split("/").pop());
     const domain = (await internalShortDomain(userId, service, input.name || repoUrl.split("/").pop())) ?? coolify.managedDomainFor(slug);
+    const { projectUuid, serverUuid } = await ensureProject(userId, service);
     const composeFields = composePlan
       ? { composeLocation: composePlan.location, composeDomains: composePlan.service ? [{ name: composePlan.service, domain: `https://${domain}:${composePlan.port}` }] : [] }
       : {};
@@ -923,6 +934,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
       if (!deployKeyId || !webhookId) throw new DeployError("GITLAB_SETUP_FAILED", "GitLab erişimi kurulamadı");
 
       created = await coolify.createPrivateDeployKeyApplication({
+        projectUuid, serverUuid, privateKeyUuid, name: slug, repoUrl: gitlabRepository.sshUrl,
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
         ...sourceLocation, ...composeFields, ...resourceShare,
       });
@@ -936,6 +948,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
         if (!giteaWebhookId) throw new DeployError("GITEA_SETUP_FAILED", "Gitea push webhook oluşturulamadı");
       }
       created = await coolify.createPublicApplication({
+        projectUuid, serverUuid, name: slug, repoUrl: await giteaOAuth.repositoryCloneUrl(userId, giteaRepository.id), autoDeploy: false,
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
         ...sourceLocation, ...composeFields, ...resourceShare,
       });
@@ -945,6 +958,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
         : coolify.createPublicApplication;
       created = await createApplication({
         projectUuid,
+        serverUuid,
         ...(githubAppUuid ? { githubAppUuid } : {}),
         name: slug, repoUrl: repositoryCloneUrl(repoUrl), branch, buildPack, port, isStatic, isSpa: isStatic,
         publishDirectory, domain, exposure,
@@ -1289,6 +1303,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
   let candidateUuid = null;
   let migrationId = null;
   try {
+    const [sourceApplication, { projectUuid, serverUuid }] = await Promise.all([
       coolify.getApplication(deployment.coolify_app_uuid),
       ensureProject(userId, service),
     ]);
@@ -1301,6 +1316,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
     if (deployment.build_pack === "dockercompose") throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Compose dağıtımı için kaynak aktarımı desteklenmiyor");
     const candidate = await coolify.createPublicApplication({
       projectUuid,
+      serverUuid,
       name: `${buildSlug(deployment.name)}-gitea-${crypto.randomBytes(3).toString("hex")}`,
       repoUrl: repositoryCloneUrl(repoUrl),
       branch,
@@ -1520,9 +1536,14 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
       targetService,
       reservation.effectiveCount,
     );
+    const [application, { projectUuid: targetProjectUuid, serverUuid: targetServerUuid }] = await Promise.all([
       coolify.getApplication(deployment.coolify_app_uuid),
       ensureProject(targetOwnerId, targetService),
     ]);
+    // Ortam taşıması uygulamayı sunucusundan çıkarmaz; farklı sunuculu hizmetler arasında özel ağ kopardı.
+    if (targetServerUuid !== coolify.serviceServerUuid(sourceService)) {
+      throw new DeployError("CROSS_SERVER_MOVE_UNSUPPORTED", "Hizmetler farklı sunucularda; taşıma şimdilik desteklenmiyor");
+    }
     sourceEnvironmentUuid = await coolify.resolveApplicationEnvironmentUuid(application, sourceService.coolify_project_uuid);
     if (!sourceEnvironmentUuid) {
       throw new DeployError("DEPLOY_ENGINE_MOVE_UNAVAILABLE", "VeraCore Engine kaynak ortamı bulunamadı");
