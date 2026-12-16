@@ -19,6 +19,7 @@ RUN apk upgrade --no-cache \
 WORKDIR /app
 COPY --from=dependencies-env --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node . .
+RUN mkdir -p /app/.data/connector-mirrors /app/.data/zip-uploads && chown -R node:node /app/.data
 ENV NODE_ENV=production
 EXPOSE 8000
 USER node

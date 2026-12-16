@@ -18,6 +18,7 @@ export function startupAdvice(manifest) {
 }
 
 export async function repositoryBranches(userId, { repoUrl, source = "public" }) {
+  if (source === "zip") return ["main"];
   const url = new URL(String(repoUrl || ""));
   if (source === "github" || (source === "public" && url.hostname === "github.com")) {
     const github = await import("./github.js");
@@ -60,6 +61,7 @@ export async function detectRepositoryDeployment(provider, userId, url, ref, pub
 
 async function providerFor(url, source) {
   const host = url.hostname.toLowerCase();
+  if (source === "zip") return { provider: await import("./zip-upload.js"), publicRepository: false };
   if (source === "github" || (source === "public" && host === "github.com")) return { provider: await import("./github.js"), publicRepository: source === "public" };
   if (source === "gitlab" || (source === "public" && host === "gitlab.com")) return { provider: await import("./gitlab.js"), publicRepository: source === "public" };
   if (source === "public" && host === "codeberg.org") return { provider: await import("./codeberg.js"), publicRepository: true };

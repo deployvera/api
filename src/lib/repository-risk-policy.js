@@ -33,6 +33,8 @@ async function step(name, work) {
 
 async function providerReader(context) {
   const providerName = String(context.sourceProvider || "PUBLIC").toUpperCase();
+  // ZIP: yükleme API diskindeki tek commit'lik depodur; sahiplik doğrulanır, okuma yereldir.
+  if (providerName === "ZIP") return (await import("./zip-upload.js")).readRepositoryRoot(context.userId, context.repoUrl);
   const host = new URL(context.repoUrl).hostname.toLowerCase();
 
   if (providerName === "GITHUB" || (providerName === "PUBLIC" && host === "github.com")) {
