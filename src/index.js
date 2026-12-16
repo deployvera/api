@@ -198,6 +198,7 @@ import {
 import { applyAutoSetup, checkTarget, lookupDnsProvider, startDomainConnect } from "./lib/dns-auto-setup.js";
 import { DnsProviderError } from "./lib/dns-providers.js";
 import * as coolifyApi from "./lib/coolify.js";
+import { rollbackOptionsForPanel } from "./lib/rollback-target.js";
 import {
   claimIdempotencyRequest,
   completeIdempotencyRequest,
@@ -2102,13 +2103,6 @@ router.get("/mfa", requireAuth, async (req, res) => {
   try {
     res.json({ status: "ok", ...(await mfa.getState(req.user.id)) });
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-/** Kurulum: anahtar ve QR adresi üretir. Henüz etkin değil. */
-router.post("/mfa/setup", requireAuth, requireAccountReauth, async (req, res) => {
-  } catch (error) {
   }
 });
 
@@ -2135,6 +2129,10 @@ router.post("/mfa/setup", requireAuth, requireAccountReauth, async (req, res) =>
   try {
   } catch (error) {
   }
+});
+
+
+
 });
 
   try {
@@ -4301,6 +4299,11 @@ router.post("/deployments/:id/builds/:buildId/cancel", requireAuth, requirePrivi
 /** Yalnız sunucuda imajı hâlâ bulunan eski commit'ler geri dönüşe açılır. */
 router.get("/deployments/:id/rollback-options", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try {
+    const options = await rollbackOptionsForPanel(
+      () => listRollbackOptions(resourceUserId(req), req.params.id),
+      { isTransient: coolifyApi.isTransientCoolifyError, warn: console.warn },
+    );
+    res.json({ status: "ok", options });
   } catch (error) {
     deployErrorResponse(res, error);
   }

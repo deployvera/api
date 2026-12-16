@@ -81,3 +81,18 @@ export function previousKnownGoodBuild(options, history) {
   );
   return entry ? { buildId: entry.deployment_uuid, commit: target.commit, shortCommit: target.shortCommit } : null;
 }
+
+/**
+ * Panelin "eski sürüme dön" listesi: yalnız düğmenin görünüp görünmeyeceğini belirler. Coolify bu listeyi
+ * sunucudaki tüm imajları tarayarak üretir ve yükte 90+ sn sürebilir; geçici sağlayıcı hatası 503 + yönetici
+ * e-postası yerine boş liste döner (düğme o an gizlenir). Geri dönüşün kendisi (POST) hatayı eskisi gibi verir.
+ */
+export async function rollbackOptionsForPanel(load, { isTransient, warn }) {
+  try {
+    return await load();
+  } catch (error) {
+    if (!isTransient(error)) throw error;
+    warn(`[rollback] seçenekler geçici olarak alınamadı (Coolify ${error.status ?? "?"}); boş liste döndü`);
+    return [];
+  }
+}

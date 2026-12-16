@@ -150,6 +150,14 @@ export function backoffDelayMs(attempt, retryAfterSeconds = null) {
 }
 
 const readCache = new Map();
+// Bir yazma sonrası okumalar taze sayılmaz (sağlayıcıya gidilir) ama son iyi değer stale yedeği olarak kalır.
+// Eskiden yazma önbelleği tamamen siliyordu: herhangi bir müşterinin yazması tüm stale yedekleri götürüyordu.
+const expireReadCache = () => {
+  for (const [key, entry] of readCache) {
+    if (entry.value === undefined) readCache.delete(key);
+    else if (!entry.inflight) readCache.set(key, { ...entry, expired: true });
+  }
+};
 const breaker = { failures: 0, openUntil: 0 };
 export const resetResilienceState = () => {
   breaker.failures = 0;
@@ -173,6 +181,7 @@ const breakerNote = (error) => {
 export async function cachedRead(key, { ttlMs, staleMs }, load) {
   const now = resilience.now();
   const entry = readCache.get(key);
+  if (entry?.value !== undefined && !entry.expired && now - entry.at < ttlMs) return entry.value;
   if (entry?.inflight) return entry.inflight;
   const inflight = (async () => {
     try {
@@ -195,6 +204,7 @@ export async function cachedRead(key, { ttlMs, staleMs }, load) {
 
 const SLOW_READ_PATH = /^\/(deployments\/applications|applications\/[^/]+\/rollback-images)/;
 
+async function request(path, { method = "GET", body, query, timeoutMs, oneShot = false } = {}) {
   if (!isConfigured()) {
     throw new CoolifyError(0, "Coolify yapılandırılmamış (COOLIFY_URL / COOLIFY_TOKEN / COOLIFY_SERVER_UUID)");
   }
@@ -214,6 +224,7 @@ const SLOW_READ_PATH = /^\/(deployments\/applications|applications\/[^/]+\/rollb
 
   // Reads can be repeated safely. Never replay a write after a lost response:
   // the provider may already have committed it (or queued a build).
+  const attempts = isRead && !oneShot ? resilience.readAttempts : 1;
   // 401 kimlik doğrulaması reddidir; işlem yapılmadığı için yazma isteği de
   // yedek token ile güvenle bir kez daha gönderilebilir.
   let failoverTried = false;
@@ -238,6 +249,7 @@ const SLOW_READ_PATH = /^\/(deployments\/applications|applications\/[^/]+\/rollb
       }
       return finish(settle(result), isRead);
     } catch (error) {
+      if (isRead && !oneShot) breakerNote(error);
       if (attempt + 1 >= attempts || !TRANSIENT_STATUSES.includes(error.status)) throw error;
       await resilience.sleep(backoffDelayMs(attempt, error.retryAfterSeconds));
     }
@@ -246,6 +258,7 @@ const SLOW_READ_PATH = /^\/(deployments\/applications|applications\/[^/]+\/rollb
 
 function finish(payload, isRead) {
   if (isRead) breaker.failures = 0;
+  else expireReadCache();
   return payload;
 }
 
@@ -967,6 +980,10 @@ export async function resolveApplicationEnvironmentUuid(application, projectUuid
 }
 /** Sunucuda hâlâ tutulan, geri dönülebilir uygulama imajları. */
 export const listApplicationRollbackImages = (uuid) =>
+  cachedRead(`rollback-images:${uuid}`, { ttlMs: 30_000, staleMs: 60 * 60_000 },
+    // Coolify burada sunucudaki tüm imajlar için `docker images` çalıştırır (yükte 90+ sn). Zaman aşımında
+    // tekrar denemek sunucuya yeni bir tarama bindirir; tek deneme, devre kesiciye de sayılmaz.
+    () => request(`/applications/${uuid}/rollback-images`, { oneShot: true }));
 /** Coolify'ın mevcut çalışma ayarlarıyla seçilen eski imajı yayına alır. */
 export const rollbackApplication = (uuid, commit) =>
   request(`/applications/${uuid}/rollback`, {
