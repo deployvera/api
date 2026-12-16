@@ -1537,6 +1537,15 @@ export function deleteResourceEnv(kind, uuid, envUuid) {
   return request(`${resourcePath(kind, uuid)}/envs/${encodeURIComponent(envUuid)}`, { method: "DELETE" });
 }
 
+/** Kalıcı depolama (named volume): Coolify uygulamaya bağlanan `persistent_storages` listesi. */
+export const listApplicationStorages = (uuid) => request(`/applications/${uuid}/storages`);
+export const createApplicationStorage = (uuid, { name, mountPath }) =>
+  request(`/applications/${uuid}/storages`, { method: "POST", body: { type: "persistent", name, mount_path: mountPath } });
+export function deleteApplicationStorage(uuid, storageUuid) {
+  if (typeof storageUuid !== "string" || !/^[A-Za-z0-9_-]+$/.test(storageUuid)) throw new CoolifyError(400, "Geçersiz depolama kimliği");
+  return request(`/applications/${uuid}/storages/${encodeURIComponent(storageUuid)}`, { method: "DELETE" });
+}
+
 /** Read-only: Coolify version string for the operator health check. */
 export const getCoolifyVersion = () => request("/version", { timeoutMs: 5_000 });
 
