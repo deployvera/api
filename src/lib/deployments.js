@@ -74,6 +74,7 @@ import { abuseFlaggedForAdminMail, CONTAINED_ERROR_RE } from "./abuse-signals/pr
 import { createCommitStatusCache } from "./commit-status-cache.js";
 import { commitMatches, selectRollbackOptions, ROLLBACK_PREVIOUS, previousKnownGoodBuild } from "./rollback-target.js";
 import { domainRestartAction, shouldRunPendingDomainRestart } from "./domain-restart.js";
+import { holdPushIfStopped } from "./user-stop.js";
 import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
 
 /**
@@ -1654,6 +1655,11 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
           -- gerçekten yayına çıkıldığında güncellenmeli.
           last_deployed_at = COALESCE(${extra.deployedAt ?? null}, last_deployed_at),
           updated_at = NOW(),
+          domain_restart_pending = CASE WHEN ${runDomainRestart} THEN FALSE ELSE domain_restart_pending END,
+          -- Elle durdurma yalnız STOPPED'da sürer; Başlat/Yayınla/geri alma onu kaldırır (user-stop.js).
+          stopped_by_user_at = CASE WHEN ${status !== "STOPPED"} THEN NULL ELSE stopped_by_user_at END,
+          pending_commit = CASE WHEN ${status !== "STOPPED"} THEN NULL ELSE pending_commit END,
+          pending_commit_at = CASE WHEN ${status !== "STOPPED"} THEN NULL ELSE pending_commit_at END
       WHERE id = ${deploymentId}
     `;
     return status === "FAILED" && (before?.status !== "FAILED" ||
@@ -1964,12 +1970,19 @@ export async function applyRuntimeEnvironment(userId, deploymentId) {
   } finally {await releaseServiceMutationLocks(lock.serviceIds,lock.token);}
 }
 
+/** Tüm push yolları (GitHub/GitLab/Gitea/kurtarma) buradan geçer: elle durdurulmuş uygulama derlenmez, commit bekler. */
+export async function queuePushBuild(uuid, { branch, commit }) {
+  if (await holdPushIfStopped(uuid, commit)) return { deployments: [], ignored: true, reason: "STOPPED_BY_USER" };
+  return coolify.triggerDeploy(uuid, { source: "PUSH", branch });
+}
+
 /**
  * GitHub App'in merkezi webhook'undan gelen bir push'u aynı repo+dalı
  * kullanan bütün etkin deployment'lara dağıtır. Hedef çözümleme RLS'i dar
  * bir SECURITY DEFINER fonksiyonuyla aşar; istemciden kullanıcı/Coolify
  * kimliği alınmaz.
  */
+export async function deployGitHubPush({ fullName, branch, installationId: webhookInstallationId, deliveryId, commit }) {
   const repoUrl = `https://github.com/${fullName}`;
   const targets = await sql`
     SELECT * FROM github_push_deployment_targets(${repoUrl}, ${branch}, ${webhookInstallationId})
@@ -2017,6 +2030,7 @@ export async function applyRuntimeEnvironment(userId, deploymentId) {
         await redisClient.set(deliveryKey, "rate-limited", { EX: 86_400 }).catch(() => {});
         continue;
       }
+      const queued = await queuePushBuild(target.coolify_app_uuid, { branch, commit });
       if (queued.ignored) { await redisClient.del(deliveryKey).catch(() => {}); continue; }
       result.queued += 1;
       // Aynı GitHub teslimatının yeniden gönderilmesi ikinci build açmasın.
@@ -2080,6 +2094,7 @@ export async function deployGiteaPush({ fullName, branch, commit, deliveryId, si
         await redisClient.set(key, "rate-limited", { EX: 86_400 }).catch(() => {});
         continue;
       }
+      const queued = await queuePushBuild(target.coolify_app_uuid, { branch, commit });
       if (queued.ignored) { await redisClient.del(key); continue; }
       await redisClient.set(key, "queued", { EX: 86_400 }).catch((error) => {
         console.warn(`[gitea-webhook] teslimat kaydı uzatılamadı: ${error.message}`);
@@ -2163,6 +2178,14 @@ export async function recoverMissedGitHubPushes(limit = 100) {
         continue;
       }
       try {
+        const queued = await queuePushBuild(target.coolify_app_uuid, { branch: target.branch, commit: head.sha });
+        if (queued.ignored) {
+          result.skipped += 1;
+          await redisClient.del(lockKey);
+          // Durdurulmuş uygulamada aynı HEAD her turda yeniden sorulmasın; Başlat zaten son commit'i derler.
+          if (queued.reason === "STOPPED_BY_USER") await redisClient.set(knownKey, head.sha, { EX: RECOVERY_KNOWN_TTL_S }).catch(() => {});
+          continue;
+        }
         await redisClient.set(lockKey, "queued", { EX: 86_400 });
         await redisClient.set(knownKey, head.sha, { EX: RECOVERY_KNOWN_TTL_S }).catch(() => {});
         await recordEvent(
@@ -2975,6 +2998,12 @@ async function runLifecycleAction(deployment, dependencies, action) {
   }
 }
 
+/** Müşteri/yönetici elle durdurdu: push'lar beklesin, sağlık uyarısı gitmesin (db/242). */
+const markUserStopped = (userId, deploymentId) => withUser(userId, (tx) => tx`
+  UPDATE deployments SET stopped_by_user_at = COALESCE(stopped_by_user_at, NOW()) WHERE id = ${deploymentId}
+`);
+
+export async function control(userId, deploymentId, action, { byUser = false } = {}) {
   if (!ACTIONS[action]) throw new DeployError("UNKNOWN_ACTION", "Bilinmeyen işlem");
 
   const deployment = await findDeployment(userId, deploymentId);
@@ -3002,8 +3031,10 @@ async function runLifecycleAction(deployment, dependencies, action) {
       action.toUpperCase(),
       action === "stop" ? "FINISHED" : "QUEUED",
     );
+    if (action === "stop" && byUser) await markUserStopped(userId, deploymentId);
   } catch (error) {
     if (error.primaryStopped) {
+      if (byUser && action === "stop") await markUserStopped(userId, deploymentId).catch(() => {});
       await setStatus(userId, deploymentId, "STOPPED").catch(() => {});
       await recordEvent(
         userId,
@@ -3318,6 +3349,11 @@ export async function syncStatus(userId, deploymentId) {
     await confirmRuntimeFailure(null);
     return updateStatus("BUILDING");
   }
+  // Elle durdurulmuş: eski başarısız derleme ya da exited:unhealthy hata/e-posta üretmez.
+  if (deployment.stopped_by_user_at && !coolify.applicationIsRunning(app)) {
+    await confirmRuntimeFailure(null);
+    return updateStatus("STOPPED");
+  }
 
   if (build === "failed" || build === "error") {
     await releaseBuildSlot(userId, deploymentId);
@@ -3400,6 +3436,12 @@ export async function syncStatus(userId, deploymentId) {
     return updateStatus(confirmed ? "FAILED" : "STARTING", {
       lastError: confirmed ? "runtime_crash_loop" : "runtime_restarting",
     });
+  }
+  // Coolify durdurulmuş konteyneri "exited:unhealthy" bildirir; çökme döngüsü yoksa bu bir durdurmadır, sağlık hatası değil.
+  if (runtime === "exited" || runtime === "stopped") {
+    await releaseBuildSlot(userId, deploymentId);
+    await confirmRuntimeFailure(null);
+    return updateStatus("STOPPED");
   }
   if (runtime === "starting" || (runtime === "running" && health === "starting")) {
     await confirmRuntimeFailure(null);

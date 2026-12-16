@@ -1051,6 +1051,8 @@ router.post("/webhooks/gitlab/deploy", gitlabDeployWebhookLimiter, async (req, r
       { NX: true, EX: 86_400 },
     );
     if (accepted !== "OK") return res.status(202).json({ status: "Duplicate delivery ignored" });
+    const queued = await queuePushBuild(target.coolify_app_uuid, { branch: payload.ref.slice("refs/heads/".length), commit: payload.checkout_sha || payload.after });
+    if (queued.ignored) return res.status(202).json({ status: queued.reason === "STOPPED_BY_USER" ? "Stopped by user; commit held" : "Branch mismatch ignored" });
     return res.status(202).json({ status: "Deployment queued" });
   } catch (error) {
     console.error(`[gitlab-webhook] deployment queue failed: ${error.message}`);
@@ -2050,10 +2052,6 @@ router.post("/mfa/enable", requireAuth, reqBody(["code"]), async (req, res) => {
     const { recoveryCodes } = await mfa.completeEnrollment(req.user.id, req.body.code);
     res.json({ status: "Two-factor enabled", recoveryCodes });
   } catch (error) {
-    if (error instanceof mfa.MfaError) {
-      return res.status(400).json({ status: error.message, code: error.code });
-    }
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
@@ -4143,6 +4141,7 @@ router.delete("/deployments/:id/domain", requireAuth, publicExposureAdminOnly, r
 for (const action of ["start", "stop", "restart"]) {
   router.post(`/deployments/:id/${action}`, requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
     try {
+      const deployment = await controlDeployment(resourceUserId(req), req.params.id, action, { byUser: true });
       res.json({ status: `Deployment ${action}`, deployment });
     } catch (error) {
       deployErrorResponse(res, error);
