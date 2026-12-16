@@ -55,6 +55,14 @@ async function providerReader(context) {
     return { sha, ...root };
   }
 
+  if (providerName === "PUBLIC" && host === "codeberg.org") {
+    const codeberg = await import("./codeberg.js");
+    const sha = await step("commits", () => codeberg.latestCommitSha(context.repoUrl, context.branch));
+    const root = await step("contents", () => codeberg.readRepositoryRoot(context.userId, context.repoUrl, sha, true));
+    const readFile = (name) => step("contents", () => root.readFile(name));
+    return { sha, ...root, readFile };
+  }
+
   if (providerName === "GITEA") {
     const gitea = await import("./gitea-oauth.js");
     const repository = await step("repo", () => gitea.assertRepositoryAccess(context.userId, context.repoUrl));

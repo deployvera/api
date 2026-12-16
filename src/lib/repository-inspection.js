@@ -28,6 +28,10 @@ export async function repositoryBranches(userId, { repoUrl, source = "public" })
     const repo = source === "public" ? await gitlab.assertPublicRepository(url.toString()) : await gitlab.assertRepositoryAccess(userId, url.toString());
     return gitlab.listRepositoryBranches(userId, repo.id, source === "public");
   }
+  if (source === "public" && url.hostname === "codeberg.org") {
+    const codeberg = await import("./codeberg.js");
+    return codeberg.listRepositoryBranches(userId, url.toString(), true);
+  }
   if (source === "gitea") {
     const gitea = await import("./gitea-oauth.js");
     const repo = await gitea.assertRepositoryAccess(userId, url.toString());
@@ -58,6 +62,7 @@ async function providerFor(url, source) {
   const host = url.hostname.toLowerCase();
   if (source === "github" || (source === "public" && host === "github.com")) return { provider: await import("./github.js"), publicRepository: source === "public" };
   if (source === "gitlab" || (source === "public" && host === "gitlab.com")) return { provider: await import("./gitlab.js"), publicRepository: source === "public" };
+  if (source === "public" && host === "codeberg.org") return { provider: await import("./codeberg.js"), publicRepository: true };
   if (source === "gitea") return { provider: await import("./gitea-oauth.js"), publicRepository: false };
   return null;
 }
