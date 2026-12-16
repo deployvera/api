@@ -644,10 +644,15 @@ export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, them
   return { subject: copy.title, text, html };
 }
 
+/** `admin: true`: genel adresten yönetim alanı açıldı (kilit/reauth); konu ayrıca işaretlenir. */
+export async function sendLoginAlertMail({ to, name, signedInAt, ip, userAgent, lang, theme, admin = false }) {
   lang = await recipientMailLang(to, lang);
   const securityUrl = `${PANEL}/clientarea/settings`;
+  const template = loginAlertTemplate({
     name, signedInAt, ip, userAgent, lang, theme, securityUrl,
   });
+  const { text, html } = template;
+  const subject = admin ? `[Yönetim / Admin] ${template.subject}` : template.subject;
   if (undelivered("login_alert", to)) {
     console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → giriş uyarısı`);
     return { delivered: false };

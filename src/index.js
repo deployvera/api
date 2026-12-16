@@ -58,6 +58,7 @@ import { isTransientError as isTransientGiteaError } from "./lib/gitea-upstream.
 import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
+import http from "http";
 import sql from "./config/db.js";
 import { createOauthPublicRouter, createAgentOAuthSessionRouter } from "./lib/agent-oauth-routes.js";
 import { requireApproval, createApprovalsRouter } from "./lib/agent-approvals-routes.js";
@@ -117,6 +118,9 @@ import { scanLiveDeploymentRisks } from "./lib/deployment-risk-monitor.js";
 import { containDeploymentRisk } from "./lib/deployment-risk-containment.js";
 import { rateLimit, clientIp, ipAndEmail, normalizedEmail, bodyToken } from "./lib/rate-limit.js";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
+import {
+  TAILNET_SESSION_TTL_SECONDS, isTailnetSession,
+} from "./lib/tailnet-auth.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
@@ -304,6 +308,14 @@ if (Number.isInteger(trustProxyHops) && trustProxyHops > 0) {
 }
 app.disable("x-powered-by");
 
+// Tailnet girişi (bkz. lib/tailnet-auth.js): genel dinleyicide tailnet başlıkları silinir;
+// tailnet dinleyicisinde vekil sırrı ve eşlenen Tailscale kimliği denetlenir.
+const tailnetConfig = parseTailnetConfig();
+if (!tailnetConfig.enabled && process.env.TAILNET_LOGIN_ENABLED === "true") {
+  console.error(`[tailnet] giriş kapalı: ${tailnetConfig.reason}`);
+}
+app.use(tailnetGate(tailnetConfig));
+
 // API yanıtları çalıştırılabilir belge değildir ve kişisel veri taşıyabilir:
 // tarayıcı güvenlik sınırlarını sıkılaştır, paylaşımlı önbelleğe yazılmasını
 // engelle. HSTS yalnız HTTPS'te tarayıcı tarafından uygulanır.
@@ -398,6 +410,8 @@ function isAllowedOrigin(origin) {
   }
 }
 
+const UNSAFE_TAILNET_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
 app.use((req, res, next) => {
   const origin = req.headers.origin;
 
@@ -405,14 +419,23 @@ app.use((req, res, next) => {
   // engellemez. Özellikle müşteri kodu `*.apps.deployvera.com` üzerinde
   // çalıştığı için SameSite=Lax de tek başına CSRF koruması değildir.
   // Ödeme sağlayıcısının tarayıcı POST dönüşü tek dar istisnadır.
+  // Tailnet dinleyicisi: kimlik ortam bilgisi (tailscaled her isteğe ekler); başka hiçbir kaynak
+  // (localhost, genel site) yanıtı okuyamasın ve durum değiştiren istek Origin'siz geçmesin.
+  const tailnet = req[TAILNET_REQUEST] === true;
+  const allowed = tailnet ? origin === tailnetConfig.origin : isAllowedOrigin(origin);
+  if (tailnet && !origin && UNSAFE_TAILNET_METHODS.has(req.method)) {
+    return res.status(403).json({ status: "Origin not allowed", code: "ORIGIN_NOT_ALLOWED" });
+  }
   if (shouldRejectBrowserOrigin({
     origin,
     method: req.method,
     path: req.path,
+    allowed,
   })) {
     return res.status(403).json({ status: "Origin not allowed", code: "ORIGIN_NOT_ALLOWED" });
   }
 
+  if (allowed) {
     res.header("Access-Control-Allow-Origin", origin);
     // Vekiller yanıtı adrese göre ayrı önbelleklesin.
     res.header("Vary", "Origin");
@@ -1781,7 +1804,55 @@ router.post("/resend-otp", authMailIpLimiter, authMailDailyIpLimiter, resendIpLi
  */
 const refreshIpLimiter = rateLimit({ name: "refresh-ip", max: 180, windowSeconds: 900, keyFrom: clientIp });
 
+/**
+ * Tailnet oturumu: çerez yok, kimlik her istekte tailscaled'den gelir. Oturum en çok
+ * 12 saat sürer (Redis anahtarı + jetondaki tsStart); süresi dolunca kimlik hâlâ
+ * eşliyorsa yenisi açılır ve yönetim denetim kaydına ayrı satır düşer.
+ */
+const tailnetSessionKey = (userId) => `tailnet:session:${userId}`;
+
+async function issueTailnetSession(req, res) {
+  const { userId, login } = req.tailnet;
+  const user = await getProfile(userId);
+  const [roleRow] = user ? await sql`SELECT auth_user_role(${userId}) AS role` : [];
+  if (!user || user.status !== "ACTIVE" || roleRow?.role !== "admin") {
+    console.warn(`[tailnet] eşlenen kullanıcı yönetici ya da etkin değil: ${login}`);
+    return res.status(401).json({ status: "Missing refresh token", code: "NO_REFRESH" });
+  }
+
+  const key = tailnetSessionKey(userId);
+  let session = JSON.parse((await redisClient.get(key)) || "null");
+  if (!session) {
+    const fresh = { sid: crypto.randomUUID(), startedAt: Date.now() };
+    req.admin = { id: user.id, email: user.email };
+    req.authMethod = TAILNET_AUTH_METHOD;
+    // Önce denetim kaydı: kayıt yazılamazsa oturum anahtarı hiç oluşmaz (kayıtsız oturum yok).
+    await admin.logAdmin(req, "TAILNET_SESSION_STARTED", {
+      detail: { login, sessionId: fresh.sid, expiresAt: new Date(fresh.startedAt + TAILNET_SESSION_TTL_SECONDS * 1000).toISOString() },
+    });
+    if (await redisClient.set(key, JSON.stringify(fresh), { EX: TAILNET_SESSION_TTL_SECONDS, NX: true })) {
+      void logLogin(user.id, user.email, { success: true, reason: "TAILSCALE", ...deviceInfoFrom(req) })
+        .catch((error) => console.warn(`[auth] tailnet giriş kaydı yazılamadı: ${error.message}`));
+    }
+    session = JSON.parse((await redisClient.get(key)) || "null");
+    if (!session) throw new Error("tailnet oturumu yazılamadı");
+  }
+
+  const { token, expiresInSeconds } = issueToken(user, {
+    amr: TAILNET_AUTH_METHOD, sid: session.sid, tsStart: session.startedAt,
+  });
+  return res.json({ status: "Refreshed", token, expiresInSeconds, remembered: false, user: publicUser(user) });
+}
+
 router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
+  if (req.tailnet) {
+    try {
+      return await issueTailnetSession(req, res);
+    } catch (error) {
+      console.error("[tailnet] oturum açılamadı:", error.message);
+      return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
+    }
+  }
 
   if (!refreshToken) {
     return res.status(401).json({ status: "Missing refresh token", code: "NO_REFRESH" });
@@ -1882,6 +1953,7 @@ router.post("/logout", async (req, res) => {
       await Promise.all([
         revokeAllSessions(userId),
         revokeAllAccessTokensForUser(userId),
+        redisClient.del(tailnetSessionKey(userId)),
         mfa.revokeUnlock(userId),
         mfa.revokeReauth(userId),
         // Ajan anahtarları ve OAuth bağlantıları çıkışta korunur: çıkış bir
@@ -2046,30 +2118,6 @@ router.post("/mfa/setup", requireAuth, requireAccountReauth, async (req, res) =>
   }
 });
 
-/** Doğru kod girilince etkinleşir; kurtarma kodları YALNIZCA burada döner. */
-router.post("/mfa/enable", requireAuth, reqBody(["code"]), async (req, res) => {
-  try {
-    const { recoveryCodes } = await mfa.completeEnrollment(req.user.id, req.body.code);
-    res.json({ status: "Two-factor enabled", recoveryCodes });
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
   try {
   } catch (error) {
   }
@@ -2081,17 +2129,11 @@ router.post("/mfa/enable", requireAuth, reqBody(["code"]), async (req, res) => {
 });
 
 
-}
-
-  }
-}
-
 
   try {
-    }
-    });
   } catch (error) {
   }
+
 });
 
   try {
@@ -2102,8 +2144,30 @@ router.post("/mfa/enable", requireAuth, reqBody(["code"]), async (req, res) => {
     }
 
 
+  } catch (error) {
+  }
+
+  try {
+  } catch (error) {
+  }
+});
+
+});
+
+  }
+
+  async (req, res) => {
+    try {
+      res.json({
+      });
+    } catch (error) {
+    }
+  },
+);
 
 
+
+    }
 
 
 
@@ -2367,6 +2431,7 @@ async function requirePrivilegedAccountUnlock(req, res, next) {
     }
     const role = req.privilegedRole;
     if (role !== "admin") return next();
+    if (internalMode() || isTailnetSession(req)) return next();
     if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
     return res.status(403).json({
       status: "Admin account must unlock the management area first",
@@ -5164,7 +5229,6 @@ router.post("/feedback/dismiss", requireAuth, async (req, res) => {
   }
 });
 
-  try {
   } catch (error) {
   }
 });
@@ -5225,4 +5289,14 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleRiskGraceEnforcement();
   scheduleDeploymentResourceReconciler();
   scheduleAutoDeployRecovery();
+});
+// Tailnet dinleyicisi yalnız TAILNET_LOGIN_ENABLED=true ve ayarlar geçerliyse açılır.
+// Genel Traefik yönlendiricileri bu porta gitmez; önünde sunucudaki özel vekil durur.
+const tailnetServer = tailnetConfig.enabled ? http.createServer(tailnetRequestListener(app)) : null;
+tailnetServer?.listen(tailnetConfig.port, "0.0.0.0", () => {
+  console.log(`[tailnet] özel giriş dinleyicisi ${tailnetConfig.port} portunda (${tailnetConfig.logins.size} kimlik)`);
+});
+installGracefulShutdown(httpServer, {
+  exit: (code) => { void flushGlitchtip(2000).finally(() => process.exit(code)); },
+  onShutdown: () => tailnetServer?.close(),
 });
