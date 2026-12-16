@@ -1,0 +1,18 @@
+/** Sabit metinler: devir yanıtı (model metni değil, deterministik) ve ürün bilgisi. */
+export const LANGS = ["tr", "en", "de", "fr", "zh"];
+
+export const FORWARDED_REPLY = {
+};
+
+export const normalizeLang = (value, fallback = "tr") => {
+  const code = String(value ?? "").trim().toLowerCase().slice(0, 2);
+  return LANGS.includes(code) ? code : fallback;
+};
+
+// Yalnız kamuya açık, panel/dokümandaki gerçeklerden. Fiyat yok: fiyatlar canlı katalogdan gelir.
+export const PRODUCT_FACTS = `DeployVera: sabit aylık fiyatlı uygulama barındırma. GitHub veya GitLab deposu bağlanır, "yayınla" denir, ilerleme panelden izlenir.
+- Docker konteynerleri; boşta uykuya geçmez, fatura trafikle artmaz.
+- Dockerfile veya desteklenen otomatik derleme (Railpack/Nixpacks gibi) ile derlenir.
+- SLA, serverless/edge fonksiyon ve global CDN sunulmaz.
+- Paket kotaları ve fiyatlar canlı katalogdadır; sen RAKAM VERME, "güncel paketler ve fiyatlar deployvera.com'da" de.
+- Dokümantasyon: https://deployvera.com/docs (tek izinli bağlantı).`;
