@@ -251,10 +251,18 @@ export function buildSlug(name) {
 /**
  * Coolify publish directory: depo kökünden başlayan dar, göreli bir yol.
  *
+ * Depo kökü (`/`, `/.`) özel depolarda bilinçli olarak reddedilir: Nginx bu
+ * durumda README, yapılandırma ve sızmış gizli dosyalar dahil deponun tamamını
+ * sunar. Derleme adımı olmayan düz HTML siteleri dosyalarını `/public` gibi bir
+ * alt klasöre taşımalı ya da Dockerfile kullanmalıdır. Herkese açık depoda
+ * (`allowRoot`) içerik zaten herkese açıktır ve depo çoğu zaman kullanıcının
+ * değildir (klasör düzeni değiştirilemez); bu yüzden kök serbesttir.
  */
+export function normalizePublishDirectory(input, { allowRoot = false } = {}) {
   const value = String(input || "/dist").trim();
   // "/public/" ile "/public" aynı klasördür; sondaki eğik çizgiyi at.
   const normalized = `/${value.replace(/^\/+/, "").replace(/\/+$/, "")}`;
+  if (allowRoot && normalized.split("/").slice(1).every((segment) => segment === "" || segment === ".")) return "/";
   if (
     normalized.length > 200 ||
     normalized.includes("..") ||
@@ -765,7 +773,6 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
-  let source = String(input.source || "public").toLowerCase();
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
   // `publicOnly` (yönetici müşteri adına oluşturma): müşterinin bağlı Gitea jetonu asla kullanılmaz.
@@ -2451,6 +2458,7 @@ function assertBuildSettingsTarget(deployment) {
   }
 }
 
+export function normalizeBuildSettings(input, currentBuildPack, { allowRootPublish = false } = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new DeployError("BUILD_SETTINGS_INVALID", "Ayarlar geçersiz");
   if (!BUILD_PACKS.has(currentBuildPack) || currentBuildPack === "dockercompose") throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Bu derleme yöntemi panelden düzenlenemiyor");
   // Derleme yöntemi yalnız otomatik (Nixpacks/Railpack) ile Dockerfile arasında değiştirilebilir.
@@ -2470,6 +2478,7 @@ function assertBuildSettingsTarget(deployment) {
   if (buildPack === "railpack" && chosen(phpVersion)) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "PHP sürüm seçimi Nixpacks ile kullanılabilir");
   if (phpVersion && isStatic) throw new DeployError("PHP_STATIC_INVALID", "PHP uygulaması için statik site modunu kapatın");
   return { buildPack, buildPackChanged: buildPack !== currentBuildPack, port, isStatic, nodeVersion: nodeVersion || "auto", phpVersion: phpVersion || "auto", pythonVersion: pythonVersion || "auto",
+    publishDirectory: isStatic ? normalizePublishDirectory(input.publishDirectory, { allowRoot: allowRootPublish }) : "/dist",
     ...sourceLocationFor(input, buildPack),
     installCommand: normalizeBuildCommand(input.installCommand, "installCommand") || "",
     buildCommand: normalizeBuildCommand(input.buildCommand, "buildCommand") || "",
