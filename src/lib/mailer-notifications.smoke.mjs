@@ -55,6 +55,14 @@ assert.match(registration.text, /new-user@example\.com/);
 assert.match(registration.html, /Ada &lt;script&gt; Lovelace/);
 assert.doesNotMatch(registration.html, /Ada <script>/);
 
+const numbered = adminVerifiedUserTemplate({ user: { email: "n@example.com", status: "ACTIVE" }, customerNumber: 1234 });
+assert.equal(numbered.subject, "Yeni kullanıcı hesabı doğrulandı · 1.234. müşteri");
+assert.match(numbered.text, /Sıra: 1\.234\. müşteri/);
+assert.match(numbered.html, /1\.234\. müşterisi/);
+for (const bad of [null, 0, -3, 1.5, "7"]) {
+  assert.equal(adminVerifiedUserTemplate({ user: { email: "n@example.com" }, customerNumber: bad }).subject, "Yeni kullanıcı hesabı doğrulandı");
+}
+
 const order = adminServiceOrderTemplate({
   user: { email: "customer@example.com" },
   service: { plan_id: "container-basic", billing_cycle: "MONTHLY" },

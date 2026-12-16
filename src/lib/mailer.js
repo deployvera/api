@@ -316,7 +316,6 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https://deployvera.com/brand/misc/deployvera-email-icon-nova-88.png");
 
 /** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
 
@@ -664,6 +663,7 @@ export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, them
  * TC kimlik, telefon ve adres gibi hassas profil alanları bilerek e-postaya
  * eklenmez; gerektiğinde yetkili yönetim panelinden ve audit kaydıyla görülür.
  */
+export function adminVerifiedUserTemplate({ user, customerNumber = null, registeredAt = user.created_at, verifiedAt = new Date() }) {
   const displayName = [user.name, user.surname].filter(Boolean).join(" ") || "Belirtilmedi";
   const parsedDate = new Date(registeredAt);
   const created = Number.isNaN(parsedDate.getTime())
@@ -702,12 +702,17 @@ export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, them
     landing ? `giriş: ${landing}` : "",
   ].filter(Boolean).join(" · ");
 
+  const ordinal = Number.isSafeInteger(customerNumber) && customerNumber > 0
+    ? `${customerNumber.toLocaleString("tr-TR")}. müşteri` : "";
+  const title = "Yeni kullanıcı hesabı doğrulandı";
+  const subject = ordinal ? `${title} · ${ordinal}` : title;
   const html = layout({
     lang: "tr",
     body: (c) => `
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>`,
   });
+  return { subject, text, html };
 }
 
 export function adminServiceOrderTemplate({ user, service, invoice, planName }) {
