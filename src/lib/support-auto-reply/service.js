@@ -16,7 +16,11 @@ export function createSupportAutoReply({ sql, config, callModel, sendReplyMail, 
     if (!config.styleExamples) return [];
     if (now() - styleCache.at < STYLE_TTL_MS) return styleCache.examples;
     const rows = await sql`SELECT * FROM support_auto_reply_style_examples(${config.styleExamples})`;
+    // Yalnız yöneticinin kendi yanıtı (başkasının müşteri metni modele gitmez); enjeksiyon desenli olanlar elenir.
     const examples = rows
+      .filter((r) => !looksLikeInjection(r.reply_body))
+      .map((r) => ({ reply: stripPii(r.reply_body).slice(0, EXAMPLE_MAX) }))
+      .filter((e) => e.reply);
     styleCache = { at: now(), examples };
     return examples;
   }
@@ -34,6 +38,8 @@ export function createSupportAutoReply({ sql, config, callModel, sendReplyMail, 
         sql`SELECT * FROM admin_get_ticket_messages(${ctx.ticket_id})`,
         styleExamples().catch((error) => { log.warn(`[support-auto-reply] üslup örnekleri alınamadı: ${error.message}`); return []; }),
       ]);
+      // Önceki müşteri mesajları da modele gider: onlar da taranır (yük ilk mesajda, zararsız ikinci mesajla gizlenemez).
+      if (history.some((m) => m.sender_role === "CUSTOMER" && looksLikeInjection(m.body))) return finish(messageId, "SKIPPED", null, "INJECTION_HISTORY");
       triage = await callModel({ config, ctx, history, examples });
     } catch (error) {
       log.warn(`[support-auto-reply] model çağrısı başarısız (${error?.name ?? "Error"}: ${error?.message}); yanıt gönderilmedi`);

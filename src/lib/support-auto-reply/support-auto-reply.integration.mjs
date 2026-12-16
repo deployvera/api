@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import postgres from "postgres";
+// Gerçek PostgreSQL'e karşı (db/241): sahiplenme, tek-seferlik, insan yanıtı, yaş sınırı, hız sınırı, kilit altında yeniden doğrulama.
 // Yalnız NODE_ENV=test ve loopback veritabanında çalışır.
 const env = process.env;
 if (env.NODE_ENV !== "test" || env.DB_HOST !== "127.0.0.1") throw Error("Disposable local test database required");
@@ -101,6 +102,16 @@ try {
   // 9) üslup örnekleri: insan yanıtı var, bot yanıtı yok
   const ex = await app`SELECT * FROM support_auto_reply_style_examples(20)`;
   assert.ok(ex.some((x) => x.reply_body === "elle yanıt")); assert.ok(!ex.some((x) => x.reply_body === "Merhaba, tamam."));
+
+  // 9b) MCP geri bildirim kayıtları yanıtlanmaz; sahiplenip çöken kayıt 10 dk sonra FAILED olur
+  const mcp = await ticket(c1);
+  await owner`UPDATE tickets SET source='MCP' WHERE id=${mcp.id}`;
+  const crash = await ticket(c1);
+  await claim();
+  assert.equal(await row(mcp.mid), undefined, "MCP kaydı sahiplenilmez");
+  await owner`UPDATE ticket_auto_replies SET created_at = now() - interval '20 minutes' WHERE message_id=${crash.mid}`;
+  await claim();
+  assert.equal((await row(crash.mid)).reason, "STALE_CLAIM"); assert.equal((await row(crash.mid)).status, "FAILED");
 
   // 10) kullanıcı bağlamında çağrı reddedilir
   await assert.rejects(app.begin(async (tx) => {

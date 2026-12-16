@@ -43,6 +43,12 @@ ${STYLE_NOTE}
 ${PRODUCT_FACTS}${shots}`;
 }
 
+// Etiket kaçışı kararlı hâle gelene dek tekrarlanır ("</tic</ticket>ket>" tek geçişte yeniden oluşur).
+const esc = (value, max) => {
+  let text = String(value ?? "");
+  for (let prev = null; prev !== text;) { prev = text; text = text.replace(/<\/?\s*(ticket|history|style_examples)[^>]*>/gi, ""); }
+  return text.slice(0, max);
+};
 
 export function buildUserMessage({ ctx, history = [] }) {
   const prior = history.slice(-7, -1).map((m) => `[${m.sender_role === "SUPPORT" ? "destek" : "müşteri"}] ${esc(m.body, 800)}`).join("\n");
