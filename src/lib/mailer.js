@@ -1484,6 +1484,7 @@ export const FAILURE_REASON_TR = {
   memory: "Bellek yetersizliği",
   source_access: "Kaynak depoya erişilemedi",
   dependencies: "Bağımlılık kurulumu başarısız",
+  publish_directory: "Yayın klasörü bulunamadı",
   configuration: "Ortam değişkeni (.env) eksik veya geçersiz",
   compile: "Derleme sırasında kod hatası",
   startup_error: "Uygulama açılırken hata verdi",

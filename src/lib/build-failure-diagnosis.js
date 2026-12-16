@@ -24,6 +24,8 @@ export function buildFailureDiagnosis(raw) {
     ["memory", /JavaScript heap out of memory|Allocation failed.*heap|(?:exit|exited|exit code)\s*:?\s*137\b|OOMKilled|\bKilled\b|out of memory/i],
     ["source_access", /Authentication failed|Permission denied \(publickey\)|Repository not found|could not read Username|fatal:.*(?:unable to access|could not read)/i],
     ["dependencies", /npm (?:ERR!|error) code (?:ERESOLVE|ETARGET|EINTEGRITY|ELOCKVERIFY)|npm ci.*(?:only install|in sync)|ERR_PNPM_OUTDATED_LOCKFILE|frozen.lockfile.*(?:fail|outdated)/i],
+    // Statik mod: yayın klasörü derleme çıktısında yok (COPY --from=<build> /app/<klasör> . adımı). Ortam değişkeni hatasıyla karışmasın.
+    ["publish_directory", /failed to calculate checksum of ref [^\n]*"\/app\/[^"\n]*": not found/i],
     ["configuration", /(?:Missing|required|not set).*environment variable|environment variable.*(?:missing|required|not set)|Invalid environment variables|Missing required env\b|Eksik ortam de\S*kenleri|Remote branch .* not found in upstream|cat: can't open .*No such file or directory|COPY failed: file not found|failed to compute cache key:.*not found/i],
     // Başlangıçta zorunlu ortam değişkeni yok (zod/envalid/elle yazılmış denetimler; 2026-11 gerçek loglar).
     ["configuration", /expected string, received undefined|Ge[çc]ersiz ortam yap[ıi]land[ıi]rmas[ıi]|\b[A-Z][A-Z0-9_]{2,} (?:tan[ıi]ml[ıi] de[ğg]il|is not (?:set|defined)|is required|must be (?:set|defined|provided))\b/],

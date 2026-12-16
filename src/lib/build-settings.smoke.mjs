@@ -63,6 +63,10 @@ assert.equal(publishDirectory('/public/'),'/public','trailing slash names the sa
 assert.equal(publishDirectory('/.output/public'),'/.output/public','dot-prefixed build folders stay valid');
 for(const root of ['/','//','.','/.','./','/./','/public/.','/public/./site','/..','/a/../b','/public dir','/public;rm']) assert.throws(()=>publishDirectory(root),{code:'PUBLISH_DIRECTORY_INVALID'},`must reject ${root}`);
 assert.match((()=>{try{publishDirectory('/');}catch(error){return error.message;}})(),/\/public/,'error must point plain-HTML users at /public');
+// Herkese açık depoda kök serbest (içerik zaten herkese açık, depo çoğu zaman kullanıcının değil); özel depoda yasak kalır.
+for(const root of ['/','//','.','/.','./','/./']) assert.equal(publishDirectory(root,{allowRoot:true}),'/',`public repo root: ${root}`);
+assert.equal(publishDirectory('/public/',{allowRoot:true}),'/public');
+for(const bad of ['/..','/a/../b','/public dir','/public;rm','/public/.']) assert.throws(()=>publishDirectory(bad,{allowRoot:true}),{code:'PUBLISH_DIRECTORY_INVALID'},`allowRoot must not loosen: ${bad}`);
 const dockerSettings = normalize({...input,nodeVersion:'auto',phpVersion:'auto',pythonVersion:'auto'},'dockerfile');
 assert.equal(dockerSettings.buildPack,'dockerfile', 'Dockerfile must never fall back to Nixpacks');
 assert.throws(()=>normalize(input,'dockercompose'), {code:'BUILD_SETTINGS_UNSUPPORTED'}, 'generic form must not overwrite Compose');
