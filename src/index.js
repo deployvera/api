@@ -4893,6 +4893,7 @@ function scheduleSupportAutoReply() {
     if (config.reason !== "FLAG_OFF") console.warn(`[support-auto-reply] kapalı: ${config.reason}`);
     return;
   }
+  console.log(`[support-auto-reply] etkin model=${config.model} since=${config.since.toISOString()} aralık=${config.intervalMs}ms`);
   const worker = createSupportAutoReply({
     sql, config, callModel: callTriageModel, sendReplyMail: sendTicketReplyMail, sendEscalationMail: sendAdminTicketEscalationMail,
   });
