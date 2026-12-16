@@ -9,6 +9,7 @@ import {
   hostUnderDomain,
   accountDomainZone,
   matchAccountDomain,
+  newAccountDomainEdgeHost,
   normalizeBaseLabel,
   subdomainHost,
   normalizeChosenDomain,
@@ -58,6 +59,16 @@ assert.equal(accountDomainEdgeTarget({ ACCOUNT_DOMAIN_EDGE_HOST: "Edge.Example.c
 assert.equal(accountDomainEdgeTarget({ DEPLOY_BASE_DOMAIN: "apps.deployvera.com" }), "edge.apps.deployvera.com");
 assert.equal(accountDomainEdgeTarget({ ACCOUNT_DOMAIN_EDGE_HOST: "a.b", DEPLOY_BASE_DOMAIN: "x.y" }), "a.b");
 assert.equal(accountDomainEdgeTarget({}), null);
+
+// Yeni alan adına özel edge adı: *.<taban> jokeri altında kalır, böylece bugün aynı IP'ye çözülür
+// ve ikinci sunucuda alan adı başına çevrilebilir. Joker kapsamı dışındaki edge'de eski ortak hedef.
+const hex = () => "a1b2c3d4";
+assert.equal(newAccountDomainEdgeHost({ DEPLOY_BASE_DOMAIN: "apps.deployvera.com" }, hex), "a1b2c3d4.edge.apps.deployvera.com");
+assert.equal(newAccountDomainEdgeHost({ ACCOUNT_DOMAIN_EDGE_HOST: "edge.apps.deployvera.com", DEPLOY_BASE_DOMAIN: "apps.deployvera.com" }, hex), "a1b2c3d4.edge.apps.deployvera.com");
+assert.equal(newAccountDomainEdgeHost({ ACCOUNT_DOMAIN_EDGE_HOST: "edge.example.com", DEPLOY_BASE_DOMAIN: "apps.deployvera.com" }, hex), null);
+assert.equal(newAccountDomainEdgeHost({ ACCOUNT_DOMAIN_EDGE_HOST: "apps.deployvera.com", DEPLOY_BASE_DOMAIN: "apps.deployvera.com" }, hex), null, "uygulama adlarıyla çakışmasın");
+assert.equal(newAccountDomainEdgeHost({}, hex), null);
+assert.match(newAccountDomainEdgeHost({ DEPLOY_BASE_DOMAIN: "apps.deployvera.com" }), /^[0-9a-f]{8}\.edge\.apps\.deployvera\.com$/);
 
 // Kayıt üretimi.
 const edge = "edge.apps.deployvera.com";

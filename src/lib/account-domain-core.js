@@ -124,6 +124,18 @@ export function accountDomainEdgeTarget(env = process.env) {
 }
 
 /**
+ * Yeni hesap alan adına özel joker CNAME hedefi: <8 hex>.<edge>. Edge DEPLOY_BASE_DOMAIN'in
+ * alt adıysa *.<taban> jokeri bunu bugün aynı IP'ye çözer; ikinci sunucuda yalnız bu ad
+ * başka sunucuya çevrilerek alan adı müşteriye dokunmadan taşınır. Aksi hâlde null (ortak edge).
+ */
+export function newAccountDomainEdgeHost(env = process.env, randomHex = () => crypto.randomBytes(4).toString("hex")) {
+  const edge = accountDomainEdgeTarget(env);
+  const base = String(env.DEPLOY_BASE_DOMAIN || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+  if (!edge || !base || edge === base || !hostUnderDomain(edge, base)) return null;
+  return `${randomHex()}.${edge}`;
+}
+
+/**
  * Kullanıcıya gösterilen kayıtlar: BEKLEYEN → TXT (_deployvera.<alan>) + joker CNAME, DOĞRULANMIŞ → yalnız
  * joker CNAME. Joker kayıt `*.<taban>.<alan>` (taban yoksa `*.<alan>`) adındadır; TXT her zaman kök alandadır.
  */

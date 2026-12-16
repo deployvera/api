@@ -14,6 +14,7 @@ import {
   AUTO_ASSIGN_TIMEOUT_MS,
   AccountDomainError,
   accountDomainEdgeTarget,
+  newAccountDomainEdgeHost,
   buildAccountDomainRecords,
   checkWildcardDns,
   defaultSubdomainLabel,
@@ -61,6 +62,7 @@ async function projectsUnder(userId, domain) {
     .map((row) => ({ deploymentId: row.id, deploymentName: row.name, hostname: row.custom_domain }));
 }
 
+// Satırın kendi edge adı (yeni alan adları) yoksa ortak edge; eski müşteri kayıtları değişmez.
 async function view(row, userId, edgeTarget) {
   return {
     id: row.id,
@@ -75,6 +77,7 @@ async function view(row, userId, edgeTarget) {
     registrationId: row.registration_id ?? null,
     createdAt: row.created_at,
     records: buildAccountDomainRecords({
+      domain: row.domain, status: row.status, token: row.verification_token, edgeTarget: row.edge_host || edgeTarget, baseLabel: row.base_label,
     }),
     projects: await projectsUnder(userId, row.domain),
   };
@@ -99,6 +102,7 @@ export async function listAccountDomains(userId, { env = process.env } = {}) {
 }
 
 async function refreshWildcard(userId, row, { resolver, edgeTarget }) {
+  const ready = await checkWildcardDns(accountDomainZone(row.domain, row.base_label), row.edge_host || edgeTarget, { resolver });
   const [updated] = await withUser(userId, (tx) => tx`
     UPDATE account_domains
     SET wildcard_ready = ${ready}, wildcard_checked_at = now(), updated_at = now()
@@ -157,7 +161,9 @@ export async function createAccountDomain(userId, input, {
     const token = `deployvera-verification=${crypto.randomBytes(24).toString("base64url")}`;
     try {
       const [row] = await tx`
+        INSERT INTO account_domains (user_id, domain, status, verification_token, registration_id, verified_at, base_label, edge_host)
         VALUES (${userId}, ${domain}, ${registration ? "VERIFIED" : "PENDING"}, ${token},
+                ${registration?.id ?? null}, ${registration ? new Date() : null}, ${baseLabel}, ${newAccountDomainEdgeHost(env)})
         RETURNING *
       `;
       return { row, registered: Boolean(registration) };
@@ -167,6 +173,7 @@ export async function createAccountDomain(userId, input, {
   });
 
   if (created.registered) {
+    await writeRegistrarWildcard(domain, created.row.edge_host || edgeTarget, registrar === undefined ? activeRegistrar() : registrar, baseLabel);
   }
   const row = await refreshWildcard(userId, created.row, { resolver, edgeTarget });
   return view(row, userId, edgeTarget);
@@ -205,6 +212,7 @@ export async function setupRegisteredAccountDomain(userId, domainName, { registr
       }
     });
     if (!row) throw error;
+    await writeRegistrarWildcard(row.domain, row.edge_host || edgeTarget, registrar === undefined ? activeRegistrar() : registrar, row.base_label);
     const refreshed = await refreshWildcard(userId, row, { resolver, edgeTarget });
     created = await view(refreshed, userId, edgeTarget);
   }
