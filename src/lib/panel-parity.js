@@ -123,6 +123,9 @@ export function isValidPort(value) {
 export function autoDeployToggleBlock({ provider, enabled, managedLegacyGitea = false, resourceKind = "APPLICATION" }) {
   if (!enabled) return null;
   if (String(resourceKind || "APPLICATION").toUpperCase() === "SERVICE") return "AUTO_DEPLOY_UNAVAILABLE";
+  const source = String(provider || "PUBLIC").toUpperCase();
+  // ZIP: kaynak değişmez (yeni sürüm = yeni yükleme), push tetikleyicisi yoktur.
+  if (source === "ZIP" || (source === "PUBLIC" && !managedLegacyGitea)) return "AUTO_DEPLOY_UNAVAILABLE";
   return null;
 }
 

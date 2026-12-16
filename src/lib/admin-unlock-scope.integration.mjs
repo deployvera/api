@@ -111,13 +111,18 @@ try {
   assert.equal(wrong.status, 400);
   assert.equal(wrong.body.code, "WRONG_PASSWORD");
 
+  // Kilit açılınca yazma bir sonraki kapıya (işlem bazlı reauth) geçer.
   for (const [method, path, body] of writes.slice(0, 3)) {
     const result = await call(path, { method, jwt: admin.jwt, headers: unlocked, body });
     assert.equal(result.status, 401, `${method} ${path}: ${result.status}`);
     assert.equal(result.body.code, "REAUTH_REQUIRED", `${method} ${path}`);
   }
+  // Log okuması kilitle yeter, şifre istemez (71f0614): kapıdan geçer, olmayan dağıtım için işleyici 404 döner.
   const log = await call(`/admin/deployments/${missing}/logs`, { jwt: admin.jwt, headers: unlocked });
+  assert.equal(log.status, 404);
+  assert.equal(log.body.code, "DEPLOYMENT_NOT_FOUND");
 
+  console.log("✓ admin scope: okuma kilit ister, yazma/sır ayrıca reauth ister, log okuması istemez, yönetici olmayan 404");
 } finally {
   server.kill();
   if (ids.length) await owner`DELETE FROM users WHERE id = ANY(${ids})`.catch(() => {});
