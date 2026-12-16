@@ -86,6 +86,7 @@ if (scenario === "retry") {
   coolify.resilience.now = () => clock;
   script = [{ status: 200, body: { images: [{ commit: "abc" }] } }];
   const fresh = await coolify.listApplicationRollbackImages("app");
+  clock += 60_000; // TTL (30 sn) geçti, stale penceresi (60 dk) içinde
   script = [{ status: 503 }, { status: 503 }, { status: 503 }];
   const stale = await coolify.listApplicationRollbackImages("app");
   assert.deepEqual(stale, fresh);
@@ -93,6 +94,7 @@ if (scenario === "retry") {
   clock = 5_000_000;
   script = [{ status: 200, body: { images: [] } }];
   await coolify.listApplicationRollbackImages("app");
+  clock += 61 * 60_000; // stale penceresi (60 dk) de geçti: hata yüzeye çıkar
   script = [{ status: 503 }, { status: 503 }, { status: 503 }];
   await assert.rejects(() => coolify.listApplicationRollbackImages("app"), (e) => e.status === 503);
   // Kalıcı hata (404) asla stale ile maskelenmez.
@@ -122,6 +124,34 @@ if (scenario === "retry") {
   clock += coolify.resilience.breakerOpenMs + 1;
   script = [{ status: 200, body: { uuid: "x" } }];
   assert.deepEqual(await coolify.getApplication("x"), { uuid: "x" });
+} else if (scenario === "slow-rollback-images") {
+  // Coolify bu uçta sunucudaki TÜM imajlar için "docker images" çalıştırır (yükte 90+ sn).
+  // Tekrar denemek sunucuya yeni bir docker images daha bindirir: tek deneme, devre kesiciye sayılmaz.
+  coolify.resilience.readAttempts = 3;
+  script = [{ throw: "The operation was aborted due to timeout" }, { status: 200, body: { images: [] } }];
+  await assert.rejects(() => coolify.listApplicationRollbackImages("app"), (e) => e.status === 0);
+  assert.equal(calls.length, 1);
+  assert.equal(sleeps.length, 0);
+  reset();
+  let clock = 1000;
+  coolify.resilience.now = () => clock;
+  for (let i = 0; i < coolify.resilience.breakerThreshold + 2; i++) {
+    script = [{ throw: "timeout" }];
+    await assert.rejects(() => coolify.listApplicationRollbackImages("app" + i), (e) => e.status === 0);
+  }
+  // Diğer okumalar devre kesiciye takılmaz.
+  script = [{ status: 200, body: { uuid: "a" } }];
+  assert.deepEqual(await coolify.getApplication("a"), { uuid: "a" });
+  reset();
+  // Başka bir müşterinin yazması stale yedeği silmez: taze okuma sağlayıcıya gider, hata olursa son iyi liste döner.
+  clock = 2_000_000;
+  script = [{ status: 200, body: { images: [{ tag: "abc1234" }] } }];
+  const good = await coolify.listApplicationRollbackImages("app");
+  script = [{ status: 200, body: {} }];
+  await coolify.deletePrivateKey("other");
+  script = [{ throw: "timeout" }];
+  assert.deepEqual(await coolify.listApplicationRollbackImages("app"), good);
+  assert.equal(calls.length, 3); // yazmadan sonra önbellek taze sayılmadı, sağlayıcıya gidildi
 } else if (scenario === "http-mapping") {
   const transient = new coolify.CoolifyError(0, "Coolify'a ulaşılamadı: timeout");
   const r = coolifyErrorResponse(transient);
@@ -147,6 +177,7 @@ const run = (scenario) => spawnSync(process.execPath, ["--input-type=module", "-
   env: { ...process.env, SCENARIO: scenario, COOLIFY_TOKEN_FALLBACK: "" },
   encoding: "utf8",
 });
+for (const scenario of ["retry", "no-replay", "cache", "breaker", "slow-rollback-images", "http-mapping"]) {
   const result = run(scenario);
   assert.equal(result.status, 0, `${scenario}: ${result.stderr || result.stdout}`);
 }
