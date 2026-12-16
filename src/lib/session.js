@@ -6,6 +6,7 @@ import {
 import { agentOAuthEnabled, isOauthAccessCandidate, parseOauthAccessToken } from "./agent-oauth.js";
 import { carriesAssistantScheme } from "./assistant-tokens.js";
 import { reportAuthFailureForRequest } from "./glitchtip/report.js";
+import { tailnetTokenRejection } from "./tailnet-auth.js";
 
 dotenv.config();
 
@@ -83,7 +84,10 @@ function sign(payloadB64) {
   return crypto.createHmac("sha256", SECRET).update(payloadB64).digest("base64url");
 }
 
+/** `claims`: yalnız tailnet oturumu için `{ amr: "tailscale", sid, tsStart }` (bkz. tailnet-auth.js). */
+export function issueToken(user, claims = {}) {
   const payload = {
+    ...claims,
     sub: user.id,
     email: user.email,
     role: user.role,
@@ -294,7 +298,16 @@ export async function requireAuth(req, res, next, ...options) {
     return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
   }
 
+  // Tailnet jetonu genel dinleyicide ya da kimlik eşlemesi düşmüşse geçmez.
+  const tailnetRejection = tailnetTokenRejection(payload, req);
+  if (tailnetRejection) {
+    if (options[0]) return reject();
+    // SESSION_REVOKED: panel bir kez tazeler; tailnet kimliği hâlâ eşliyse yeni oturum alır.
+    return res.status(401).json({ status: "Session has ended", code: "SESSION_REVOKED", reason: tailnetRejection });
+  }
+
   req.user = { id: payload.sub, email: payload.email, role: payload.role };
+  req.authMethod = payload.amr || "password";
   req.authJti = payload.jti || null;
   req.authVerified = true;
   touchUserActivity(payload.sub);

@@ -10,6 +10,7 @@ import { recordPaddleAdjustment } from "./paddle-transactions.js";
 import { requireMobileAdmin, useReadWindow } from "./admin-mobile.js";
 import { captureAdminLifecycle } from "./log-archive-capture.js";
 import { invalidatePlanCatalog } from "./plan-catalog-cache.js";
+import { isTailnetSession } from "./tailnet-auth.js";
 
 /**
  * Yönetici yetkisi.
@@ -93,6 +94,8 @@ export function requireAdminUnlocked(req, res, next) {
 /** Kilit kapısının çekirdeği: web için TOTP kilidi; cihaz kimliği üst kapılarda ayrıca denetlenir. */
 function requireAdminUnlockedBase(req, res, next) {
   requireAdmin(req, res, async () => {
+    // Tailnet oturumu: kimlik her istekte tailscaled'den gelir; ayrı TOTP kilidi istenmez.
+    if (req.mobileDevice || isTailnetSession(req)) return next();
     const token = req.headers["x-admin-unlock"];
     let unlocked = false;
     try {
@@ -131,6 +134,7 @@ export function requireAdminReauth(req, res, next) {
     // (şifre + TOTP) istenir. Mobil yazma işlemleri requireAdminActionReauth ile cihaz imzalı kanıt kullanır.
     // Denetim: admin-mobile-device-token-skips-unlock-and-reauth-on-read-routes.
     const token = req.headers["x-admin-reauth"];
+    if (isTailnetSession(req)) return next();
     try {
       if (await checkReauth(req.user.id, token)) return next();
     } catch (error) {
@@ -198,6 +202,14 @@ export function requireAdminActionReauth(req, res, next) {
 async function actionProofGate(req, res, next) {
     try {
       const scope = actionScope(req);
+      // Mobil eşleme parola kanıtına bağlı; tailnet oturumunda da gerçek reauth ister.
+      const pairing = scope.method === "POST" && scope.path === "/admin/mobile-devices/pairing";
+      if (isTailnetSession(req) && !pairing) {
+        await logAdmin(req, "SENSITIVE_ACTION_AUTHORIZED", {
+          targetType: "route", targetId: req.params?.id ?? null, detail: scope,
+        });
+        return next();
+      }
       const accepted = await consumeActionReauth(
         req.user.id,
         req.headers["x-admin-reauth"],
@@ -243,6 +255,9 @@ async function actionProofGate(req, res, next) {
  * de kaydediliyor: KVKK açısından "kim kimin kimlik bilgisine baktı"
  * sorusunun cevabı olmalı.
  */
+export async function logAdmin(req, action, { targetType, targetId, detail: given } = {}) {
+  // Tailnet oturumundaki her yönetim kaydı işaretlenir.
+  const detail = isTailnetSession(req) ? { ...given, auth_method: req.authMethod } : given;
   await sql`
     SELECT admin_log(
       ${req.admin.id}, ${action}, ${targetType ?? null}, ${targetId ?? null},
