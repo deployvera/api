@@ -28,20 +28,30 @@ async function defaultDeps() {
     settings: coolify.applicationBuildSettings,
     claim: async (key) => (await redis.set(key, "1", { NX: true, EX: HEAL_TTL_SECONDS })) === "OK",
     redeploy: (uuid) => coolify.triggerDeploy(uuid, { source: "MANUAL" }),
+    // Derleme zamanı değişkeni: Coolify aynı commit'i yeniden derler, yamalı imajı yeniden kullanmaz.
+    setBuildEnv: (uuid, key, value) => coolify.setEnv(uuid, key, value, { is_buildtime: true, is_runtime: false, is_literal: true }),
     logger: console,
   };
 }
 
 /**
+ * runtime=true: yayındaki (başarılı) derlemenin imajı sonradan çöktü/sağlıksız. Yalnız o imaja bağımlılık güvenlik yaması
+ * uygulanmışsa (fail-open) yama kapatılıp yeniden derlenir; diğer öğrenilmiş düzeltmeler derleme hatasına özeldir.
+ *
  * Onarım gerekiyorsa yeniden derlemeyi başlatır (beklemeden) ve true döner; çağıran o zaman hata e-postasını göndermez.
  * Hiçbir hata dışarı sızmaz: belirsizlikte false (normal hata akışı sürer).
  */
+export async function startAutoHeal(uuid, { deps = null, runtime = false } = {}) {
   if (!uuid) return false;
   const io = deps ?? await defaultDeps();
   try {
     const latest = await io.latestFinishedBuild(uuid);
+    const failed = ["failed", "error"].includes(String(latest?.status).toLowerCase());
+    if (!latest || (!failed && !(runtime && String(latest.status).toLowerCase() === "finished"))) return false;
     const application = await io.getApplication(uuid);
     const settings = { ...io.settings(application), installCommand: application?.install_command || "" };
+    // Ön kontrol yalnız başarısız derlemeden öğrenir; çalışma anı arızasında yamayı burada kapatırız (ikisi de aynı değeri yazar).
+    if (fix.fix?.field === "dependencyPatch") await io.setBuildEnv(uuid, "DEPLOYVERA_DEPENDENCY_PATCH", "0");
     io.logger.log(`[auto-heal] ${String(uuid).slice(0, 8)}: ${fix.code} → yeniden derleme`);
     void Promise.resolve().then(() => io.redeploy(uuid)).catch((error) => io.logger.warn(`[auto-heal] yeniden derleme başlatılamadı: ${String(uuid).slice(0, 8)} ${error?.code ?? error?.message ?? error}`));
     return true;

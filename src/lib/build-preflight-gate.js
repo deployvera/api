@@ -12,6 +12,7 @@
 // dosya/değişken ADI ve port sayısı içerir. Ön kontrol okunamazsa derleme engellenmez (fail-open).
 
 import { createHash } from "node:crypto";
+import { dependencyPatchResult, evaluateBlankPortEnv, evaluateBuildPreflight, evaluateLearnedFixes, evaluateRepeatFailure, missingEnvNamesFromLog, preflightSummary } from "./build-preflight.js";
 import { ENV_PORT_KEYS } from "./repository-port.js";
 
 const STORE_TTL_SECONDS = 14 * 24 * 60 * 60;
@@ -117,6 +118,8 @@ export function loopbackConnectionKeys(envs) {
     diagnose: async (logs) => (await import("./build-failure-diagnosis.js")).buildFailureDiagnosis(logs).code,
     applicationSettings: coolify.applicationBuildSettings,
     patchApplication: coolify.patchApplicationFields,
+    // Derleme zamanı değişkeni: Coolify yapılandırma farkı görür ve aynı commit'i yeniden DERLER (yamalı imajı yeniden kullanmaz).
+    setBuildEnv: (uuid, key, value) => coolify.setEnv(uuid, key, value, { is_buildtime: true, is_runtime: false, is_literal: true }),
     recordPort: async (userId, deploymentId, port) => {
       const { withUser } = await import("./db-context.js");
       await withUser(userId, (tx) => tx`UPDATE deployments SET port = ${port}, updated_at = NOW() WHERE id = ${deploymentId}`);
@@ -140,7 +143,9 @@ const FIX_BODY = {
   startCommand: (to) => ({ start_command: to }),
   publishDirectory: (to) => ({ publish_directory: to }),
   installCommand: (to) => ({ install_command: to }),
+  buildCommand: (to) => ({ build_command: to }),
 };
+// Uygulama ayarı değil, Coolify yamasının okuduğu proje anahtarı (os-package-update.py).
 
 /**
  * @param {object} params
@@ -168,6 +173,7 @@ export async function runBuildPreflight({ uuid, application, deployment, source 
       }).catch((error) => { repoSkipped = String(error?.code || error?.name || "ERROR").replace(/[^A-Z0-9_]/gi, "").slice(0, 60); return null; }),
       io.listEnvs(uuid),
     ]), COLLECT_TIMEOUT_MS);
+    const settings = { ...io.applicationSettings(application), startCommand: application.start_command || "", installCommand: application.install_command || "", buildCommand: application.build_command || "" };
     const facts = envFacts(envs);
     const { blankPortKeys, ...ruleFacts } = facts;
     const result = inputs?.detection ? evaluateBuildPreflight({ ...inputs, settings, ...ruleFacts }) : { findings: [], blocked: false };
@@ -184,6 +190,8 @@ export async function runBuildPreflight({ uuid, application, deployment, source 
       for (const item of result.findings.filter((entry) => entry.severity === "fix")) {
         const body = FIX_BODY[item.fix.field]?.(item.fix.to);
         try {
+          if (envFix) await io.setBuildEnv(uuid, ...envFix);
+          else await io.patchApplication(uuid, body);
           if (item.fix.field === "port") await io.recordPort(deployment.user_id, deployment.id, item.fix.to).catch((error) => io.logger.warn(`[build-preflight] port kaydı güncellenemedi: deployment=${short} ${error.message}`));
           applied.push(item.code);
         } catch (error) {
@@ -214,6 +222,70 @@ export async function runBuildPreflight({ uuid, application, deployment, source 
   return summary;
 }
 
+export const securityPatchKey = (deploymentId) => `build-security-patch:${deploymentId}`;
+
+/** Yayına çıkan derlemenin günlüğünden otomatik güvenlik yaması sonucunu saklar (yalnız sayılar). Hata dışarı sızmaz. */
+export async function recordSecurityPatch(deploymentId, uuid, { deps = null } = {}) {
+  if (!deploymentId || !uuid) return null;
+  try {
+    const io = deps ?? await (async () => {
+      const coolify = await import("./coolify.js");
+      const { default: redisClient } = await import("../config/redis.js");
+      return {
+        latestBuild: async (appUuid) => {
+          const raw = await coolify.listApplicationDeployments(appUuid, { skip: 0, take: 5 });
+          const list = (Array.isArray(raw) ? raw : raw?.deployments ?? []).filter((build) => String(build.status).toLowerCase() === "finished");
+          return list.sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0))[0] ?? null;
+        },
+        buildLogs: async (buildUuid) => (await coolify.getDeployment(buildUuid))?.logs,
+        redis: redisClient,
+      };
+    })();
+    const latest = await io.latestBuild(uuid);
+    if (!latest?.deployment_uuid) return null;
+    let entries = await io.buildLogs(latest.deployment_uuid);
+    if (typeof entries === "string") { try { entries = JSON.parse(entries); } catch { /* düz metin */ } }
+    const text = Array.isArray(entries) ? entries.map((entry) => entry?.output || "").join("\n") : String(entries || "");
+    const result = dependencyPatchResult(text);
+    if (!result || (!result.app && !result.os && !result.runtime)) { await io.redis.del(securityPatchKey(deploymentId)); return null; }
+    const value = { ...result, commit: String(latest.commit || "").slice(0, 40) || null, at: latest.created_at || new Date().toISOString() };
+    await io.redis.set(securityPatchKey(deploymentId), JSON.stringify(value), { EX: STORE_TTL_SECONDS * 4 });
+    return value;
+  } catch (error) {
+    console.warn(`[security-patch] kayıt atlandı: deployment=${String(deploymentId).slice(0, 8)} ${error?.code ?? error?.message ?? error}`);
+    return null;
+  }
+}
+
+/** "Ne yaptık" satırı: son yayında otomatik kapatılan açıklar (yalnız uygulanmış yama; rapor modu gösterilmez). */
+export function securityPatchFinding(record) {
+  if (!record) return null;
+  const parts = { tr: [], en: [] };
+  if (record.app > 0) {
+    parts.tr.push(`${record.vulnsFixed > 0 ? `${record.vulnsFixed} güvenlik açığı otomatik kapatıldı: ` : ""}${record.app} npm paketi aynı ana sürüm içinde güvenli sürüme güncellendi`);
+    parts.en.push(`${record.vulnsFixed > 0 ? `${record.vulnsFixed} vulnerabilities closed automatically: ` : ""}${record.app} npm packages updated to a safe version within the same major`);
+  }
+  const system = (record.os || 0) + (record.runtime || 0);
+  if (system > 0) {
+    parts.tr.push(`${system} sistem paketi güvenlik güncellemesi aldı`);
+    parts.en.push(`${system} system packages received security updates`);
+  }
+  if (!parts.tr.length) return null;
+  return {
+    code: "security_patch_applied", severity: "fix", applied: true,
+    message: {
+    },
+  };
+}
+
+/** Panel için son ön kontrol sonucu + son yayının güvenlik yaması satırı (sahiplik denetimi çağıranda yapılır). */
 export async function readBuildPreflight(deploymentId, { redis = null } = {}) {
   const client = redis ?? (await import("../config/redis.js")).default;
+  const [raw, patchRaw] = await Promise.all([client.get(preflightStoreKey(deploymentId)), client.get(securityPatchKey(deploymentId)).catch(() => null)]);
+  let summary = null;
+  if (raw) { try { summary = JSON.parse(raw); } catch { summary = null; } }
+  let patch = null;
+  if (patchRaw) { try { patch = securityPatchFinding(JSON.parse(patchRaw)); } catch { patch = null; } }
+  if (!patch) return summary;
+  return { ...(summary ?? { checkedAt: null, mode: null, blocked: false }), findings: [...(summary?.findings ?? []), patch] };
 }

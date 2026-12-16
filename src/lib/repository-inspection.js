@@ -103,6 +103,7 @@ export async function collectPreflightInputs(userId, { repoUrl, source = "public
     manifest: manifest && typeof manifest === "object" && !Array.isArray(manifest) ? manifest : null,
     detection,
     dockerfileText: inputs.dockerfileText,
+    requirementsText: typeof inputs.requirementsText === "string" ? inputs.requirementsText : null,
     dockerignoreText: typeof dockerignoreText === "string" && Buffer.byteLength(dockerignoreText) <= 8_192 ? dockerignoreText : null,
   };
 }
