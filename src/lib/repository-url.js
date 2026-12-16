@@ -64,6 +64,7 @@ export function normalizeRepositoryUrl(input, { gitlabHost, errorFactory = defau
     throw errorFactory("REPO_INVALID", "Depo adresinde kimlik bilgisi taşınamaz");
   }
   const hostname = url.hostname.toLowerCase();
+  const allowedHosts = new Set(["github.com", "gitlab.com", "codeberg.org", gitlabHost].filter(Boolean));
   const internalOrigin = configuredRepositoryOrigin("INTERNAL_GITEA_PUBLIC_ORIGIN");
   const giteaOrigin = configuredRepositoryOrigin("GITEA_URL") || internalOrigin;
   const isInternalGitea = Boolean(
@@ -81,6 +82,7 @@ export function normalizeRepositoryUrl(input, { gitlabHost, errorFactory = defau
 
   const segments = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
   if (
+    (["github.com", "codeberg.org"].includes(hostname) ? segments.length !== 2 : segments.length < 2) ||
     segments.some((segment) => !/^[a-z0-9_.-]+$/i.test(segment))
   ) {
     throw errorFactory("REPO_INVALID", "Depo adresi namespace/repository biçiminde olmalı");

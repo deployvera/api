@@ -28,6 +28,7 @@ import * as coolify from "./coolify.js";
 import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from "./source-location.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
+import * as codeberg from "./codeberg.js";
 import * as gitea from "./gitea.js";
 import * as giteaOAuth from "./gitea-oauth.js";
 import { sanitizeBuildLog } from "./build-log-sanitizer.js";
@@ -843,11 +844,13 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
     try {
       const host = new URL(repoUrl).hostname.toLowerCase();
       if (host === "github.com") await github.assertPublicRepository(repoUrl);
+      else if (host === "codeberg.org") publicGitDefaultBranch = (await codeberg.assertPublicRepository(repoUrl)).defaultBranch;
       else await gitlab.assertPublicRepository(repoUrl);
     } catch (error) {
       if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError) {
         throw new DeployError(error.code, error.message, rateLimitDetails(error));
       }
+      if (error instanceof codeberg.CodebergError) throw new DeployError(error.code, error.message);
       throw error;
     }
   }
@@ -1195,11 +1198,13 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
     try {
       const host = new URL(repoUrl).hostname.toLowerCase();
       if (host === "github.com") await github.assertPublicRepository(repoUrl);
+      else if (host === "codeberg.org") await codeberg.assertPublicRepository(repoUrl);
       else await gitlab.assertPublicRepository(repoUrl);
     } catch (error) {
       if (error instanceof github.GitHubError || error instanceof gitlab.GitLabError) {
         throw new DeployError(error.code, error.message, rateLimitDetails(error));
       }
+      if (error instanceof codeberg.CodebergError) throw new DeployError(error.code, error.message);
       throw error;
     }
   }
