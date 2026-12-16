@@ -1443,9 +1443,14 @@ export async function triggerDeploy(uuid, { force = false, source = "MANUAL", br
   await buildPreflightGate(uuid, application, source, riskResult?.sha ?? null);
   // Coolify owns per-application ordering. Forward a second request so a new
   // commit can wait in its queue instead of returning a panel-side conflict.
+  // Ölçüm (7 gün): 60 sn'yi aşan her kuyruk beklemesi aynı projenin eski yayınını bekliyordu.
+  // Yeni push eski derlemeyi durdurur (konteyner değişimine geçmiş olan yine biter);
+  // elle/diğer tetiklemeler yalnız kuyrukta bekleyen eski isteği düşürür. Restart/rollback hiç iptal edilmez.
+  const cancelPrevious = source === "PUSH" ? "building" : "queued";
   // Temporary platform policy: managed builds always retain reusable layers.
   // Apply after branch authorization so an unrelated webhook cannot mutate settings.
   await request(`/applications/${uuid}`, { method: "PATCH", body: { disable_build_cache: false } });
+  const result = await request("/deploy", { method: "POST", query: { uuid, force: false, cancel_previous: cancelPrevious }, timeoutMs: 30_000 });
   // Coolify may deduplicate the exact same commit. That is still a successful
   // queued outcome from the user's point of view; no duplicate image is built.
   // A queued deployment must not be reported as failed if metadata storage fails:

@@ -39,3 +39,16 @@ for (const source of ['MANUAL', 'PUSH']) {
 }
 assert.match(entry, /error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS"[\s\S]*?res.status\(409\)/);
 console.log('✓ provider-side active builds and exact-commit deduplication are accepted as queued');
+
+// Yeni push eski derlemeyi, elle tetikleme yalnız kuyruktaki eski isteği iptal ettirir.
+for (const [source, expected] of [['PUSH', 'building'], ['MANUAL', 'queued']]) {
+  let sent = null;
+  const trigger = runInNewContext(`(${triggerSource})`, {
+    CoolifyError, composeGate: async () => {}, repositoryRiskGate: async () => {}, buildPreflightGate: async () => null,
+    getApplication: async () => ({ git_branch: 'main' }), console: { warn() {} },
+    request: async (path, options) => { if (path === '/deploy') sent = options.query.cancel_previous; return { deployments: [] }; },
+  });
+  await trigger('app', { source, branch: 'main' });
+  assert.equal(sent, expected, source);
+}
+console.log('✓ a new push supersedes the older build; manual triggers only replace queued ones');
