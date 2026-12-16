@@ -123,6 +123,10 @@ import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
 import { syncPaddleAll } from "./lib/paddle-transactions.js";
 import { createErrorTrackingRuntime, createErrorTrackingRouter, createAlertHandler, createAlertLimiter, notifyNewIssues, ALERT_POLL_INTERVAL_MS, ALERT_JSON_OPTIONS, alertParseErrorHandler } from "./lib/error-tracking/index.js";
+import { sendErrorTrackingAlertMail, sendTicketReplyMail, sendAdminTicketEscalationMail } from "./lib/mailer.js";
+import { loadSupportAutoReplyConfig } from "./lib/support-auto-reply/config.js";
+import { createSupportAutoReply } from "./lib/support-auto-reply/service.js";
+import { callTriageModel } from "./lib/support-auto-reply/model.js";
 import { acceptRetentionOffer, retentionOfferFor, RetentionOfferError } from "./lib/retention-offer.js";
 import { cancelPaddleSubscriptionForService } from "./lib/service-cancel.js";
 import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
@@ -2053,19 +2057,8 @@ router.post("/mfa/enable", requireAuth, reqBody(["code"]), async (req, res) => {
   }
 });
 
-/** Kapatmadan önce kod isteniyor; yöneticide veritabanı zaten engelliyor. */
-router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => {
   try {
-    await mfa.verify(req.user.id, req.body.code);
-    await mfa.disable(req.user.id);
-    // MFA kapanınca parola+MFA ile üretilmiş ajan erişimi artık geçerli güvence taşımaz.
-    await revokeAllAgentCredentials(req.user.id);
-    res.json({ status: "Two-factor disabled" });
   } catch (error) {
-    if (error instanceof mfa.MfaError) {
-      return res.status(400).json({ status: error.message, code: error.code });
-    }
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
@@ -2108,8 +2101,8 @@ router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => 
   }
 });
 
-
     }
+
 
 
 
@@ -4893,6 +4886,35 @@ function scheduleErrorTrackingAlertPoll() {
   setInterval(() => void run(), ALERT_POLL_INTERVAL_MS).unref();
 }
 
+/** Destek talepleri için otomatik ilk yanıt (Claude Haiku). Kapatma anahtarı: SUPPORT_AUTO_REPLY_ENABLED. Tek örnek kilitli. */
+function scheduleSupportAutoReply() {
+  const config = loadSupportAutoReplyConfig();
+  if (!config.enabled) {
+    if (config.reason !== "FLAG_OFF") console.warn(`[support-auto-reply] kapalı: ${config.reason}`);
+    return;
+  }
+  const worker = createSupportAutoReply({
+    sql, config, callModel: callTriageModel, sendReplyMail: sendTicketReplyMail, sendEscalationMail: sendAdminTicketEscalationMail,
+  });
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runExclusiveTick(redisClient, "support-auto-reply", config.intervalMs, async () => {
+        const stats = await worker.runOnce();
+        if (stats.claimed) console.log(`[support-auto-reply] claimed=${stats.claimed} handled=${stats.handled}`);
+      });
+    } catch (error) {
+      console.warn(`[support-auto-reply] tur başarısız (${error?.name ?? "Error"})`);
+    } finally {
+      running = false;
+    }
+  };
+  setTimeout(() => void run(), 15_000).unref();
+  setInterval(() => void run(), config.intervalMs).unref();
+}
+
 /** Örnek Workspace: süresi dolan geçici hesapların çalışan uygulamalarını durdurur (veri silinmez). 10 dk, tek örnek kilitli. */
 const INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS = Number(process.env.INTERNAL_ACCOUNT_EXPIRY_INTERVAL_MS || 10 * 60_000);
 function scheduleInternalAccountExpiry() {
@@ -5192,6 +5214,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleInternalAccountExpiry();
   scheduleErrorTrackingReconcile();
   scheduleErrorTrackingAlertPoll();
+  scheduleSupportAutoReply();
   scheduleAccessPoller({
     enabled: internalMode(),
     store: sqlAccessStore(sql),

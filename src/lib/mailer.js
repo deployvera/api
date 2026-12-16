@@ -316,6 +316,7 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https://deployvera.com/brand/misc/deployvera-email-icon-nova-88.png");
 
 /** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
 }
 
@@ -928,6 +929,25 @@ export function adminTicketActivityTemplate({ ticket, customerEmail, activity, m
 
 export const sendAdminTicketActivityMail = (options) =>
   sendAdminNotification(adminTicketActivityTemplate(options), "admin_ticket_activity");
+
+/** Otomatik yanıt teknik/insan işi diye devrettiğinde yöneticiye kısa özet (alıcı: ADMIN_NOTIFICATION_EMAIL). */
+export function adminTicketEscalationTemplate({ ticket, customerEmail, summary, nextStep }) {
+  const number = formatTicketNumber(ticket);
+  const subjectLabel = String(ticket.subject || "Destek talebi").replace(/[\r\n]+/g, " ").trim().slice(0, 160);
+  const problem = String(summary || "").trim().slice(0, 800) || "Özet üretilemedi; talebi panelden okuyun.";
+  const step = String(nextStep || "").trim().slice(0, 400) || "Talebi inceleyip müşteriye elle yanıt verin.";
+  const text = `Otomatik yanıt talebi size devretti\n\nTalep: ${number}\nKonu: ${subjectLabel}\nMüşteri: ${customerEmail}\n\nSorun:\n${problem}\n\nÖnerilen adım:\n${step}\n\nMüşteriye "teknik ekibe iletildi" yanıtı gitti; talep sizde bekliyor.\n${adminUrl}\n`;
+  const html = layout({
+    lang: "tr",
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 20px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(subjectLabel)} · ${escapeHtml(customerEmail || "Bilinmiyor")}</p>
+      <p class="nb-muted" style="margin:0 0 20px;font-size:14px;line-height:1.6;color:${c.muted};">Müşteriye “teknik ekibe iletildi” yanıtı gitti; talep sizde bekliyor.</p>
+      ${cta(adminUrl, "Talebi yönetim panelinde aç")}`,
+  });
+}
+
+export const sendAdminTicketEscalationMail = (options) =>
+  sendAdminNotification(adminTicketEscalationTemplate(options), "admin_ticket_escalation");
 
 /** Tutarı okunur biçime çevirir; e-postada Intl'e güvenmiyoruz. */
 const money = (amount, currency = "TRY") => {

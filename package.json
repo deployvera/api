@@ -3,6 +3,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:support-auto-reply": "node src/lib/support-auto-reply/support-auto-reply.smoke.mjs && node src/lib/support-auto-reply/support-auto-reply.integration.mjs",
     "test:mcp": "cd mcp && npm test && INTERNAL_MODE=true npm test",
     "test:agent-oauth": "node src/lib/agent-oauth.smoke.mjs && node src/lib/agent-oauth.integration.mjs",
     "test:compose": "node src/lib/compose-validator.smoke.mjs && node src/lib/compose-guard.smoke.mjs",
