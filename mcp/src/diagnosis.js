@@ -120,6 +120,14 @@ export const FAILURE_REASONS = {
       "For EINTEGRITY, regenerate the lockfile entry for the failing package.",
     ],
   },
+  publish_directory: {
+    cause: "Static site mode: the publish directory was not found in the build output.",
+    fix: [
+      "Run the project's build command locally and note the folder it writes (for example dist, build or out).",
+      "Set that folder as the publish directory in the project's build settings in the DeployVera panel (use / for a site without a build step).",
+      "Run deploy again.",
+    ],
+  },
   configuration: {
     cause: "A required environment variable is missing or invalid.",
     fix: [

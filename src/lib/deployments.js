@@ -31,6 +31,8 @@ import * as gitlab from "./gitlab.js";
 import * as codeberg from "./codeberg.js";
 import * as gitea from "./gitea.js";
 import * as giteaOAuth from "./gitea-oauth.js";
+import * as zipUploads from "./zip-upload.js";
+import { ZipError } from "./zip-archive.js";
 import { sanitizeBuildLog } from "./build-log-sanitizer.js";
 import redisClient from "../config/redis.js";
 import sql from "../config/db.js";
@@ -743,6 +745,12 @@ async function internalShortDomain(userId, service, appName) {
   return internalDefaultAppDomain({ projectName: service.label, appName, firstApp: own.length === 0, existingHosts });
 }
 
+/** ZipError -> DeployError (kodlar panelde 5 dilli metne eşlenir; ileti sabittir, iç bilgi taşımaz). */
+function zipDeployError(error) {
+  if (!(error instanceof ZipError)) return error;
+  return new DeployError(error.code, zipUploads.zipMessage(error.code));
+}
+
 export async function createDeployment(userId, serviceId, input, { publicOnly = false } = {}) {
   const sourceLocation = sourceLocationFor(input, buildPack);
   let initialEnv;
@@ -773,8 +781,21 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
   if (!["PUBLIC", "PRIVATE"].includes(exposure)) {
     throw new DeployError("EXPOSURE_INVALID", "Erişim modu geçersiz");
   }
+  let source = String(input.source || "public").toLowerCase();
+  if (!["public", "github", "gitlab", "gitea", "zip"].includes(source)) {
     throw new DeployError("SOURCE_PROVIDER_INVALID", "Geçersiz Git sağlayıcısı");
   }
+  // ZIP: yüklemenin kullanıcıya ait, bağlanmamış ve diskte olduğu ŞİMDİ doğrulanır; bağlama atomik olarak aşağıda yapılır.
+  const zipSource = source === "zip";
+  if (zipSource && (publicOnly || buildPack === "dockercompose")) {
+    throw new DeployError("SOURCE_PROVIDER_INVALID", "ZIP kaynağı bu işlemde kullanılamaz");
+  }
+  let zipUpload = null;
+  if (zipSource) {
+    try { zipUpload = await zipUploads.requireUsableUpload(userId, input.repoUrl); }
+    catch (error) { throw zipDeployError(error); }
+  }
+  const repoUrl = zipSource ? zipUploads.repoUrlFor(zipUpload.id) : normalizeRepoUrl(input.repoUrl);
   // `publicOnly` (yönetici müşteri adına oluşturma): müşterinin bağlı Gitea jetonu asla kullanılmaz.
   if (!publicOnly && source === "public" && internalGiteaCloneUrl(repoUrl) && (await giteaOAuth.status(userId)).connected) source = "gitea";
   const githubSource = source === "github";
@@ -784,11 +805,14 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
   try {
     planFeatures = creationPlanFeatures({
       planId: service.plan_id, giteaSource,
+      requestedAutoDeploy: zipSource ? false : input.autoDeploy, previewAuthEnabled: initialPreviewAuth?.is_http_basic_auth_enabled === true,
     });
   } catch (error) {
     if (error instanceof ParityError) throw new DeployError(error.code, error.message);
     throw error;
   }
+  // ZIP projesinde push tetikleyicisi yoktur: kaynak değişmez, otomatik dağıtım her zaman kapalı.
+  if (zipSource) planFeatures = { ...planFeatures, autoDeploy: false };
   if (giteaSource && !giteaOAuth.isConfigured()) {
     throw new DeployError("GITEA_NOT_CONFIGURED", "Gitea bağlantısı sunucuda yapılandırılmamış");
   }
@@ -872,6 +896,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
       throw error;
     }
   }
+  const branch = zipSource ? zipUploads.ZIP_BRANCH : normalizeBranch(input.branch || publicGitDefaultBranch || undefined);
   const composePlan = buildPack === "dockercompose"
     ? await planComposeCreation({
       userId, input, sourceLocation, branch, repoUrl,
@@ -894,6 +919,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
       "Statik frontend modu yalnız Nixpacks veya Railpack ile kullanılabilir",
     );
   }
+  const publishDirectory = isStatic ? normalizePublishDirectory(input.publishDirectory, { allowRoot: source === "public" || zipSource }) : undefined;
   // Coolify statik Nixpacks imajını Nginx ile ve iç port 80'de çalıştırır.
   const port = isStatic ? 80 : Number(input.port) || 3000;
   if (!isValidPort(port)) throw new DeployError("PORT_INVALID", "Port 1-65535 aralığında bir tam sayı olmalı");
@@ -946,6 +972,12 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
         branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
         ...sourceLocation, ...composeFields, ...resourceShare,
       });
+    } else if (zipSource) {
+      created = await coolify.createPublicApplication({
+        projectUuid, serverUuid, name: slug, repoUrl: zipUploads.cloneUrl(zipUpload.id), autoDeploy: false,
+        branch, buildPack, port, isStatic, isSpa: isStatic, publishDirectory, domain, exposure,
+        ...sourceLocation, ...composeFields, ...resourceShare,
+      });
     } else if (giteaSource) {
       if (planFeatures.autoDeploy) {
         if (!giteaOAuth.autoDeployConfigured()) {
@@ -989,6 +1021,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
     // Gitea push'ları yalnız imzalı, allowlist denetimli kendi webhook
     // yolumuzdan geçer. Coolify'ın public-repo native tetikleyicisi bu
     // denetimleri atlayabileceği için ilk build'den önce kapatılır.
+    if (internalGiteaSource || giteaSource || zipSource) await coolify.setApplicationAutoDeploy(appUuid, false);
     // İlk build tetiklenmeden önce yazılır ve Coolify uygulamasında kaldığı
     // için sonraki manuel/otomatik deploy'larda da aynı sürüm kullanılır.
     if (nodeVersion) await coolify.setEnv(appUuid, versionEnvKey(buildPack, "node"), nodeVersion);
@@ -1007,6 +1040,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
 
     const rows = await withUser(userId, async (tx) => {
       await consumeCapacity(tx, reservation.id);
+      const inserted = await tx`
         INSERT INTO deployments (
           service_id, user_id, name, repo_url, branch, build_pack, port,
           domain, exposure, status, coolify_app_uuid, source_provider, source_project_id,
@@ -1018,12 +1052,15 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
         VALUES (
           ${service.id}, ${userId}, ${slug}, ${repoUrl}, ${branch}, ${buildPack}, ${composePlan?.port ?? port},
           ${domain}, ${exposure}, ${"QUEUED"}, ${appUuid},
+          ${zipSource ? "ZIP" : gitlabSource ? "GITLAB" : giteaSource ? "GITEA" : githubSource ? "GITHUB" : "PUBLIC"},
           ${gitlabRepository?.id ?? giteaRepository?.id ?? null}, ${githubInstallationId}, ${gitlabSource ? deployKeyId : null}, ${gitlabSource ? webhookId : giteaWebhookId},
           ${gitlabSource && webhookSecret ? gitlab.webhookSecretHash(webhookSecret) : null}, ${privateKeyUuid},
           ${resourceShare.cpus}, ${resourceShare.memoryMb}, ${resourceShare.diskGb}, NOW(), ${planFeatures.autoDeploy}
         )
         RETURNING *
       `;
+      if (zipSource) await zipUploads.claimUpload(tx, userId, zipUpload.id, inserted[0].id);
+      return inserted;
     });
     reservation = null;
     return deploymentNetworkMetadata(rows[0]);
@@ -1046,6 +1083,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
       console.error(`[deploy] kaynak payı geri alınamadı: ${rollbackError.message}`);
     });
     if (error instanceof gitlab.GitLabError || error instanceof giteaOAuth.GiteaOAuthError) throw new DeployError(error.code, error.message);
+    if (error instanceof ZipError) throw zipDeployError(error);
     throw error;
   } finally {
     await releaseCapacity(userId, reservation?.id);
@@ -1086,6 +1124,15 @@ export async function updateDeployment(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
 
+  if (String(deployment.source_provider || "").toUpperCase() === "ZIP") {
+    // ZIP projesinin kaynağı değişmez (yeni sürüm = yeni yükleme); yalnız görünen ad güncellenir.
+    if ((input.repoUrl !== undefined && input.repoUrl !== deployment.repo_url) || (input.branch !== undefined && input.branch !== deployment.branch)) {
+      throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "ZIP projesinde kaynak değiştirilemez; yeni bir ZIP ile yeni proje oluşturun");
+    }
+    const zipName = normalizeDeploymentName(input.name);
+    await withUser(userId, (tx) => tx`UPDATE deployments SET name = ${zipName}, updated_at = NOW() WHERE id = ${deploymentId}`);
+    return findDeployment(userId, deploymentId);
+  }
   const name = normalizeDeploymentName(input.name);
   const repoUrl = normalizeRepoUrl(input.repoUrl);
   const branch = normalizeBranch(input.branch);
@@ -2508,6 +2555,7 @@ export async function updateDeploymentBuildSettings(userId, deploymentId, input)
     [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
     if (application.settings?.is_container_label_readonly_enabled === false) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel proxy yapılandırması panelden düzenlenemiyor");
     before = settingsFromProvider(application, envs);
+    const settings = normalizeBuildSettings(withoutUnchangedSourceLocation(input, before), before.buildPack, { allowRootPublish: deployment.source_provider === "PUBLIC" || deployment.source_provider === "ZIP" });
     buildPackChanged = settings.buildPackChanged;
     if (application.settings?.is_auto_deploy_enabled === true) { await coolify.setApplicationAutoDeploy(deployment.coolify_app_uuid, false); restoreAuto = true; }
     const history = await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
@@ -3620,6 +3668,10 @@ export async function removeDeployment(userId, deploymentId, { detachAdopted = f
         deployKeyId: deployment.source_deploy_key_id,
         webhookId: deployment.source_webhook_id,
       }).catch((error) => console.warn(`[gitea] deploy key temizlenemedi: ${error.message}`));
+    }
+    if (deployment.source_provider === "ZIP") {
+      await zipUploads.discardUpload(userId, deployment.repo_url)
+        .catch((error) => console.warn(`[zip-upload] depo temizlenemedi: ${String(error?.code || error?.name || "ERROR").slice(0, 60)}`));
     }
     if (deployment.coolify_private_key_uuid) {
       await coolify.deletePrivateKey(deployment.coolify_private_key_uuid).catch(() => {});

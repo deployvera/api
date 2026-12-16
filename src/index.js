@@ -55,6 +55,9 @@ import { installGracefulShutdown } from "./lib/graceful-shutdown.js";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { cloneOperation } from "./lib/gitea-clone-auth.js";
+import * as zipUploads from "./lib/zip-upload.js";
+import { ZipError } from "./lib/zip-archive.js";
+import { acquireLock } from "./lib/redis-lock.js";
 import { isTransientError as isTransientGiteaError } from "./lib/gitea-upstream.js";
 import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
@@ -509,6 +512,54 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
       console.log(JSON.stringify({ evt: "gitea_clone", phase: operation === "info/refs" ? "info_refs" : "upload_pack", status: res.statusCode, ms: Date.now() - startedAt }));
     }
   });
+
+// kullanıcı başına saatlik sınır + tek eşzamanlı yükleme, süreç başına en çok 3 eşzamanlı işleme. İçerik günlüğe yazılmaz.
+const zipUploadLimiter = rateLimit({
+  name: "zip-upload", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 3600, keyFrom: (req) => req.user.id,
+});
+const ZIP_MAX_CONCURRENT = 3;
+let zipInFlight = 0;
+function zipErrorResponse(res, error) {
+  if (error instanceof ZipError) {
+    return res.status(error.status).json({
+      status: zipUploads.zipMessage(error.code), code: error.code, ...(error.rule ? { rule: error.rule } : {}),
+    });
+  }
+  console.error("[zip-upload] beklenmeyen hata:", String(error?.code || error?.name || "ERROR").slice(0, 60));
+  return res.status(500).json({ status: zipUploads.zipMessage("ZIP_UPLOAD_FAILED"), code: "ZIP_UPLOAD_FAILED" });
+}
+async function zipUploadGate(req, res, next) {
+  if (req.pat) return res.status(403).json({ status: "Not allowed for tokens", code: "PAT_ROUTE_NOT_ALLOWED" });
+  if (!zipUploads.isEnabled()) return zipErrorResponse(res, new ZipError("ZIP_UPLOAD_DISABLED", 404));
+  let lock;
+  try { lock = await acquireLock(redisClient, `zip-upload:${req.user.id}`, { ttlMs: 180_000 }); }
+  catch { return zipErrorResponse(res, new ZipError("ZIP_STORAGE_FULL", 503)); }
+  if (!lock) return zipErrorResponse(res, new ZipError("ZIP_UPLOAD_BUSY", 429));
+  zipInFlight += 1;
+  res.once("close", () => { zipInFlight -= 1; void lock.release(); });
+  return next();
+}
+  if (error) return zipErrorResponse(res, new ZipError(error.type === "entity.too.large" ? "ZIP_TOO_LARGE" : "ZIP_INVALID", error.type === "entity.too.large" ? 413 : 400));
+  return next();
+});
+app.post("/api/deployments/zip-uploads", requireAuth, requirePrivilegedAccountUnlock, zipUploadLimiter, zipUploadGate, zipRawBody, async (req, res) => {
+  const startedAt = Date.now();
+  try {
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw new ZipError("ZIP_INVALID", 400);
+    console.log(JSON.stringify({ evt: "zip_upload", status: 201, files: upload.fileCount, bytes: upload.uploadBytes, ms: Date.now() - startedAt }));
+    return res.status(201).json({ status: "ZIP uploaded", upload });
+  } catch (error) {
+    console.log(JSON.stringify({ evt: "zip_upload", status: error instanceof ZipError ? error.status : 500, code: error?.code, ms: Date.now() - startedAt }));
+    return zipErrorResponse(res, error);
+  }
+});
+
+// ZIP deposu: Coolify'ın klonladığı salt-okunur smart-HTTP uç noktası (Basic parola = sunucu anahtarından türetilen HMAC).
+// Yalnız git-upload-pack; yazma (receive-pack) ve dizin listesi yoktur. Özellik bayrağından bağımsızdır: var olan projeler yeniden derlenebilsin.
+const zipCloneLimiter = rateLimit({ name: "zip-clone", max: 300, windowSeconds: 60, keyFrom: clientIp });
+app.all("/api/zip-source/git/:uploadId/*operation", zipCloneLimiter,
+  express.raw({ type: "application/x-git-upload-pack-request", limit: "2mb" }),
+  (req, res) => zipUploads.serveClone(req, res, { isOperationAllowed: cloneOperation, realm: internalMode() ? internalBrandName() : "DeployVera" }));
 
 // SNS uses text/plain JSON by default. Keep this signed provider route ahead
 // of the normal 64 KB JSON parser; no browser/session authentication is used.
@@ -2099,9 +2150,6 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 });
 
 /** Hesap ayarlarındaki 2FA durumu. */
-router.get("/mfa", requireAuth, async (req, res) => {
-  try {
-    res.json({ status: "ok", ...(await mfa.getState(req.user.id)) });
   } catch (error) {
   }
 });
@@ -2139,38 +2187,29 @@ router.get("/mfa", requireAuth, async (req, res) => {
   } catch (error) {
   }
 });
+
 
 }
 
   }
 }
 
-  try {
-  } catch (error) {
-  }
-}
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  }
-});
+router.post(
+  async (req, res) => {
+    try {
+      }
 
 
-
+      });
+    } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+    }
+  },
+);
 
 
     }
-
-
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -3376,6 +3415,7 @@ router.delete("/services/:id", requireAuth, requirePrivilegedAccountUnlock, requ
  * hata metni kullanıcıya gösterilmez — altyapı ayrıntısı sızdırır.
  */
 function deployErrorResponse(res, error) {
+  if (error instanceof ZipError) return zipErrorResponse(res, error);
   if (error instanceof gitlab.GitLabError) return gitlabErrorResponse(res, error);
   if (error instanceof giteaOAuth.GiteaOAuthError) return giteaOAuthErrorResponse(res, error);
   if (error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS") {
@@ -3406,6 +3446,8 @@ function deployErrorResponse(res, error) {
     else if (["GITLAB_UNAVAILABLE", "GITLAB_SETUP_FAILED", "GITHUB_UNAVAILABLE", "GITHUB_RESULT_LIMIT", "GITEA_UNAVAILABLE", "GITEA_RESULT_LIMIT", "GITEA_SETUP_FAILED", "PUBLIC_GIT_UNREACHABLE", "PUBLIC_GIT_TIMEOUT"].includes(error.code)) status = 502;
     else if (["GITLAB_REPO_FORBIDDEN", "GITLAB_RECONNECT_REQUIRED", "GITHUB_REPO_FORBIDDEN", "GITHUB_REAUTH_REQUIRED", "GITHUB_NOT_CONNECTED", "GITHUB_RECONNECT_REQUIRED", "GITEA_REPO_FORBIDDEN", "GITEA_WEBHOOK_FORBIDDEN", "GITEA_NOT_CONNECTED", "GITEA_RECONNECT_REQUIRED", "REPO_HOST_FORBIDDEN", "PUBLIC_GIT_HOST_FORBIDDEN", "PUBLIC_GIT_AUTH_REQUIRED", "CUSTOM_DOMAIN_TRIAL_FORBIDDEN", "CUSTOM_DOMAIN_FREE_FORBIDDEN", "AUTO_DEPLOY_FREE_FORBIDDEN", "PREVIEW_AUTH_FREE_FORBIDDEN", "PUBLIC_PORT_FREE_FORBIDDEN", "CLIENT_IP_MODE_FREE_FORBIDDEN", "CLIENT_IP_MODE_UNAVAILABLE", "DEPLOYMENT_QUARANTINED"].includes(error.code)) status = 403;
     else if (["BUILD_IN_PROGRESS", "BUILD_NOT_RUNNING", "CUSTOM_DOMAIN_IN_USE", "SOURCE_MUTATION_BLOCKED", "REPOSITORY_CHANGE_UNSUPPORTED", "DEPLOYMENT_MOVE_BLOCKED", "DEPLOYMENT_MOVE_UNSUPPORTED", "ROLLBACK_BUILD_INVALID", "ROLLBACK_IMAGE_UNAVAILABLE", "COMMIT_DEPLOY_UNSUPPORTED", "QUOTA_EXCEEDED", "GITEA_AUTODEPLOY_UNSUPPORTED", "PUBLIC_PORT_QUOTA", "PUBLIC_PORT_UNAVAILABLE", "ADOPTED_RESOURCE_PROTECTED"].includes(error.code)) status = 409;
+    else if (error.code === "PUBLIC_PORT_POOL_EXHAUSTED" || error.code === "ZIP_UPLOAD_NOT_CONFIGURED") status = 503;
+    else if (["ZIP_UPLOAD_NOT_FOUND", "ZIP_UPLOAD_DISABLED"].includes(error.code)) status = 404;
     else if (["CUSTOM_DOMAIN_DNS_NOT_READY", "CUSTOM_DOMAIN_OWNERSHIP_REQUIRED", "CUSTOM_DOMAIN_OWNERSHIP_NOT_READY", "COMMIT_INVALID", "COMMIT_NOT_ON_BRANCH", "COMPOSE_INVALID", "PUBLIC_GIT_BRANCH_NOT_FOUND"].includes(error.code)) status = 422;
     return res.status(status).json({ status: error.message, code: error.code, ...(Array.isArray(error.issues) ? { issues: error.issues } : {}), ...rateLimitExtras(res, error) });
   }
@@ -5250,6 +5292,7 @@ router.post("/feedback/dismiss", requireAuth, async (req, res) => {
   }
 });
 
+  try {
   } catch (error) {
   }
 });
@@ -5296,6 +5339,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleDeploymentMonitor();
   scheduleDeploymentRiskMonitor();
   scheduleSuspendedResourceSweep();
+  zipUploads.startSweeper();
   scheduleInternalAccountExpiry();
   scheduleErrorTrackingReconcile();
   scheduleErrorTrackingAlertPoll();
