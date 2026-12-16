@@ -1649,8 +1649,13 @@ const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10,
         };
       }
     }
+    // Kaçıncı müşteri olduğu bildirime eklenir; okunamazsa satır yazılmaz, aktivasyon etkilenmez.
+    const customerNumber = await sql`SELECT customer_ordinal(${user.id}) AS n`
+      .then(([row]) => (row?.n == null ? null : Number(row.n)))
+      .catch(() => null);
     void sendAdminVerifiedUserMail({
       user: enrichedUser,
+      customerNumber,
       registeredAt: user.created_at,
       verifiedAt: new Date(),
     }).catch((error) => {
