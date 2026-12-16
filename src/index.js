@@ -410,6 +410,8 @@ function isAllowedOrigin(origin) {
   }
 }
 
+const UNSAFE_TAILNET_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
 app.use((req, res, next) => {
   const origin = req.headers.origin;
 
@@ -417,6 +419,13 @@ app.use((req, res, next) => {
   // engellemez. Özellikle müşteri kodu `*.apps.deployvera.com` üzerinde
   // çalıştığı için SameSite=Lax de tek başına CSRF koruması değildir.
   // Ödeme sağlayıcısının tarayıcı POST dönüşü tek dar istisnadır.
+  // Tailnet dinleyicisi: kimlik ortam bilgisi (tailscaled her isteğe ekler); başka hiçbir kaynak
+  // (localhost, genel site) yanıtı okuyamasın ve durum değiştiren istek Origin'siz geçmesin.
+  const tailnet = req[TAILNET_REQUEST] === true;
+  const allowed = tailnet ? origin === tailnetConfig.origin : isAllowedOrigin(origin);
+  if (tailnet && !origin && UNSAFE_TAILNET_METHODS.has(req.method)) {
+    return res.status(403).json({ status: "Origin not allowed", code: "ORIGIN_NOT_ALLOWED" });
+  }
   if (shouldRejectBrowserOrigin({
     origin,
     method: req.method,
@@ -1815,6 +1824,12 @@ async function issueTailnetSession(req, res) {
   let session = JSON.parse((await redisClient.get(key)) || "null");
   if (!session) {
     const fresh = { sid: crypto.randomUUID(), startedAt: Date.now() };
+    req.admin = { id: user.id, email: user.email };
+    req.authMethod = TAILNET_AUTH_METHOD;
+    // Önce denetim kaydı: kayıt yazılamazsa oturum anahtarı hiç oluşmaz (kayıtsız oturum yok).
+    await admin.logAdmin(req, "TAILNET_SESSION_STARTED", {
+      detail: { login, sessionId: fresh.sid, expiresAt: new Date(fresh.startedAt + TAILNET_SESSION_TTL_SECONDS * 1000).toISOString() },
+    });
     if (await redisClient.set(key, JSON.stringify(fresh), { EX: TAILNET_SESSION_TTL_SECONDS, NX: true })) {
       void logLogin(user.id, user.email, { success: true, reason: "TAILSCALE", ...deviceInfoFrom(req) })
         .catch((error) => console.warn(`[auth] tailnet giriş kaydı yazılamadı: ${error.message}`));
@@ -2103,8 +2118,6 @@ router.post("/mfa/setup", requireAuth, requireAccountReauth, async (req, res) =>
   }
 });
 
-/** Doğru kod girilince etkinleşir; kurtarma kodları YALNIZCA burada döner. */
-router.post("/mfa/enable", requireAuth, reqBody(["code"]), async (req, res) => {
   try {
   } catch (error) {
   }
@@ -2418,6 +2431,7 @@ async function requirePrivilegedAccountUnlock(req, res, next) {
     }
     const role = req.privilegedRole;
     if (role !== "admin") return next();
+    if (internalMode() || isTailnetSession(req)) return next();
     if (await mfa.checkUnlock(req.user.id, req.headers["x-admin-unlock"])) return next();
     return res.status(403).json({
       status: "Admin account must unlock the management area first",
