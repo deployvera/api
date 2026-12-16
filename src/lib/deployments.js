@@ -74,6 +74,7 @@ import { abuseFlaggedForAdminMail, CONTAINED_ERROR_RE } from "./abuse-signals/pr
 import { createCommitStatusCache } from "./commit-status-cache.js";
 import { commitMatches, selectRollbackOptions, ROLLBACK_PREVIOUS, previousKnownGoodBuild } from "./rollback-target.js";
 import { domainRestartAction, shouldRunPendingDomainRestart } from "./domain-restart.js";
+import { holdPushIfStopped } from "./user-stop.js";
 import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
 
 /**
@@ -1635,6 +1636,9 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
           updated_at = NOW(),
           domain_restart_pending = CASE WHEN ${runDomainRestart} THEN FALSE ELSE domain_restart_pending END,
           -- Elle durdurma yalnız STOPPED'da sürer; Başlat/Yayınla/geri alma onu kaldırır (user-stop.js).
+          stopped_by_user_at = CASE WHEN ${status !== "STOPPED"} THEN NULL ELSE stopped_by_user_at END,
+          pending_commit = CASE WHEN ${status !== "STOPPED"} THEN NULL ELSE pending_commit END,
+          pending_commit_at = CASE WHEN ${status !== "STOPPED"} THEN NULL ELSE pending_commit_at END
       WHERE id = ${deploymentId}
     `;
     return status === "FAILED" && (before?.status !== "FAILED" ||
@@ -3325,6 +3329,7 @@ export async function syncStatus(userId, deploymentId) {
     return updateStatus("BUILDING");
   }
   // Elle durdurulmuş: eski başarısız derleme ya da exited:unhealthy hata/e-posta üretmez.
+  if (deployment.stopped_by_user_at && !coolify.applicationIsRunning(app)) {
     await confirmRuntimeFailure(null);
     return updateStatus("STOPPED");
   }
