@@ -1603,6 +1603,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
 
 async function setStatus(userId, deploymentId, status, extra = {}) {
   let becameLive = false;
+  let liveAppUuid = null;
   let becameBuilding = false;
   let pendingDomainRestartUuid = null;
   const notify = await withUser(userId, async (tx) => {
@@ -1665,7 +1666,10 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
     });
   }
   // Kod dışı bilinen neden (kilit dosyası vb.): ön kontrol ayarı düzeltip bir kez yeniden derler; e-posta gitmez.
+  // Çalışma anı arızası: imaja bağımlılık güvenlik yaması uygulandıysa yamasız yeniden derlenir (build-auto-heal.js).
+  if (notify?.appUuid) {
     const { startAutoHeal } = await import("./build-auto-heal.js");
+    if (await startAutoHeal(notify.appUuid, { runtime: notify.failureKind !== "build" })) notifyAllowed = false;
   }
   // SMTP sorunu deployment durumunu veya panel yanıtını engellemez.
   if (notify && notifyAllowed) {
@@ -1695,6 +1699,11 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
     recordServerJourney(userId, "first_live_deploy");
     // Yönetici bildirimi: projenin ilk yayını başına tek e-posta; yeniden dağıtımda gelmez.
     void notifyProjectLive(deploymentId, { buildDurationMs: extra.buildDurationMs ?? null });
+    // "Ne yaptık": bu yayında otomatik kapatılan güvenlik açıkları (derleme günlüğünden, yalnız sayılar).
+    if (liveAppUuid) {
+      void import("./build-preflight-gate.js").then(({ recordSecurityPatch }) => recordSecurityPatch(deploymentId, liveAppUuid))
+        .catch((error) => console.warn(`[security-patch] kayıt başlatılamadı: ${error?.code ?? error?.message ?? error}`));
+    }
   }
   if (becameBuilding) recordServerJourney(userId, "build_start");
   // Yeniden başlatma durum yanıtını geciktirmesin; hatayı kendi içinde yakalar ve bayrağı geri koyar.

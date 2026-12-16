@@ -27,6 +27,66 @@ function finding(severity, code, message, extra = {}) {
   return { severity, code, message, ...extra };
 }
 
+// Eksik/geliştirme başlatma komutu için soru sormadan seçilen üretim komutu. Yalnız kullanıcı komut girmemişse çalışır
+// (Derleme ayarı ve NIXPACKS_START_CMD boş); kullanıcının girdiği komut asla değiştirilmez.
+const PROD_SCRIPT_NAMES = ["start:prod", "start:production", "prod", "production", "serve"];
+const DEV_SERVER = /\b(?:next|nuxt|vite|astro|react-scripts)\s+dev\b|\bnodemon\b|--watch\b|\btsx\s+watch\b|\bts-node-dev\b/;
+const portArg = (port) => (Number.isInteger(port) && port > 0 ? port : null);
+
+/** "nodemon server.js" -> "node server.js" gibi tek dosyalı geliştirme komutunun üretim karşılığı; emin değilse null. */
+export function productionCommandFor(command, { deps = new Set(), hasBuildScript = false, port = null } = {}) {
+  const text = String(command || "").trim();
+  let match = /^(?:npx\s+)?nodemon\s+(?:--\S+\s+)*([\w./-]+\.(?:c|m)?js)$/.exec(text) || /^node\s+--watch\s+([\w./-]+\.(?:c|m)?js)$/.exec(text);
+  if (match) return { command: `node ${match[1]}` };
+  match = /^(?:npx\s+)?tsx\s+watch\s+([\w./-]+\.(?:c|m)?ts)$/.exec(text) || /^(?:npx\s+)?ts-node-dev\s+(?:--\S+\s+)*([\w./-]+\.ts)$/.exec(text);
+  if (match && deps.has("tsx")) return { command: `npx tsx ${match[1]}` };
+  if (/^(?:npx\s+)?next\s+dev(?:\s|$)/.test(text) && deps.has("next")) {
+    return { command: `npx next start${portArg(port) ? ` -p ${port}` : ""}`, build: hasBuildScript ? null : "npx next build" };
+  }
+  return null;
+}
+
+/** package.json'da start/main yokken başlatma komutu: üretim betiği > Next.js > geliştirme betiğinin karşılığı > giriş dosyası. */
+export function inferNodeStart({ scripts = {}, deps = new Set(), entries = [], port = null } = {}) {
+  const hasBuildScript = typeof scripts.build === "string" && scripts.build.trim() !== "";
+  const prod = PROD_SCRIPT_NAMES.find((name) => typeof scripts[name] === "string" && scripts[name].trim() && !DEV_SERVER.test(scripts[name]));
+  if (prod) return { command: `npm run ${prod}`, reason: { tr: `package.json'daki "${prod}" betiği`, en: `the "${prod}" script in package.json` } };
+  if (deps.has("next")) {
+    return { command: `npx next start${portArg(port) ? ` -p ${port}` : ""}`, build: hasBuildScript ? null : "npx next build", reason: { tr: "Next.js projesi", en: "Next.js project" } };
+  }
+  const fromDev = typeof scripts.dev === "string" ? productionCommandFor(scripts.dev, { deps, hasBuildScript, port }) : null;
+  if (fromDev) return { ...fromDev, reason: { tr: `"dev" betiğinin üretim karşılığı`, en: `the production form of the "dev" script` } };
+  if (entries.length) return { command: `node ${entries[0]}`, reason: { tr: `depodaki ${entries[0]} dosyası`, en: `${entries[0]} in the repository` } };
+  return null;
+}
+
+function startFixFindings(code, inferred) {
+  const out = [finding("fix", code, {
+    tr: `Başlatma komutunu otomatik seçtik: "${inferred.command}" (${inferred.reason.tr}). Başka bir komut isterseniz Derleme ayarlarından girin; girdiğiniz komutu biz değiştirmeyiz.`,
+    en: `We picked the start command automatically: "${inferred.command}" (${inferred.reason.en}). To use another command, set it in Build settings; we never change a command you set.`,
+  }, { fix: { field: "startCommand", from: "", to: inferred.command }, kb: "missing_start" })];
+  if (inferred.build) {
+    out.push(finding("fix", "build_command_inferred", {
+      tr: `Derleme komutunu otomatik ekledik: "${inferred.build}" (package.json'da "build" betiği yok).`,
+      en: `We added the build command automatically: "${inferred.build}" (package.json has no "build" script).`,
+    }, { fix: { field: "buildCommand", from: "", to: inferred.build }, kb: "missing_start" }));
+  }
+  return out;
+}
+
+/** Python: requirements.txt'teki sunucuya ve kökteki giriş dosyasına göre gunicorn/uvicorn komutu; emin değilse null. */
+export function inferPythonStart({ requirementsText = "", has = () => false, port = null } = {}) {
+  const names = new Set(String(requirementsText || "").split(/\r?\n/).slice(0, 2_000)
+    .map((line) => line.trim().toLowerCase().split(/[\s<>=!~;\[#@]/)[0]).filter(Boolean));
+  const file = ["app.py", "wsgi.py", "asgi.py", "application.py", "server.py"].find(has);
+  const bind = portArg(port);
+  if (!file || !bind) return null;
+  const module = file.slice(0, -3);
+  if (names.has("uvicorn") && (names.has("fastapi") || names.has("starlette"))) return `uvicorn ${module}:app --host 0.0.0.0 --port ${bind}`;
+  if (names.has("gunicorn")) return `gunicorn ${module}:${file === "wsgi.py" ? "application" : "app"} --bind 0.0.0.0:${bind}`;
+  return null;
+}
+
 /** Dockerfile satırlarını devam satırlarını birleştirerek döndürür (yorumlar atılır). */
 function dockerInstructions(text) {
   const out = [];
@@ -128,6 +188,7 @@ function nodeEngine(manifest) {
  * @param {string[]} [input.loopbackEnvKeys] Değeri localhost/127.0.0.1'e işaret eden bağlantı değişkenlerinin ADLARI
  * @returns {{ findings: object[], blocked: boolean }}
  */
+export function evaluateBuildPreflight({ manifest = null, detection, dockerfileText = null, dockerignoreText = null, requirementsText = null, settings, envKeys = [], envPort = null, loopbackEnvKeys = [] } = {}) {
   const findings = [];
   if (!isObject(detection) || !isObject(settings)) return { findings, blocked: false };
   const buildPack = String(settings.buildPack || "nixpacks");
@@ -193,6 +254,8 @@ function nodeEngine(manifest) {
     }));
   }
 
+  // 4) Node projesi: başlatma komutu. PORT değişkeni varsa port düzeltmesi (5) paneli ona çeker: komut da onu kullanır.
+  const effectivePort = Number.isInteger(envPort) && envPort > 0 ? envPort : settings.port;
   const nodeOnly = detection.packageJson && !detection.python && !detection.composer;
   if (NODE_PACKS.has(buildPack) && !isStatic && nodeOnly && isObject(manifest) && !startCommand && listingComplete
     && !START_OVERRIDE_FILES.some(has)) {
@@ -211,7 +274,10 @@ function nodeEngine(manifest) {
           en: `This looks like a static site with no start script. If the build fails, turn on "Static site" in Build settings${detection.publishDirectoryHint ? ` with publish directory ${detection.publishDirectoryHint}` : ""}.`,
         }, { suggest: { isStatic: true, publishDirectory: detection.publishDirectoryHint ?? null }, kb: "missing_start" }));
       } else {
+        const inferred = inferNodeStart({ scripts, deps, entries, port: effectivePort });
         const devOnly = typeof scripts.dev === "string";
+        if (inferred) findings.push(...startFixFindings("start_command_inferred", inferred));
+        else findings.push(finding("block", "start_command_missing", {
           tr: devOnly
             ? "package.json içinde yalnız \"dev\" betiği var, \"start\" yok. Üretim için bir \"start\" betiği ekleyin ya da Derleme ayarlarında başlatma komutu girin."
             : "package.json içinde \"start\" betiği yok ve başlatılacak dosya bulunamadı. Bir \"start\" betiği ekleyin ya da Derleme ayarlarında başlatma komutu girin.",
@@ -220,6 +286,11 @@ function nodeEngine(manifest) {
             : "package.json has no \"start\" script and no entry file was found. Add a \"start\" script or set a start command in Build settings.",
         }, { kb: "missing_start" }));
       }
+    } else if (hasStart && DEV_SERVER.test(String(scripts.start))) {
+      const deps = new Set([...Object.keys(isObject(manifest.dependencies) ? manifest.dependencies : {}), ...Object.keys(isObject(manifest.devDependencies) ? manifest.devDependencies : {})]);
+      const prod = productionCommandFor(scripts.start, { deps, hasBuildScript: typeof scripts.build === "string" && scripts.build.trim() !== "", port: effectivePort });
+      if (prod) findings.push(...startFixFindings("start_command_dev_replaced", { ...prod, reason: { tr: `"start" betiği bir geliştirme sunucusu (${String(scripts.start).trim().slice(0, 60)}) çalıştırıyordu`, en: `the "start" script ran a development server (${String(scripts.start).trim().slice(0, 60)})` } }));
+      else findings.push(finding("warn", "start_script_development", {
         tr: "start betiği bir geliştirme sunucusu çalıştırıyor (dev/watch). Üretimde yavaş ve kararsız olabilir; derlenmiş çıktıyı başlatan bir komut kullanın.",
         en: "The start script runs a development server (dev/watch). It can be slow and unstable in production; start the built output instead.",
       }));
@@ -283,6 +354,7 @@ function nodeEngine(manifest) {
     }
   }
 
+  extraChecks({ findings, manifest, detection, dockerfileText, dockerignoreText, settings, envKeys, loopbackEnvKeys, has, listingComplete, dockerfileInUse, buildPack, isStatic, startCommand, nodeOnly, requirementsText, effectivePort });
   return { findings, blocked: findings.some((item) => item.severity === "block") };
 }
 
@@ -313,6 +385,7 @@ export function dockerignoreExcludes(text, name) {
 const RUN_LINES = (text) => dockerInstructions(text).filter((line) => /^RUN\s/i.test(line)).map((line) => line.replace(/--mount=\S+\s*/g, ""));
 
 /** Gerçek başarısız derlemelerden çıkan ek erken uyarılar (docs/kb/deployvera-build-hatalari.json sınıfları). */
+function extraChecks({ findings, manifest, detection, dockerfileText, dockerignoreText, settings, envKeys, loopbackEnvKeys, has, listingComplete, dockerfileInUse, buildPack, isStatic, startCommand, nodeOnly, requirementsText, effectivePort }) {
   const deps = new Set([
     ...Object.keys(isObject(manifest?.dependencies) ? manifest.dependencies : {}),
     ...Object.keys(isObject(manifest?.devDependencies) ? manifest.devDependencies : {}),
@@ -428,6 +501,14 @@ const RUN_LINES = (text) => dockerInstructions(text).filter((line) => /^RUN\s/i.
   // Python (Nixpacks): başlatma yolu yok.
   if (buildPack === "nixpacks" && !isStatic && detection.python && !detection.packageJson && !startCommand && listingComplete
     && !START_OVERRIDE_FILES.some(has) && !has("main.py") && !has("manage.py")) {
+    const command = inferPythonStart({ requirementsText, has, port: effectivePort });
+    if (command) {
+      findings.push(finding("fix", "python_start_inferred", {
+        tr: `Başlatma komutunu otomatik seçtik: "${command}" (requirements.txt ve kökteki giriş dosyası). Başka bir komut isterseniz Derleme ayarlarından girin; girdiğiniz komutu biz değiştirmeyiz.`,
+        en: `We picked the start command automatically: "${command}" (requirements.txt and the entry file in the root). To use another command, set it in Build settings; we never change a command you set.`,
+      }, { fix: { field: "startCommand", from: "", to: command }, kb: "missing_start" }));
+      return;
+    }
     findings.push(finding("warn", "python_start_missing", {
       tr: "Python projesinde Procfile, main.py veya başlatma komutu yok; otomatik derleme uygulamayı nasıl başlatacağını bilemeyebilir. Derleme ayarlarında başlatma komutu girin (ör. \"gunicorn app:app --bind 0.0.0.0:$PORT\").",
       en: "The Python project has no Procfile, main.py or start command, so the automatic build may not know how to start it. Set a start command in Build settings (e.g. \"gunicorn app:app --bind 0.0.0.0:$PORT\").",
@@ -572,7 +653,25 @@ const LEARNED_FIXES = [
  * @param {object} input.settings  applicationBuildSettings + installCommand
  * @returns {object[]} "fix" bulguları (en fazla bir tane)
  */
+  // Bağımlılık güvenlik yaması uygulanmış imaj açılmadı (sağlık/başlatma): yamasız yeniden derle (fail-open).
+  if (dependencyPatchResult(logText)?.app > 0) {
+    return [finding("fix", "dependency_patch_rolled_back", {
+    }, { fix: { field: "dependencyPatch", from: "on", to: "off" }, kb: "dependencies", learned: true })];
+  }
   const rule = LEARNED_FIXES.find((item) => item.pattern.test(String(logText)));
   if (!rule) return [];
   return [finding("fix", rule.code, { tr: rule.tr, en: rule.en }, { fix: { field: "installCommand", from: "", to: rule.to }, kb: "dependencies", learned: true })];
+}
+
+/**
+ * Derleme günlüğündeki tek görünür OS/bağımlılık yaması satırı (coolify-patches/os-package-update.py):
+ * "DeployVera: OS package update: ...; upgraded=18 policy=revision os=16 runtime=0 app=2 vulns_fixed=2; result=applied".
+ * Etiket yalnız result=applied iken yeni imaja taşınır; başka durumda null.
+ */
+export function dependencyPatchResult(logText) {
+  const lines = String(logText || "").match(/DeployVera: OS package update: [^\n]*/g) || [];
+  const line = lines.reverse().find((item) => /\bresult=applied\b/.test(item) && /\bupgraded=\d+/.test(item));
+  if (!line) return null;
+  const num = (key) => Number(new RegExp(`\\b${key}=(\\d{1,6})\\b`).exec(line)?.[1] ?? 0);
+  return { os: num("os"), runtime: num("runtime"), app: num("app"), vulnsFixed: num("vulns_fixed") };
 }
