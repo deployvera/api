@@ -10,6 +10,7 @@ for(const scenario of ['success','invalid','expired','active','race','mail-failu
  const user={id:'fixture',email:'fixture@example.invalid',name:'Fixture',status:scenario==='active'?'ACTIVE':'PENDING_VERIFICATION',email_verified:false,created_at:'2026-11-02T10:00:00Z'};
  const sql=async strings=>{
   const q=strings.join('?');if(q.includes('auth_find_by_email'))return[{...user}];
+  if(q.includes('customer_ordinal')){assert.equal(activated,true,'ordinal is read after activation');return[{n:'162'}]}
   if(q.includes('auth_mark_verified')){const winner=!activated;activated=true;return[{auth_mark_verified:winner}]}
   throw Error('Unexpected SQL');
  };
@@ -24,6 +25,7 @@ for(const scenario of ['success','invalid','expired','active','race','mail-failu
  });
  const response=()=>({statusCode:200,status(n){this.statusCode=n;return this},json(body){this.body=body;return this}});
  const replies=Array.from({length:scenario==='race'?2:1},response);await Promise.all(replies.map(res=>handler({body:{email:user.email,otp:'123456'}},res)));
+ if(['success','race','mail-failure'].includes(scenario)){assert.equal(mailCount,1);assert.equal(mailOptions.user.status,'ACTIVE');assert.equal(mailOptions.user.email_verified,true);assert.equal(replies.filter(r=>r.statusCode===200).length,1);assert.equal(mailOptions.registeredAt,user.created_at);assert.equal(mailOptions.customerNumber,162);assert.ok(mailOptions.verifiedAt instanceof Date)}
  else{assert.equal(mailCount,0);assert.equal(replies[0].statusCode,400)}
  assert.equal(nudgeCount,['success','race','mail-failure'].includes(scenario)?1:0,'one onboarding note per activated account');
  console.log('✓ verification notification: '+scenario);
