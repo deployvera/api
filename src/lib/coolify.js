@@ -1468,6 +1468,10 @@ export async function getResourceLogs(kind, uuid, lines = 200) {
  *
  * Coolify bu uç noktada gövde değil sorgu dizesi bekliyor.
  */
+// Göç yayınları için tutma işareti (migration-hold.js); deployments.js Redis'e bağlı aramayı kaydeder.
+let migrationHoldLookup = async () => new Set();
+export const setMigrationHoldLookup = (lookup) => { migrationHoldLookup = lookup; };
+
 export async function triggerDeploy(uuid, { force = false, source = "MANUAL", branch, actorUserId } = {}) {
   if (!["MANUAL", "PUSH"].includes(source)) throw new TypeError("Invalid build trigger source");
   if (source === "MANUAL" && actorUserId) {
