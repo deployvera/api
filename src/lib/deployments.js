@@ -188,6 +188,9 @@ coolify.setRiskContextResolver(async (appUuid) => {
   return row ?? null;
 });
 
+export function normalizeCreationBuildPack(value, { php = false } = {}) {
+  // Yeni projede Nixpacks seçilemez: istek (ya da varsayılan) Railpack'e çevrilir. İstisna: PHP sürümü yalnız Nixpacks'te var.
+  if (value === undefined || value === "nixpacks") return php ? "nixpacks" : "railpack";
   if (!BUILD_PACKS.has(value)) {
     throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Seçilen derleme yöntemi desteklenmiyor; başka bir yönteme otomatik çevrilmedi");
   }
@@ -756,6 +759,7 @@ function zipDeployError(error) {
 }
 
 export async function createDeployment(userId, serviceId, input, { publicOnly = false } = {}) {
+  const buildPack = normalizeCreationBuildPack(input.buildPack, { php: Boolean(input.phpVersion && input.phpVersion !== "auto" && normalizePhpVersion(input.phpVersion)) });
   const sourceLocation = sourceLocationFor(input, buildPack);
   let initialEnv;
   try { initialEnv = validateInitialEnv(input.envVars); }
@@ -2515,6 +2519,10 @@ export function normalizeBuildSettings(input, currentBuildPack, { allowRootPubli
   // Derleme yöntemi yalnız otomatik (Nixpacks/Railpack) ile Dockerfile arasında değiştirilebilir.
   // Statik paket ve Compose ayrı akışlardır; istemci yöntemi göndermezse mevcut yöntem korunur.
   const switchable = new Set(["nixpacks", "railpack", "dockerfile"]);
+  // Nixpacks'e geçiş istenirse Railpack uygulanır (PHP sürümü seçilmediyse); mevcut Nixpacks projesi yöntemini korur, göçü sunucu tarafında yapılır.
+  const requestedPack = input.buildPack === undefined ? currentBuildPack : String(input.buildPack);
+  const wantsPhp = input.phpVersion !== "keep" && Boolean(normalizePhpVersion(input.phpVersion));
+  const buildPack = requestedPack === "nixpacks" && currentBuildPack !== "nixpacks" && !wantsPhp ? "railpack" : requestedPack;
   if (buildPack !== currentBuildPack && !(switchable.has(buildPack) && switchable.has(currentBuildPack))) throw new DeployError("BUILD_PACK_CHANGE_UNSUPPORTED", "Derleme yöntemi bu şekilde değiştirilemiyor");
   if (typeof input.isStatic !== "boolean") throw new DeployError("BUILD_SETTINGS_INVALID", "Statik site seçimi geçersiz");
   const isStatic = input.isStatic;
