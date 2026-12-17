@@ -6,6 +6,11 @@ const source=fs.readFileSync(new URL('./deployments.js',import.meta.url),'utf8')
 class DeployError extends Error {constructor(code,message){super(message);this.code=code;}}
 const creationSource = source.slice(source.indexOf('export function normalizeCreationBuildPack'), source.indexOf('\nasync function internalGiteaAllowed')).replace('export ', '');
 const creation = runInNewContext(creationSource + '\nnormalizeCreationBuildPack', { DeployError, BUILD_PACKS: new Set(['nixpacks','railpack','static','dockerfile']) });
+assert.equal(creation(undefined), 'railpack');
+assert.equal(creation('nixpacks'), 'railpack', 'Nixpacks isteği Railpack olur');
+assert.equal(creation('nixpacks', { php: true }), 'nixpacks', 'PHP sürümü istisnası');
+assert.equal(creation(undefined, { php: true }), 'nixpacks');
+for (const pack of ['dockerfile','railpack','static']) assert.equal(creation(pack), pack);
 for (const pack of ['dockercompose', 'unknown', '', null, {}]) assert.throws(() => creation(pack), { code: 'BUILD_SETTINGS_UNSUPPORTED' });
 const packConsts=source.slice(source.indexOf('const AUTO_BUILD_PACKS'),source.indexOf('const versionEnvKey'))+source.slice(source.indexOf('const versionEnvKey'),source.indexOf('\n',source.indexOf('const versionEnvKey')));
 const normalizers=source.slice(source.indexOf('export function normalizePublishDirectory'),source.indexOf('const SERVICE_MUTATION_LOCK_TTL_SECONDS')).replaceAll('export ','');
@@ -20,6 +25,8 @@ assert.equal(normalize(input,'railpack').installCommand,'npm ci');
 assert.throws(()=>normalize({...input,phpVersion:'8.4'},'railpack'),{code:'BUILD_SETTINGS_UNSUPPORTED'},'RAILPACK_PHP_VERSION is not documented');
 assert.equal(normalize({...input,phpVersion:'keep'},'railpack').phpVersion,'keep');
 assert.throws(()=>normalize(input,'dockerfile'),{code:'BUILD_SETTINGS_UNSUPPORTED'});
+assert.equal(normalize({...input,buildPack:'nixpacks'},'dockerfile').buildPack,'railpack','Dockerfile → Nixpacks isteği Railpack olur');
+assert.equal(normalize({...input,buildPack:'nixpacks'},'nixpacks').buildPack,'nixpacks','mevcut Nixpacks projesi korunur');
 assert.equal(normalize(input,'nixpacks').nodeVersion,'22');
 assert.equal(normalize(input,'nixpacks').pythonVersion,'3.12');
 assert.equal(normalize({...input,isStatic:true,publishDirectory:'/dist'},'nixpacks').port,80);
@@ -105,6 +112,7 @@ console.log('✓ build settings validation, owner/build guards, ignored privileg
 const switchInput={...monoInput,nodeVersion:'keep',phpVersion:'keep',pythonVersion:'keep'};
 assert.equal(normalize(switchInput,'nixpacks').buildPack,'nixpacks');assert.equal(normalize(switchInput,'nixpacks').buildPackChanged,false);
 const toDocker=normalize({...switchInput,buildPack:'dockerfile'},'nixpacks');assert.equal(toDocker.buildPack,'dockerfile');assert.equal(toDocker.buildPackChanged,true);
+const toAuto=normalize({...switchInput,buildPack:'nixpacks'},'dockerfile');assert.equal(toAuto.buildPack,'railpack');assert.equal(toAuto.buildPackChanged,true);
 assert.equal(normalize({...switchInput,buildPack:'railpack'},'nixpacks').buildPack,'railpack');
 assert.throws(()=>normalize({...switchInput,buildPack:'dockerfile',isStatic:true,publishDirectory:'/dist'},'nixpacks'),{code:'STATIC_BUILD_PACK_INVALID'});
 assert.throws(()=>normalize({...switchInput,buildPack:'dockerfile',nodeVersion:'22'},'nixpacks'),{code:'BUILD_SETTINGS_UNSUPPORTED'});
