@@ -2150,10 +2150,15 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 });
 
 /** Hesap ayarlarındaki 2FA durumu. */
+router.get("/mfa", requireAuth, async (req, res) => {
+  try {
+    res.json({ status: "ok", ...(await mfa.getState(req.user.id)) });
   } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+/** Kurulum: anahtar ve QR adresi üretir. Henüz etkin değil. */
   try {
   } catch (error) {
   }
@@ -2179,37 +2184,47 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
   }
 });
 
-
-
+  try {
+  } catch (error) {
+  }
 });
 
   try {
   } catch (error) {
   }
 });
-
 
 }
 
   }
 }
 
-router.post(
-  async (req, res) => {
-    try {
-      }
+  try {
+  } catch (error) {
+  }
+}
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  }
+});
 
 
-      });
-    } catch (error) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
+
+
+
     }
-  },
-);
 
 
-    }
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -5254,10 +5269,14 @@ router.get("/feedback", requireAuth, async (req, res) => {
   }
 });
 
+router.post("/feedback", requireAuth, reqBody(["rating"]), async (req, res) => {
   const rating = Number(req.body.rating);
   const comment = String(req.body.comment || "").trim();
   const deploymentId = req.body.deploymentId ? String(req.body.deploymentId).trim() : null;
   const allowPublic = req.body.allowPublic === true;
+  // A rating alone is enough; the comment is optional (db/247).
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5 || comment.length > 1500) {
+    return res.status(400).json({ status: "Valid rating (1-5) required; comment is optional", code: "INVALID_REVIEW" });
   }
   try {
     const [saved] = await withUser(req.user.id, (tx) => tx`
@@ -5292,7 +5311,6 @@ router.post("/feedback/dismiss", requireAuth, async (req, res) => {
   }
 });
 
-  try {
   } catch (error) {
   }
 });
