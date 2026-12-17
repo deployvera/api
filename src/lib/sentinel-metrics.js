@@ -1,9 +1,11 @@
+// Kaynak kullanımı: Coolify Sentinel'in dakikalık metrikleri (eski Beszel entegrasyonunun yerini aldı; Beszel kodu kaldırıldı).
 //
 // Veri akışı: host'taki deployvera-server-load-sampler her çalışmada `docker exec coolify-sentinel` ile Sentinel'in
 // 60 sn çözünürlüklü geçmişini okuyup `sentinel_metric_samples` tablosuna yazar (db/207, docs/ops/SENTINEL_METRICS.md).
 // API Sentinel'e hiç bağlanmaz; yalnız bu tabloyu SECURITY DEFINER fonksiyonlarla okur. Böylece üçüncü bir ağ
 // bağımlılığı, zaman aşımı ya da ek bir yapılandırma değişkeni yoktur.
 //
+// Dönüş biçimi, rapor kurucularının (resource-usage.js, build-resource-usage.js) Beszel döneminden beri aldığı biçimle
 // aynıdır: {system, history:[{created, stats:[{n,c,m}]}], hostHistory, latest, latestHost, range, intervalMinutes}.
 // Böylece rapor JSON'u (panelin tükettiği) değişmez. `c` = CPU %, tüm makineye göre (0-100); `m` = bellek MB.
 import sql from '../config/db.js';

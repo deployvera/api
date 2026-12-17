@@ -7,7 +7,10 @@
 export const ALERT_DEDUPE_SECONDS = 15 * 60;
 const PLATFORM_WIDE_CODES = new Set([
   "DEPLOY_ENGINE_UNAVAILABLE", "COOLIFY_UNAVAILABLE", "DATABASE_BACKEND_UNAVAILABLE",
+  // İzleme verisi (Sentinel örnekleri) tektir: arızası her dağıtım sayfası için ayrı e-posta üretmemeli.
+  "RESOURCE_MONITOR_UNAVAILABLE",
 ]);
+// Koda özgü daha uzun pencere (sn). Örnekleyici (10 dk'lık systemd zamanlayıcısı) durursa tüm paneller aynı anda etkilenir; tek kök neden 6 saatte bir bildirilir.
 const WINDOW_SECONDS_BY_CODE = new Map([
   ["RESOURCE_MONITOR_UNAVAILABLE", 6 * 60 * 60],
 ]);

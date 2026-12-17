@@ -4,6 +4,7 @@ import { createSentinelMetrics, customerRowsToRecords, adminRowsToRecords, SENTI
 import { buildResourceUsageReport, buildCustomerResourceReport } from './resource-usage.js';
 import { buildHelperResourceReport, makeBuildResourceUsage } from './build-resource-usage.js';
 import { resourceMonitorFailure } from './resource-monitor-error.js';
+import { alertDedupeKey } from './admin-alert-dedupe.js';
 
 // Rapor bayatlığı Date.now() ile ölçülür; sabit tarih zamanla bayatlar, bu yüzden "şimdi" gerçek saattir.
 const now = Math.floor(Date.now() / 60_000) * 60_000;
@@ -128,5 +129,23 @@ for (const fn of ['customer_resource_samples(uuid, integer, integer)', 'sentinel
   assert.ok(code.includes(`REVOKE ALL ON FUNCTION ${fn} FROM PUBLIC`) && code.includes(`GRANT EXECUTE ON FUNCTION ${fn} TO hosting_app`), fn);
 }
 assert.ok(!/GRANT\s+(SELECT|ALL)[^;]*sentinel_metric_samples/i.test(code), 'tabloya doğrudan yetki verilmez');
+// --- Hata eşlemesi: ham hata metni e-postaya girmez; eski Beszel nedenleri artık tanınmaz.
+const unknownFailure = resourceMonitorFailure(new Error('connection terminated: password=hunter2'));
+assert.deepEqual([unknownFailure.status, unknownFailure.code], [503, 'RESOURCE_MONITOR_UNAVAILABLE']);
+assert.doesNotMatch(unknownFailure.note, /hunter2|password/); assert.match(unknownFailure.note, /UNEXPECTED/);
+assert.match(resourceMonitorFailure({ code: 'RESOURCE_MONITOR_UNAVAILABLE', reason: 'READ_TIMEOUT' }).note, /UNEXPECTED/);
+assert.equal(resourceMonitorFailure({ reason: 'NOT_CONFIGURED' }).code, 'RESOURCE_MONITOR_UNAVAILABLE');
+assert.equal(alertDedupeKey('RESOURCE_MONITOR_UNAVAILABLE', 'svc-1'), alertDedupeKey('RESOURCE_MONITOR_UNAVAILABLE', ''));
+
+// --- db/248: müşteri fonksiyonu 207'deki sözleşmeyi korur, jsonb'u tek geçişte açar (çift başına eşleme yok).
+const fast = fs.readFileSync(new URL('../../db/248_customer_resource_samples_fast.sql', import.meta.url), 'utf8');
+const fastCode = fast.split('\n').filter((l) => !l.trimStart().startsWith('--')).join('\n');
+assert.match(fastCode, /CREATE OR REPLACE FUNCTION customer_resource_samples\(p_user uuid, p_hours integer, p_bucket_minutes integer\)/);
+assert.match(fastCode, /SECURITY DEFINER SET search_path = public, pg_temp/); assert.match(fastCode, /app_current_user_id\(\) IS DISTINCT FROM p_user/);
+assert.match(fastCode, /raw AS MATERIALIZED/); assert.equal((fastCode.match(/jsonb_each\(/g) || []).length, 1);
+assert.match(fastCode, /SELECT DISTINCT r\.nm FROM raw r/, 'eşleme yalnız ayrık kapsayıcı adları üzerinde');
+assert.match(fastCode, /p_hours NOT BETWEEN 1 AND 720/);
+assert.ok(fastCode.includes('REVOKE ALL ON FUNCTION customer_resource_samples(uuid, integer, integer) FROM PUBLIC') && fastCode.includes('TO hosting_app'));
+assert.ok(!/DROP\s/i.test(fastCode));
 assert.deepEqual(customerRowsToRecords([]).records, []); assert.deepEqual(adminRowsToRecords([]).records, []);
 console.log('PASS: sentinel-metrics (müşteri/yönetici/yapı kaynakları, rapor sözleşmesi, hata kodları, önbellek, SQL yetki sözleşmesi)');

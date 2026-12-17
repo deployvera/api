@@ -18,4 +18,5 @@ export function resourceMonitorFailure(error) {
   if (error?.code === "RESOURCE_RANGE_INVALID") return { status: 400, code: "RESOURCE_RANGE_INVALID", note: "" };
   const known = typeof error?.reason === "string" && REASON_SHAPE.test(error.reason) && HINTS.find(([pattern]) => pattern.test(error.reason));
   const reason = known ? error.reason : "UNEXPECTED";
+  return { status: 503, code: "RESOURCE_MONITOR_UNAVAILABLE", note: `Neden: ${reason}. ${known ? known[1] : UNEXPECTED_HINT}` };
 }

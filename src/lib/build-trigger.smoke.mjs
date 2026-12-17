@@ -14,6 +14,7 @@ console.log("✓ Build trigger provenance tests passed");
 const { readFileSync } = await import('node:fs');
 const { runInNewContext } = await import('node:vm');
 const sourceText = readFileSync(new URL('./coolify.js', import.meta.url), 'utf8');
+const triggerSource = sourceText.match(/export (async function triggerDeploy[\s\S]*?\n})\n\n(?:\/\/|let |export )/)[1];
 class CoolifyError extends Error { constructor(status, message) { super(message); this.name = 'CoolifyError'; this.status = status; } }
 for (const status of ['queued', 'in_progress', 'running']) {
   let requests = 0;

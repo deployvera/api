@@ -26,6 +26,7 @@ assert.match(
 );
 
 const providerDeploy = coolify.match(
+  /export async function triggerDeploy\(uuid,[\s\S]*?\n}\n\n(?=\/\/|let |export )/,
 )?.[0] ?? "";
 assert.ok(providerDeploy, "Coolify deployment trigger must remain discoverable");
 assert.doesNotMatch(

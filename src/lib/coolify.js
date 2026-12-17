@@ -53,6 +53,7 @@ export const serviceServerUuid = (service) => service?.coolify_server_uuid || SE
  * Yeni bir hizmet için sunucu seçer; hizmetin sonraki kaynakları hep aynı sunucuda kalır.
  * Tek aday varsa o. Birden fazlaysa ölçümü olanlardan en çok boş RAM'li, eşitlikte daha az
  * uygulamalı olan; hiç ölçüm yoksa listenin ilki (operatör sırayla yönlendirir).
+ * shortcut: usage bugün hiçbir çağıranca verilmiyor; ikinci sunucu gelince Sentinel örneklerinden (sentinel_metric_samples) beslenmeli.
  */
 export function pickServer({
   servers = PLACEMENT_SERVER_UUIDS.length ? PLACEMENT_SERVER_UUIDS : [SERVER_UUID],
