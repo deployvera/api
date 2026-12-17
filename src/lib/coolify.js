@@ -6,6 +6,7 @@ import { notifyAdminDeploymentRiskOnce } from "./deployment-risk-notification.js
 import { metadataRiskFinding } from "./abuse-signals/process-signatures.js";
 import { isDisposableDomain } from "../config/disposable-domains.js";
 import { appsNoindexDomains, applicationDomains, sameDomainSet } from "./apps-noindex.js";
+import { dropHeldFailures } from "./migration-hold.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -1518,7 +1519,11 @@ export async function triggerDeploy(uuid, { force = false, source = "MANUAL", br
   return result;
 }
 
+export const listApplicationDeployments = async (uuid, page = null) => {
+  const raw = await cachedRead(`deployments:${uuid}:${page ? `${page.skip}:${page.take}` : "all"}`, { ttlMs: 5_000, staleMs: 60_000 },
     () => request(`/deployments/applications/${uuid}${page ? `?skip=${page.skip}&take=${page.take}` : ""}`));
+  return dropHeldFailures(raw, await migrationHoldLookup(uuid));
+};
 
 /** Tek bir derleme kaydı — kayıt metni bunda geliyor. */
 export const getDeployment = (uuid) => request(`/deployments/${uuid}`);
