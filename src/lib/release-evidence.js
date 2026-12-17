@@ -13,6 +13,8 @@ export function buildDurationMs(build) {
   return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
 }
 
+const firstLine = value => (typeof value === "string" && value.trim() ? value.trim().split("\n")[0].trim().slice(0, 200) : null);
+
 /** A cancelled attempt finishing is not evidence of a successful publication. */
 export function releaseEvidence(builds) {
   const latest = builds[0];
@@ -22,7 +24,10 @@ export function releaseEvidence(builds) {
       id: String(latest.deployment_uuid || ""),
       status: String(latest.status || "unknown").toLowerCase(),
       commit: /^[a-f\d]{7,40}$/i.test(latest.commit || "") ? latest.commit : null,
+      // Panel listesinde satır başına gösterilir: yalnız ilk satır, kısa.
+      commitMessage: firstLine(latest.commit_message),
       createdAt: date(latest.created_at),
+      startedAt: date(latest.started_at),
       finishedAt: date(latest.finished_at),
     } : null,
     publishedAt: published ? date(published.finished_at) : null,
