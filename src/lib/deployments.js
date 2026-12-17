@@ -35,6 +35,7 @@ import * as zipUploads from "./zip-upload.js";
 import { ZipError } from "./zip-archive.js";
 import { sanitizeBuildLog } from "./build-log-sanitizer.js";
 import redisClient from "../config/redis.js";
+import { makeHoldLookup } from "./migration-hold.js";
 import sql from "../config/db.js";
 import { sendAdminDeploymentFailureMail, sendDeploymentFailureMail, sendAdminOperationalErrorMail } from "./mailer.js";
 import { checkPushBuildCap, parsePushBuildCap, PUSH_RATE_LIMITED_ACTION, PUSH_RATE_LIMITED_EVENT_INTERVAL_S, PUSH_RATE_LIMITED_ADMIN_ALERT_TTL_S } from "./push-build-cap.js";
@@ -78,6 +79,9 @@ import { commitMatches, selectRollbackOptions, ROLLBACK_PREVIOUS, previousKnownG
 import { domainRestartAction, shouldRunPendingDomainRestart } from "./domain-restart.js";
 import { holdPushIfStopped } from "./user-stop.js";
 import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
+
+// Railpack göç yayınlarının başarısızları listeden düşülür (migration-hold.js): müşteriye hata e-postası/paneli gitmez.
+coolify.setMigrationHoldLookup(makeHoldLookup(redisClient));
 
 /**
  * Dağıtım sağlama: müşterinin git deposundan çalışan bir konteynere.
