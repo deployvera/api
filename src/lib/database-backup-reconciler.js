@@ -13,6 +13,7 @@ export const BACKUP_ALERT_CODES = [
 
 /**
  * @param {object} args
+ * @param {object} args.deps { listTargets, listBackups, createBackup, updateBackup, listExecutions, saveOffsiteSince?, saveHealth?, alert?, logger? }
  * @param {boolean} [args.apply]  false (varsayılan) = kuru çalışma: hiçbir şey yazılmaz, uyarı gönderilmez.
  * @param {boolean} [args.withHealth] kuru çalışmada da yürütmeleri okuyup sağlık durumunu raporlar.
  */
@@ -69,6 +70,10 @@ export async function reconcileDatabaseBackups({
         const health = backupHealth(items, { scheduleExists: Boolean(primary), now: now(), config, databaseCreatedAt: row.created_at });
         entry.health = health.state;
         entry.lastSuccessAt = health.lastSuccessAt;
+        if (apply && deps.saveHealth) {
+          await deps.saveHealth(row, { state: health.state, lastSuccessAt: health.lastSuccessAt ?? null, sizeBytes: health.lastSuccessSizeBytes ?? null })
+            .catch((error) => logger.warn?.(`[db-backup] durum kaydedilemedi: ${short(error)}`));
+        }
         if (health.state === "failing") await raise("DATABASE_BACKUP_FAILING", row, `Son yedek başarısız: ${health.lastFailureAt ?? "-"}; son başarılı: ${health.lastSuccessAt ?? "yok"}`);
         else if (health.state === "stale") await raise("DATABASE_BACKUP_STALE", row, `Yedek gecikmiş; son başarılı: ${health.lastSuccessAt ?? "yok"}`);
         const recent = items.find((item) => item.status === "success");

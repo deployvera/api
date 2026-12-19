@@ -17,6 +17,9 @@ const ALWAYS = new Map([
   ["POST /services/:id/deployments", "create_project"],
   ["PATCH /deployments/:id/domain", "set_domain"],
   ["DELETE /deployments/:id/domain", "remove_domain"],
+  // Yedekten geri yükleme env'leri ezer/siler, derler ya da dosyaları değiştirir (PROJECT_BACKUPS.md).
+  ["POST /deployments/:id/backups/config/:snapshotId/restore", "restore_config"],
+  ["POST /deployments/:id/backups/volumes/restore", "restore_volume"],
 ]);
 // Ortam değişkeni yazma: mevcut anahtarı ezen yazma silmeyle aynı güçtedir (silme zaten onaylı), bu yüzden
 // her zaman onay ister; yalnız yeni anahtar ekleyen yazma ve yeniden başlatma (apply) dağıtımla aynı kurala
@@ -50,6 +53,7 @@ export function envWriteOverwrites(body, existing) {
   return envKeysFromBody(body).some((k) => have.has(k));
 }
 
+/** -> eylem türü ("rollback" | "delete_env" | "set_env" | "set_env_bulk" | "apply_env" | "create_project" | "set_domain" | "remove_domain" | "deploy" | "deploy_commit" | "restore_config" | "restore_volume") veya null (onay gerekmez). */
 export function approvalKindFor({ method, pattern, requireDeployApproval, envOverwrite }) {
   const key = `${String(method).toUpperCase()} ${pattern}`;
   if (ALWAYS.has(key)) return ALWAYS.get(key);
@@ -130,6 +134,8 @@ export function describeAction(kind, params, projectName, extra = {}) {
     delete_env: `${envName || short(params.envUuid)} ortam değişkeni silinecek`,
     deploy: "Yeni bir dağıtım başlatılacak",
     deploy_commit: `Commit ${String(params.sha || "").slice(0, 7)} dağıtılacak`,
+    restore_config: `Ayar yedeği ${short(params.snapshotId)} geri yüklenecek: ortam değişkenleri ve derleme ayarları o ana döner, sonradan eklenen değişkenler silinir, proje yeniden derlenir`,
+    restore_volume: "Kalıcı depolamadaki dosyalar seçilen yedekle değiştirilecek (uygulama kısa süre durur)",
   }[kind] || "İşlem yapılacak";
   return { kind, projectName: projectName || "", detail };
 }

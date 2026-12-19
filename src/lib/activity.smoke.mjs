@@ -25,6 +25,9 @@ assert.deepEqual(activityTarget({ params: { id: "abc" } }, "/assistant-tokens/ab
 assert.equal(activityAction("/unknown-write"), "USER_MUTATION");
 assert.equal(activityAction("/managed-databases/d1/backups/abcdefgh12/restore"), "DATABASE_RESTORE");
 assert.equal(activityAction("/managed-databases/d1/restore"), "DATABASE_RESTORE");
+assert.equal(activityAction("/deployments/d1/backups/config/s1/restore"), "PROJECT_RESTORE");
+assert.equal(activityAction("/deployments/d1/backups/volumes/restore"), "PROJECT_RESTORE");
+assert.equal(activityAction("/deployments/d1/backups"), "PROJECT_BACKUP");
 assert.equal(activityAction("/managed-databases/d1/backups"), "DATABASE_UPDATE");
 assert.equal(requestPath({ originalUrl: "/api/me?password=secret" }), "/me");
 

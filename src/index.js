@@ -209,6 +209,7 @@ import {
   IdempotencyError,
 } from "./lib/idempotency.js";
 import { getDeploymentSecurity } from "./lib/image-scan.js";
+import { ProjectBackupError } from "./lib/project-backups.js";
 import { startFirstBuild } from "./lib/first-build.js";
 import { isWindowIntent } from "./lib/account-reauth-window.js";
 import { unlockAfterAccountReauth } from "./lib/account-reauth-unlock.js";
@@ -2141,51 +2142,10 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
     }
 
     const policy = await passwordPolicy(account.id);
-    if (policy.expired) {
-      const challenge = await createChangeChallenge(account.id, grant.credential);
-      return res.status(200).json({
-        status: "Password change required",
-        code: "PASSWORD_CHANGE_REQUIRED",
-        reason: policy.mustChange ? "ADMIN_RESET" : "EXPIRED",
-        changeToken: challenge.token,
-        expiresInSeconds: challenge.expiresInSeconds,
-      });
+
+  } catch (error) {
+      return res.status(400).json({ status: error.message, code: error.code });
     }
-
-    }
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
   }
 });
 
@@ -2193,46 +2153,68 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+
+  try {
+
+
+  } catch (error) {
+    }
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
 
 });
 
-  }
 
+
+router.post(
+  async (req, res) => {
     try {
+      }
+
+
       });
     } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
     }
-
-  }
-}
-
-  try {
-  } catch (error) {
-  }
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-    });
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
+  },
+);
 
 
-
-
-
-
-
-
+    }
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -4460,6 +4442,45 @@ router.get("/deployments/:id/builds/:buildId", requireAuth, requirePrivilegedAcc
   }
 });
 
+// ── Proje yedekleri (PROJECT_BACKUPS_ENABLED; kapalıyken 404 FEATURE_DISABLED) ──
+// Ayar (env + derleme ayarı + commit) anlık görüntüleri ve dosya (volume) yedekleri. Geri yükleme yeniden kimlik
+// doğrulama ve X-Confirm-Deployment = proje adı ister. Veritabanı yedekleri /managed-databases altındadır.
+function projectBackupErrorResponse(res, error) {
+  if (error instanceof ProjectBackupError) return res.status(error.status).json({ status: error.message, code: error.code, ...error.extra });
+  return deployErrorResponse(res, error);
+}
+const projectBackupReadLimiter = rateLimit({ name: "project-backup-read", max: 60, windowSeconds: 600, keyFrom: (req) => req.user.id });
+const projectBackupWriteLimiter = rateLimit({ name: "project-backup-write", max: 10, windowSeconds: 600, keyFrom: (req) => req.user.id });
+const projectRestoreLimiter = rateLimit({ name: "project-backup-restore", max: 5, windowSeconds: 3600, keyFrom: (req) => req.user.id });
+
+router.get("/deployments/:id/backups", requireAuth, requirePrivilegedAccountUnlock, projectBackupReadLimiter, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try { res.json({ status: "ok", ...(await projectBackups.list(resourceUserId(req), req.params.id)) }); }
+  catch (error) { projectBackupErrorResponse(res, error); }
+});
+
+router.post("/deployments/:id/backups", requireAuth, requirePrivilegedAccountUnlock, projectBackupWriteLimiter, async (req, res) => {
+  try { res.status(201).json({ status: "ok", snapshot: await projectBackups.createSnapshot(resourceUserId(req), req.params.id) }); }
+  catch (error) { projectBackupErrorResponse(res, error); }
+});
+
+router.post("/deployments/:id/backups/config/:snapshotId/restore", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, projectRestoreLimiter, requireApproval, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const restore = await projectBackups.restoreSnapshot(resourceUserId(req), req.params.id, req.params.snapshotId, { confirmation: req.get("x-confirm-deployment") });
+    res.json({ status: "ok", restore });
+  } catch (error) { projectBackupErrorResponse(res, error); }
+});
+
+router.post("/deployments/:id/backups/volumes/restore", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, projectRestoreLimiter, requireApproval, async (req, res) => {
+  try {
+    const request = await projectBackups.requestVolumeRestore(resourceUserId(req), req.params.id, {
+      volume: req.body?.volume, stamp: req.body?.stamp, confirmation: req.get("x-confirm-deployment"),
+    });
+    res.status(202).json({ status: "ok", request });
+  } catch (error) { projectBackupErrorResponse(res, error); }
+});
+
 /**
  * Ortam değişkenleri. Node servisleri için asıl kritik yer burası:
  * veritabanı adresi, API anahtarı gibi değerler olmadan servis çalışmaz.
@@ -5056,6 +5077,24 @@ function scheduleDatabaseBackupReconcile() {
   setInterval(() => void run(), DB_BACKUP_RECONCILE_INTERVAL_MS).unref();
 }
 
+/** Günlük ayar anlık görüntüsü turu (PROJECT_BACKUPS_ENABLED); saatlik bakar, 20 saatten eski olanları alır. */
+function scheduleProjectBackups() {
+  if (process.env.PROJECT_BACKUPS_ENABLED !== "true" || internalMode()) return;
+  const intervalMs = 60 * 60_000;
+  const run = async () => {
+    try {
+      await runExclusiveTick(redisClient, "project-backup-snapshots", intervalMs, async () => {
+        const result = await projectBackups.runScheduled({ targets: await projectBackupTargets() });
+        if (result.created || result.failed) console.warn(`[project-backup] created=${result.created} failed=${result.failed}`);
+      });
+    } catch (error) {
+      console.warn(`[project-backup] tur başarısız: ${String(error?.message ?? "").slice(0, 120)}`);
+    }
+  };
+  setTimeout(() => void run(), 5 * 60_000).unref();
+  setInterval(() => void run(), intervalMs).unref();
+}
+
 /** Hata takibi uzlaştırması: uygun olmayan projeleri askıya alır / yeniden etkinleştirir, 30 gün askıdakini ve başarısız silmeleri temizler. */
 const ERROR_TRACKING_RECONCILE_INTERVAL_MS = 15 * 60_000;
 function scheduleErrorTrackingReconcile() {
@@ -5448,6 +5487,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleDeploymentMonitor();
   scheduleDeploymentRiskMonitor();
   scheduleSuspendedResourceSweep();
+  scheduleProjectBackups();
   zipUploads.startSweeper();
   scheduleDatabaseBackupReconcile();
   scheduleInternalAccountExpiry();

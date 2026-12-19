@@ -26,6 +26,8 @@ const actionRulesSource = [
   [/^\/deployments\/[^/]+\/builds\/[^/]+\/rollback$/, "DEPLOYMENT_ROLLBACK"],
   [/^\/deployments\/[^/]+\/envs(\/bulk)?$/, "ENV_UPDATE"],
   [/^\/deployments\/[^/]+\/envs\/[^/]+$/, "ENV_DELETE"],
+  [/^\/deployments\/[^/]+\/backups\/(?:config\/[^/]+|volumes)\/restore$/, "PROJECT_RESTORE"],
+  [/^\/deployments\/[^/]+\/backups$/, "PROJECT_BACKUP"],
   [/^\/deployments\/[^/]+\/service$/, "DEPLOYMENT_MOVE"],
   [/^\/deployments\/[^/]+$/, "DEPLOYMENT_UPDATE"],
   // Geri yükleme veriyi ezer: denetim akışında genel güncellemeden ayrı görünsün.
