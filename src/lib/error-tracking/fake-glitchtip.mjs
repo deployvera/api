@@ -9,6 +9,8 @@ export async function startFakeGlitchTip({ token = "bot-token-for-tests", defaul
     failures: [], // { match: RegExp(method+" "+path), status, times }
     hang: null, // RegExp: bağlantı açık kalır (zaman aşımı testi)
     seq: 100,
+    registrationOpen: true, // GlitchTip ENABLE_USER_REGISTRATION
+    users: new Set(), // kayıt kapalıyken davet edilebilecek mevcut GlitchTip hesapları
     authFailures: 0,
   };
   const slugify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -47,7 +49,11 @@ export async function startFakeGlitchTip({ token = "bot-token-for-tests", defaul
         const org = state.orgs.get(m[1]);
         if (!org) return send(res, 404, {});
         org.members ??= new Map();
+        if (!state.registrationOpen && !state.users.has(body.email)) return send(res, 403, { detail: "Only existing users may be invited" });
         if (org.members.has(body.email)) return send(res, 409, {});
+        // GlitchTip 7 yalnız teamRoles[].teamSlug okur; eski `teams` alanı yok sayılır.
+        const teams = Array.isArray(body.teamRoles) ? body.teamRoles.map((t) => t.teamSlug) : [];
+        org.members.set(body.email, { orgRole: body.orgRole, teams });
         return send(res, 201, { email: body.email });
       }
       if ((m = path.match(/^\/api\/0\/organizations\/([^/]+)\/teams\/$/)) && req.method === "POST") {

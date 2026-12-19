@@ -159,6 +159,21 @@ r = await req("POST", et(SA, "/access"));
 assert.equal(r.body.alreadyMember, true, "ikinci davet 409 -> zaten üye");
 assert.equal((await req("POST", et(SA, "/access"), { user: "user-b" })).status, 404, "başka hesap davet isteyemez");
 assert.equal((await req("POST", et(TRIAL, "/access"))).status, 404, "etkin olmayan hizmette davet yok");
+// Canlıdaki gibi kullanıcı kaydı kapalı: hesabı olmayan e-posta davet edilemez -> genel UPSTREAM değil, ayırt edilebilir kod
+fake.state.registrationOpen = false;
+fake.state.orgs.get(rowA.org_slug).members.clear();
+r = await req("POST", et(SA, "/access"));
+assert.equal(r.status, 409, r.raw);
+assert.deepEqual(r.body, { status: "ERROR_TRACKING_ACCESS_CLOSED", code: "ERROR_TRACKING_ACCESS_CLOSED" }, "ayrıntısız, upstream değil");
+fake.state.users.add("user-a@example.test");
+r = await req("POST", et(SA, "/access"));
+assert.equal(r.status, 200, "GlitchTip hesabı olan e-posta kayıt kapalıyken de davet edilir");
+fake.state.registrationOpen = true;
+fake.state.failures.push({ match: /^POST \/api\/0\/organizations\/[^/]+\/members\/$/, status: 403, times: 1 });
+fake.state.orgs.get(rowA.org_slug).members.clear();
+r = await req("POST", et(SA, "/access"));
+assert.equal(r.status, 502, "başka 403 (ör. belirteçte member:write yok) yine UPSTREAM");
+assert.equal(r.body.code, "ERROR_TRACKING_UPSTREAM");
 console.log("✓ GlitchTip erişimi: davet, tekrar, yetkisiz");
 r = await req("GET", et(SA)); assert.equal(r.status, 200); assert.equal(r.body.enabled, true);
 // plan başına hız sınırları

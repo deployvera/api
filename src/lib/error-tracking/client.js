@@ -129,6 +129,11 @@ export function createGlitchTipClient({ adminUrl, botToken, fetchImpl = globalTh
       throw new GlitchTipError(error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "upstream");
     }
     if (res.status === 404) { await res.body?.cancel?.().catch(() => {}); throw new GlitchTipError("not_found", 404); }
+    if (res.status === 403) {
+      // Gövde yalnız sınıflandırmaya bakılır, hataya girmez. Kayıt kapalıyken GlitchTip hesabı olmayan e-postayı davet etmez.
+      const text = await res.text().catch(() => "");
+      throw new GlitchTipError(/only existing users may be invited/i.test(text.slice(0, 2000)) ? "registration_closed" : "upstream", 403);
+    }
     if (!res.ok) { await res.body?.cancel?.().catch(() => {}); throw new GlitchTipError("upstream", res.status); }
     if (res.status === 204) return { data: null, headers: res.headers };
     try {
@@ -154,8 +159,16 @@ export function createGlitchTipClient({ adminUrl, botToken, fetchImpl = globalTh
       try { await call("DELETE", `/api/0/organizations/${enc(needSlug(org))}/`); }
       catch (error) { if (error.kind !== "not_found") throw error; } // zaten yok: başarı
     },
+    /**
+     * Müşteriyi organizasyona yönetici (manager) olarak davet eder; 409 = zaten üye. Organizasyon sahibi (owner) rolü verilmez.
+     * GlitchTip 7 şeması: takım `teamRoles[].teamSlug` ile verilir (`teams` alanı sessizce yok sayılır); bekleyen davet yeniden gönderilir.
+     * Kayıt kapalı ve e-postanın GlitchTip hesabı yoksa 403 -> kind "registration_closed".
+     */
     async inviteMember(org, email, team) {
       try {
+        await call("POST", `/api/0/organizations/${enc(needSlug(org))}/members/`, {
+          email, orgRole: "manager", teamRoles: [{ teamSlug: needSlug(team) }], sendInvite: true, reinvite: true,
+        });
         return { alreadyMember: false };
       } catch (error) {
         if (error?.status === 409) return { alreadyMember: true };

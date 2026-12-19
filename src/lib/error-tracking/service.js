@@ -109,6 +109,17 @@ export function createErrorTrackingService({ client, store, config, now = () => 
     /** Hesap e-postasını GlitchTip organizasyonuna davet eder; müşteri GlitchTip arayüzüne doğrudan girebilir. */
     async grantAccess(row, email) {
       if (typeof email !== "string" || !EMAIL_RE.test(email)) throw new ErrorTrackingError("ACCOUNT_EMAIL_INVALID", 400);
+      let result;
+      try { result = await client.inviteMember(row.org_slug, email, row.team_slug); }
+      catch (error) {
+        // GlitchTip'te kullanıcı kaydı kapalı ve bu e-postanın hesabı yok: davet edilemez, giriş de yapılamaz (bkz. OPS_RUNBOOK).
+        if (error instanceof GlitchTipError && error.kind === "registration_closed") {
+          logger.warn?.("[error-tracking] GlitchTip daveti reddedildi: kullanıcı kaydı kapalı (ENABLE_USER_REGISTRATION)");
+          throw new ErrorTrackingError("ERROR_TRACKING_ACCESS_CLOSED", 409);
+        }
+        throw error instanceof GlitchTipError ? upstream(error) : error;
+      }
+      const { alreadyMember } = result;
       return { email, alreadyMember, url: `https://${config.publicHost}/` };
     },
 
