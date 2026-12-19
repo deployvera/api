@@ -209,6 +209,8 @@ export function evaluateBuildPreflight({ manifest = null, detection, dockerfileT
     if (detection.packageJson || detection.python || detection.composer) {
       findings.push(finding("fix", "dockerfile_missing_use_nixpacks", {
         tr: "Derleme yöntemi Dockerfile ama depoda Dockerfile yok. Proje otomatik derleme (Nixpacks) ile derlenecek şekilde ayarlandı.",
+        en: "The build method is Dockerfile but the repository has no Dockerfile. The project was switched to automatic build (Railpack).",
+      }, { fix: { field: "buildPack", from: "dockerfile", to: "railpack" }, kb: "configuration" }));
     } else {
       findings.push(finding("block", "dockerfile_missing", {
         tr: "Derleme yöntemi Dockerfile ama depo kökünde Dockerfile bulunamadı. Dockerfile ekleyin ya da Derleme ayarlarından başka bir yöntem seçin.",
@@ -250,7 +252,10 @@ export function evaluateBuildPreflight({ manifest = null, detection, dockerfileT
     }
   }
 
+  if ((buildPack === "nixpacks" || buildPack === "railpack") && has("Dockerfile") && listingComplete) {
     findings.push(finding("warn", "dockerfile_ignored", {
+      tr: "Depoda Dockerfile var ama otomatik derleme (Railpack) seçili; Dockerfile kullanılmayacak. Dockerfile ile derlemek istiyorsanız Derleme ayarlarından yöntemi değiştirin.",
+      en: "The repository has a Dockerfile but automatic build (Railpack) is selected, so the Dockerfile is ignored. Switch the method in Build settings to build with it.",
     }));
   }
 

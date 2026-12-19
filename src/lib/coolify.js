@@ -699,6 +699,7 @@ export function buildResourceLimits(cpus, memoryMb, diskGb, pool = {}) {
  * sunabilir ve başarılı build'e rağmen tarayıcı beyaz kalır.
  */
 export function buildApplicationMode({
+  buildPack = "railpack",
   port = 3000,
   isStatic = false,
   isSpa = false,
@@ -840,6 +841,7 @@ export async function createPublicApplication({
   name,
   repoUrl,
   branch = "main",
+  buildPack = "railpack",
   port = 3000,
   isStatic = false,
   isSpa = false,
@@ -888,6 +890,7 @@ export async function createPrivateGitHubApplication({
   name,
   repoUrl,
   branch = "main",
+  buildPack = "railpack",
   port = 3000,
   isStatic = false,
   isSpa = false,
@@ -933,6 +936,7 @@ export async function createPrivateGitHubApplication({
 
 /** Sağlayıcıdan bağımsız, tek repoya özel SSH deploy key ile uygulama. */
 export async function createPrivateDeployKeyApplication({
+  projectUuid, privateKeyUuid, name, repoUrl, branch = "main", buildPack = "railpack",
   port = 3000, isStatic = false, isSpa = false, publishDirectory, baseDirectory, dockerfileLocation,
   composeLocation, composeDomains, domain, exposure = "PUBLIC", cpus, memoryMb, diskGb, resourcePool = false, cgroupParent,
   serverUuid = SERVER_UUID,

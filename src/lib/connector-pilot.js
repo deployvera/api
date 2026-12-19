@@ -378,6 +378,7 @@ export async function rotateCloneToken() {
  * bağlar. Pilot kendi kendine kaynak sağlamaz; bu dar komut yalnız mevcut
  * uygulamanın kimliğini kaydeder ve müşteri/admin operasyon ekranlarını açar.
  */
+export async function attachDeployment({ serviceId, coolifyAppUuid, name, port = 3000, domain = null, buildPack = "railpack" }) {
   requireEnabled();
   if (!UUID.test(String(serviceId || ""))) {
     throw new ConnectorPilotError("CONNECTOR_SERVICE_INVALID", "Hizmet kimliği geçersiz");
