@@ -86,6 +86,8 @@ export async function reconcileDatabaseBackups({
     summary.results.push(entry);
   }
 
+  // shortcut: host-rclone modunda son gece çalışmasının yaşı denetlenmiyor (API konteyneri systemd'yi okuyamaz); host zamanlayıcısı kendi arızasını bildirir.
+  if (!config.s3StorageUuid && !config.hostOffsite && rows.length > 0) {
     await raise("DATABASE_BACKUP_OFFSITE_NOT_CONFIGURED", rows[0], "BACKUP_S3_STORAGE_UUID tanımlı değil: yalnız sunucudaki son yedekler tutuluyor, 30 günlük dış kopya yok");
   }
   return summary;

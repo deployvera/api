@@ -31,6 +31,8 @@ export function backupConfig(env = process.env) {
     localKeep: intFrom(env.DB_BACKUP_LOCAL_KEEP, 7, 1, 30),
     offsiteDays: intFrom(env.DB_BACKUP_OFFSITE_DAYS, 30, 1, 365),
     s3StorageUuid: /^[A-Za-z0-9_-]{8,64}$/.test(storage) ? storage : null,
+    // Sunucu dışı kopya Coolify S3'ünde değil, host'un gecelik rclone yedeğinde (deployvera-offsite-backup, 90 gün): "yapılandırılmamış" uyarısı verilmez.
+    hostOffsite: env.DB_BACKUP_OFFSITE_MODE === "host-rclone",
     // En geç bu kadar saat içinde başarılı yürütme yoksa "gecikmiş" sayılır (günlük zamanlama + pay).
     staleHours: intFrom(env.DB_BACKUP_STALE_HOURS, 36, 26, 168),
   };
