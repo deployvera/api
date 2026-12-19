@@ -28,6 +28,8 @@ const actionRulesSource = [
   [/^\/deployments\/[^/]+\/envs\/[^/]+$/, "ENV_DELETE"],
   [/^\/deployments\/[^/]+\/service$/, "DEPLOYMENT_MOVE"],
   [/^\/deployments\/[^/]+$/, "DEPLOYMENT_UPDATE"],
+  // Geri yükleme veriyi ezer: denetim akışında genel güncellemeden ayrı görünsün.
+  [/^\/managed-databases\/[^/]+\/(?:backups\/[^/]+\/)?restore$/, "DATABASE_RESTORE"],
   [/^\/managed-databases(?:\/|$)/, "DATABASE_UPDATE"],
   [/^\/database-connections\/[^/]+\/session$/, "DATABASE_SESSION"],
   [/^\/tickets$/, "TICKET_CREATE"],

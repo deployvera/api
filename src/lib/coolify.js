@@ -589,11 +589,19 @@ export function createManagedDatabase(input) {
 }
 
 export const getManagedDatabase = (uuid) => request(`/databases/${uuid}`);
+// Coolify'ın yerel zamanlanmış yedekleri ve yerel içe aktarması (yukarı akış önce; 4.7.10 DatabasesController).
+// PATCH `backup_now` ve POST /imports için belirteç `deploy` yetkisi ister.
 export const listDatabaseBackups = (uuid) => request(`/databases/${uuid}/backups`, { timeoutMs: 30_000 });
 export const createDatabaseBackup = (uuid, body) =>
   request(`/databases/${uuid}/backups`, { method: "POST", body, timeoutMs: 30_000 });
+export const updateDatabaseBackup = (uuid, backupUuid, body) =>
+  request(`/databases/${uuid}/backups/${backupUuid}`, { method: "PATCH", body, timeoutMs: 30_000 });
 export const listDatabaseBackupExecutions = (uuid, backupUuid) =>
   request(`/databases/${uuid}/backups/${backupUuid}/executions`, { timeoutMs: 30_000 });
+export const startDatabaseImport = (uuid, body) =>
+  request(`/databases/${uuid}/imports`, { method: "POST", body, timeoutMs: 60_000 });
+export const getDatabaseImport = (uuid, activityId) =>
+  request(`/databases/${uuid}/imports/${activityId}`, { timeoutMs: 30_000 });
 
 export const listManagedDatabaseResources = () => request("/databases");
 export const setManagedDatabaseResourceLimits = (

@@ -277,6 +277,9 @@ import {
   managedDatabaseBackups,
   enableManagedDatabaseBackup,
   requestManagedDatabaseRestore,
+  restoreManagedDatabaseFromBackup,
+  managedDatabaseRestoreStatus,
+  reconcileManagedDatabaseBackups,
   dumpManagedDatabase,
   restoreManagedDatabase,
 } from "./lib/managed-databases.js";
@@ -2149,19 +2152,8 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
       });
     }
 
-    return completeLogin(req, res, account, req.body.remember);
-  } catch (error) {
-    if (error instanceof mfa.MfaError) {
-      authFail(req, error.code === "MFA_TOO_MANY" ? "locked" : "mfa_failed", error.code, mfaAccountId);
-      return res.status(400).json({ status: error.message, code: error.code });
     }
-    console.error("[mfa] giriş doğrulaması başarısız:", error);
-    res.status(500).json({ status: "Error verifying second factor" });
-  }
-});
 
-/** Hesap ayarlarındaki 2FA durumu. */
-router.get("/mfa", requireAuth, async (req, res) => {
   try {
   } catch (error) {
   }
@@ -2199,38 +2191,46 @@ router.get("/mfa", requireAuth, async (req, res) => {
 
   try {
   } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
   }
+
 });
 
-}
-
   }
-}
 
-  try {
-  } catch (error) {
-  }
-}
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  }
-});
-
-
-
-
-
+    try {
+      });
+    } catch (error) {
     }
+
+  }
+}
+
+  try {
+  } catch (error) {
+  }
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    });
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+
+
+
+
+
 
 
 
@@ -3130,6 +3130,28 @@ router.post("/managed-databases/:id/backups", requireAuth, requirePrivilegedAcco
     catch (error) { managedDatabaseErrorResponse(res, error); }
   });
 
+// Zamanlanmış herhangi bir yedekten geri yükleme: yeniden kimlik doğrulama + veritabanı adı onayı (başlık) gerekir.
+// Yedek kimliği yalnız bu veritabanının kendi yürütme listesinden çözülür; sunucu dosya yolu istemciden gelmez.
+router.post("/managed-databases/:id/backups/:backupId/restore", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth,
+  rateLimit({ name: "database-backup-restore", max: 5, windowSeconds: 3600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    req.setTimeout?.(0);
+    res.set("Cache-Control", "no-store");
+    try {
+      const restore = await restoreManagedDatabaseFromBackup(resourceUserId(req), req.params.id, req.params.backupId, {
+        confirmation: req.get("x-confirm-database"),
+        skipSnapshot: req.body?.skipSnapshot === true,
+      });
+      res.status(202).json({ status: "ok", restore });
+    } catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+
+router.get("/managed-databases/:id/restores/:restoreId", requireAuth, requirePrivilegedAccountUnlock,
+  rateLimit({ name: "database-restore-status", max: 240, windowSeconds: 600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try { res.json({ status: "ok", restore: await managedDatabaseRestoreStatus(resourceUserId(req), req.params.id, req.params.restoreId) }); }
+    catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+
 router.get("/managed-databases/:id/dump", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth,
   rateLimit({ name: "database-dump", max: 6, windowSeconds: 3600, keyFrom: (req) => req.user.id }), async (req, res) => {
     req.setTimeout?.(0);
@@ -3500,6 +3522,7 @@ function managedDatabaseErrorResponse(res, error) {
   if (error instanceof ManagedDatabaseError) {
     const status = error.code === "DUMP_TOO_LARGE" || error.code === "RESTORE_TOO_LARGE"
       ? 413
+      : error.code === "DATABASE_NOT_FOUND" || error.code === "SERVICE_NOT_FOUND" || error.code === "BACKUP_NOT_FOUND" || error.code === "RESTORE_NOT_FOUND"
       ? 404
         ? 409
         : error.code === "SERVICE_INACTIVE"
@@ -4992,6 +5015,47 @@ function scheduleSuspendedResourceSweep() {
   setInterval(() => void run(), SUSPENDED_SWEEP_INTERVAL_MS).unref();
 }
 
+/**
+ * Müşteri veritabanı yedek uzlaştırması (varsayılan saatlik, tek örnek kilitli): her PostgreSQL/MySQL/MongoDB için
+ * günlük zamanlamanın var ve politikaya uygun olmasını sağlar; başarısız/gecikmiş yedek ve dış kopya sorunlarını yöneticiye
+ * bildirir (aynı kod + hizmet için 24 saatte tek e-posta). Kapatmak: DB_BACKUP_AUTOMATION=false. docs/ops/DATABASE_BACKUPS.md.
+ */
+const DB_BACKUP_RECONCILE_INTERVAL_MS = Math.max(10 * 60_000, Number(process.env.DB_BACKUP_RECONCILE_INTERVAL_MS) || 60 * 60_000);
+async function notifyDatabaseBackupProblem({ code, row, note }) {
+  const serviceId = normalizeAlertServiceId(row?.service_id || "");
+  if (!await shouldSendAdminAlert(redisClient, code, serviceId === "-" ? "" : serviceId)) return;
+  await sendAdminOperationalErrorMail({
+    code,
+    customerEmail: row?.owner_email || "bilinmiyor",
+    serviceId: serviceId === "-" ? "" : serviceId,
+    poolState: "DB_BACKUP",
+    poolError: String(note || "").slice(0, 280),
+    action: `database ${String(row?.name || "").slice(0, 60)} ${String(row?.engine || "").slice(0, 12)}`,
+  });
+}
+function scheduleDatabaseBackupReconcile() {
+  if (process.env.DB_BACKUP_AUTOMATION === "false" || internalMode()) return;
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runExclusiveTick(redisClient, "database-backup-reconcile", DB_BACKUP_RECONCILE_INTERVAL_MS, async () => {
+        const result = await reconcileManagedDatabaseBackups({ alert: notifyDatabaseBackupProblem });
+        if (result.created || result.updated || result.failed || result.problems.length) {
+          console.warn(`[db-backup] checked=${result.checked} created=${result.created} updated=${result.updated} failed=${result.failed} problems=${result.problems.map((p) => p.code).join(",") || "-"}`);
+        }
+      });
+    } catch (error) {
+      console.warn(`[db-backup] uzlaştırma turu başarısız (${error?.name ?? "Error"}): ${String(error?.message ?? "").slice(0, 120)}`);
+    } finally {
+      running = false;
+    }
+  };
+  setTimeout(() => void run(), 2 * 60_000).unref();
+  setInterval(() => void run(), DB_BACKUP_RECONCILE_INTERVAL_MS).unref();
+}
+
 /** Hata takibi uzlaştırması: uygun olmayan projeleri askıya alır / yeniden etkinleştirir, 30 gün askıdakini ve başarısız silmeleri temizler. */
 const ERROR_TRACKING_RECONCILE_INTERVAL_MS = 15 * 60_000;
 function scheduleErrorTrackingReconcile() {
@@ -5385,6 +5449,7 @@ const httpServer = app.listen(port, "0.0.0.0", () => {
   scheduleDeploymentRiskMonitor();
   scheduleSuspendedResourceSweep();
   zipUploads.startSweeper();
+  scheduleDatabaseBackupReconcile();
   scheduleInternalAccountExpiry();
   scheduleErrorTrackingReconcile();
   scheduleErrorTrackingAlertPoll();

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  shouldSendAdminAlert, alertDedupeKey, normalizeAlertServiceId, ALERT_GLOBAL_MAX_PER_HOUR, resetAdminAlertStateForTests, alertWindowSeconds,
 } from "./admin-alert-dedupe.js";
 
 const SVC = "6f1c1a52-3b0e-4e0f-9a52-8f7f1c2d3e4a";
@@ -56,4 +57,8 @@ assert.notEqual(alertDedupeKey("DEPLOY_FAILED", SVC), alertDedupeKey("DEPLOY_FAI
   // saat dolunca sayaç yenilenir
   assert.equal(await shouldSendAdminAlert(broken, "Z", SVC, { now: () => t + 3_700_000 }), true);
 }
+// Veritabanı yedek uyarıları: günde tek e-posta; dış depo ayarı platform geneli tek anahtar.
+assert.equal(alertWindowSeconds("DATABASE_BACKUP_FAILING"), 86400);
+assert.equal(alertDedupeKey("DATABASE_BACKUP_OFFSITE_NOT_CONFIGURED", SVC), "admin-alert:DATABASE_BACKUP_OFFSITE_NOT_CONFIGURED:*");
+assert.notEqual(alertDedupeKey("DATABASE_BACKUP_FAILING", SVC), alertDedupeKey("DATABASE_BACKUP_STALE", SVC));
 console.log("admin-alert-dedupe smoke passed");

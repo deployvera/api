@@ -301,8 +301,13 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
         engine,
       });
       await coolify.startManagedDatabase(providerUuid);
+      // Yedek her yeni veritabanında varsayılan olarak açıktır. Hata oluşturmayı bozmaz: uzlaştırıcı turu düzeltir.
+      const backup = await ensureDatabaseBackup({ coolify_uuid: providerUuid, engine, status: "PROVISIONING" }, backupDeps())
+        .catch((error) => { console.warn(`[database] varsayılan yedek zamanlaması kurulamadı (${reservation.id}): ${error.message}`); return null; });
       const rows = await withUser(userId, (tx) => tx`
         UPDATE managed_databases
+        SET coolify_uuid = ${providerUuid}, status = ${"PROVISIONING"}, updated_at = NOW(),
+            backup_offsite_since = CASE WHEN ${Boolean(backup?.offsiteActive)} THEN NOW() ELSE NULL END
         WHERE id = ${reservation.id}
         RETURNING *
       `);
@@ -551,9 +556,15 @@ export async function managedDatabaseLogs(userId, id, lines) {
   }
 }
 
+// ── Yedekler (Coolify yerel zamanlanmış yedekleri; her veritabanında varsayılan açık) ──
+import {
+  restoreFromScheduledBackup, readRestoreStatus,
+} from "./database-backups.js";
+import { reconcileDatabaseBackups } from "./database-backup-reconciler.js";
 import { createTicket } from "./tickets.js";
 
 const BACKUP_CODES = ["DATABASE_NOT_FOUND", "DATABASE_CONNECTION_PENDING", "BACKUP_ENGINE_UNSUPPORTED",
+  "BACKUP_FREQUENCY_INVALID", "BACKUP_ALREADY_ENABLED", "BACKUP_ID_INVALID", "BACKUP_NOT_FOUND", "RESTORE_NOT_FOUND", "BACKUP_NOT_RESTORABLE",
 
     if (BACKUP_CODES.includes(error.code)) throw new ManagedDatabaseError(error.code, error.message);
     console.warn(`[database] backup unavailable (${id}): ${error.message}`);
@@ -561,7 +572,47 @@ const BACKUP_CODES = ["DATABASE_NOT_FOUND", "DATABASE_CONNECTION_PENDING", "BACK
   }
 }
 
+const restoreLock = {
+  async acquire(key) {
+    const token = crypto.randomBytes(18).toString("base64url");
+    try { return (await redisClient.set(key, token, { NX: true, EX: 30 * 60 })) === "OK" ? token : null; }
+    catch { return token; } // Redis yoksa Coolify'ın kendi içe aktarma kilidi (409) yine korur.
+  },
+  async release(key, token) {
+    await redisClient.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end return 0", { keys: [key], arguments: [token] }).catch(() => {});
+  },
+};
+// Başlayan geri yüklemenin sahibi; durum okuma yalnız bu kayıtla yapılır (Redis yoksa durum 404 döner).
+const restoreRecordKey = (restoreId) => `db-restore-record:${restoreId}`;
+const restoreRecords = {
+  async record(restoreId, value) {
+    try { await redisClient.set(restoreRecordKey(restoreId), JSON.stringify(value), { EX: 7 * 24 * 3600 }); } catch { /* durum görünmez, geri yükleme sürer */ }
+  },
+  async lookup(restoreId) {
+    try { const raw = await redisClient.get(restoreRecordKey(restoreId)); return raw ? JSON.parse(raw) : null; } catch { return null; }
+  },
+};
+const backupDeps = () => ({
+  recordRestore: restoreRecords.record,
+  lookupRestore: restoreRecords.lookup,
+  findOwn,
+  listBackups: coolify.listDatabaseBackups,
+  listExecutions: coolify.listDatabaseBackupExecutions,
+  createBackup: coolify.createDatabaseBackup,
+  updateBackup: coolify.updateDatabaseBackup,
+  startImport: coolify.startDatabaseImport,
+  getImport: coolify.getDatabaseImport,
+  lock: restoreLock,
+});
+
 }));
+
+/** Periyodik uzlaştırma turu (API içi): eksik/sapmış zamanlamaları düzeltir, sorunları `alert` ile bildirir. */
+export async function reconcileManagedDatabaseBackups({ alert } = {}) {
+  const { default: sql } = await import("../config/db.js");
+    apply: true,
+  });
+}
 
 // ── İsteğe bağlı indirme / geri yükleme (yalnız PostgreSQL) ──
 import { streamPostgresDump, restorePostgresFromStream } from "./database-dump.js";

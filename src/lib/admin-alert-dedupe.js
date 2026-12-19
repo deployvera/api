@@ -9,10 +9,19 @@ const PLATFORM_WIDE_CODES = new Set([
   "DEPLOY_ENGINE_UNAVAILABLE", "COOLIFY_UNAVAILABLE", "DATABASE_BACKEND_UNAVAILABLE",
   // İzleme verisi (Sentinel örnekleri) tektir: arızası her dağıtım sayfası için ayrı e-posta üretmemeli.
   "RESOURCE_MONITOR_UNAVAILABLE",
+  // Dış yedek deposu platform genelinde tek ayardır.
+  "DATABASE_BACKUP_OFFSITE_NOT_CONFIGURED",
 ]);
+const DAY_SECONDS = 24 * 60 * 60;
 // Koda özgü daha uzun pencere (sn). Örnekleyici (10 dk'lık systemd zamanlayıcısı) durursa tüm paneller aynı anda etkilenir; tek kök neden 6 saatte bir bildirilir.
 const WINDOW_SECONDS_BY_CODE = new Map([
   ["RESOURCE_MONITOR_UNAVAILABLE", 6 * 60 * 60],
+  // Yedek sorunları saatlik turda yeniden görülür; aynı sorun için günde tek e-posta (docs/ops/DATABASE_BACKUPS.md).
+  ["DATABASE_BACKUP_SETUP_FAILED", DAY_SECONDS],
+  ["DATABASE_BACKUP_FAILING", DAY_SECONDS],
+  ["DATABASE_BACKUP_STALE", DAY_SECONDS],
+  ["DATABASE_BACKUP_OFFSITE_FAILED", DAY_SECONDS],
+  ["DATABASE_BACKUP_OFFSITE_NOT_CONFIGURED", DAY_SECONDS],
 ]);
 export const alertWindowSeconds = (code) => WINDOW_SECONDS_BY_CODE.get(code) ?? ALERT_DEDUPE_SECONDS;
 

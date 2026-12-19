@@ -23,6 +23,9 @@ assert.equal(activityAction("/assistant-tokens"), "ASSISTANT_TOKEN_CREATE");
 assert.equal(activityAction("/assistant-tokens/abc"), "ASSISTANT_TOKEN_REVOKE");
 assert.deepEqual(activityTarget({ params: { id: "abc" } }, "/assistant-tokens/abc"), { type: "assistant_token", id: "abc" });
 assert.equal(activityAction("/unknown-write"), "USER_MUTATION");
+assert.equal(activityAction("/managed-databases/d1/backups/abcdefgh12/restore"), "DATABASE_RESTORE");
+assert.equal(activityAction("/managed-databases/d1/restore"), "DATABASE_RESTORE");
+assert.equal(activityAction("/managed-databases/d1/backups"), "DATABASE_UPDATE");
 assert.equal(requestPath({ originalUrl: "/api/me?password=secret" }), "/me");
 
 console.log("activity smoke: routes are classified without query/body data");
