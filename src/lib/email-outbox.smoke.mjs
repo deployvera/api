@@ -27,6 +27,9 @@ assert.ok(RETRYABLE_KINDS.every((kind) => !NEVER_RETRY_KINDS.includes(kind)));
 assert.equal(isRetryable("invoice_overdue", "ETIMEDOUT"), true);
 assert.equal(isRetryable("invoice_overdue", "MAIL_NOT_CONFIGURED"), false);
 assert.equal(isFailureSpike({ total: 4, failed: 4 }), false, "küçük örneklem uyarmaz");
+assert.equal(isFailureSpike({ total: 10, failed: 2 }), false, "2 hata uyarmaz");
+assert.equal(isFailureSpike({ total: 5, failed: 1 }), false, "tek geçici hata uyarmaz");
+assert.equal(isFailureSpike({ total: 15, failed: 3 }), true, "%20 ve en az 3 hata");
 assert.equal(isFailureSpike({ total: 10, failed: 1 }), false);
 
 // --- Kayıt: sahte tagged-template db.

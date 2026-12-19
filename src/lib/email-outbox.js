@@ -212,9 +212,12 @@ export function isRetryable(kind, errorCode) {
   return RETRYABLE_KINDS.includes(kind) && !NEVER_RETRY_KINDS.includes(kind) && !NON_DELIVERY_CODES.includes(errorCode);
 }
 
+/** Hata oranı uyarı eşiği: örneklem yeterliyse (>= 5 deneme), en az 3 hata varsa ve oran >= %20. Tek geçici SMTP zaman aşımı uyarmaz. */
 export const SPIKE_MIN_TOTAL = 5;
+export const SPIKE_MIN_FAILED = 3;
 export const SPIKE_RATE = 0.2;
 export function isFailureSpike({ total, failed }) {
+  return total >= SPIKE_MIN_TOTAL && failed >= SPIKE_MIN_FAILED && failed / total >= SPIKE_RATE;
 }
 
 export default createEmailOutbox();
