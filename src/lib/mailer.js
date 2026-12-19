@@ -1304,11 +1304,20 @@ export async function sendBillingRecoveryMail({ userId, to, name, lang, notice, 
 }
 
 /** Destek ekibi yanıt verdiğinde müşteriye gönderilen bildirim. */
+export function ticketReplyTemplate({ ticket, reply, lang, theme, panelUrl, auto = false }) {
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
   const number = formatTicketNumber(ticket);
     ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
     : `DeployVera replied to your ticket ${number}, “${ticket.subject}”.`);
+  // Otomatik yanıt kendini yapay zekâ asistanı olarak belirtir; insan ekip arkadaşı gibi görünmez.
+  const aiLead = {
+    tr: `${number} numaralı “${ticket.subject}” talebiniz DeployVera AI Asistanı tarafından yanıtlandı. Gerekirse bir ekip arkadaşımız devralır.`,
+    en: `DeployVera AI Assistant replied to your ticket ${number}, “${ticket.subject}”. A human teammate will take over if needed.`,
+    de: `Der DeployVera KI-Assistent hat auf Ihr Ticket ${number}, “${ticket.subject}”, geantwortet. Bei Bedarf übernimmt ein menschlicher Kollege.`,
+    fr: `L’assistant IA de DeployVera a répondu à votre ticket ${number}, “${ticket.subject}”. Un membre de l’équipe prendra le relais si nécessaire.`,
+  }[lang];
+  const lead = auto && aiLead ? aiLead : humanLead;
   const button = lang === "zh" ? "查看回复" : (lang === "de" ? "Antwort anzeigen" : lang === "fr" ? "Voir la réponse" : tr ? "Yanıtı görüntüle" : "View reply");
   const text = `${title}\n\n${lead}\n\n${reply}\n\n${panelUrl}\n`;
   const html = layout({
@@ -1320,8 +1329,10 @@ export async function sendBillingRecoveryMail({ userId, to, name, lang, notice, 
   });
 }
 
+export async function sendTicketReplyMail({ to, ticket, reply, lang, theme, auto = false }) {
   lang = await recipientMailLang(to, lang);
   const panelUrl = `${PANEL}/clientarea/support/${ticket.id}`;
+  const { subject, text, html } = ticketReplyTemplate({ ticket, reply, lang, theme, panelUrl, auto });
   if (undelivered("ticket_reply", to)) {
     console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
     return { delivered: false };

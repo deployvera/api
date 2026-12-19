@@ -209,4 +209,20 @@ const tpl = adminTicketEscalationTemplate({ ticket: { id: "abc", number: 5, crea
 for (const part of ["#2612-10-0105", "c@x.com", "Müşteri Codeberg istiyor.", "Bağlayıcıyı aç.", "/tiramisu/tickets/abc"]) assert.ok(tpl.text.includes(part) && (part === "#2612-10-0105" ? tpl.subject.includes(part) : true), part);
 assert.ok(tpl.html.includes("Müşteri Codeberg istiyor."));
 
+// --- kimlik: otomatik yanıt kurucu adıyla değil, yapay zekâ asistanı olarak görünür ---
+{
+  const { ticketReplyTemplate } = await import("../mailer.js");
+  const prompt = buildSystemPrompt({ examples: [{ reply: "Merhaba" }] });
+  assert.ok(prompt.includes("DeployVera AI Asistanı"), "prompt asistanın AI olduğunu söyler");
+  assert.ok(!/kurucu adına/i.test(prompt), "prompt kurucu adına yazmayı istemez");
+  for (const [lang, text] of Object.entries(FORWARDED_REPLY)) assert.match(text, /AI|KI|IA/, `${lang}: devir yanıtı AI asistanı olarak sunulur`);
+  const ticket = { id: "t1", number: "1", created_at: new Date(), subject: "Konu" };
+  for (const lang of ["tr", "en", "de", "fr", "zh"]) {
+    const auto = ticketReplyTemplate({ ticket, reply: "x", lang, panelUrl: "https://x.test", auto: true });
+    const human = ticketReplyTemplate({ ticket, reply: "x", lang, panelUrl: "https://x.test" });
+    assert.match(auto.text, /AI|KI|IA/, `${lang}: otomatik yanıt e-postası AI der`);
+    assert.doesNotMatch(human.text, /AI Assistant|AI Asistan|KI-Assistent|assistant IA|AI 助手/, `${lang}: insan yanıtı değişmedi`);
+  }
+}
+
 console.log("✓ support auto-reply: config/kill switch, guardrails, injection, parse, service, idempotency, mail");

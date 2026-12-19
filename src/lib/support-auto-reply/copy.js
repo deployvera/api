@@ -2,6 +2,7 @@
 export const LANGS = ["tr", "en", "de", "fr", "zh"];
 
 export const FORWARDED_REPLY = {
+  fr: "Bonjour,\n\nJe suis l'assistant IA de DeployVera. J'ai transmis votre demande à notre équipe technique ; un membre de l'équipe vous répondra dès que possible.",
 };
 
 export const normalizeLang = (value, fallback = "tr") => {

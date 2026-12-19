@@ -61,6 +61,7 @@ export function createSupportAutoReply({ sql, config, callModel, sendReplyMail, 
     if (!ok) return null; // kilit altında vazgeçildi (insan yanıtladı / yeni mesaj); satır SKIPPED yazıldı
 
     const ticket = { id: ctx.ticket_id, number: ctx.ticket_number, created_at: ctx.ticket_created_at, department: ctx.department, subject: ctx.subject };
+    await sendReplyMail({ to: ctx.user_email, ticket, reply: body, lang, auto: true }).catch((error) => log.error(`[support-auto-reply] müşteri e-postası gönderilemedi: ${error.message}`));
     if (escalate) {
       const fallback = `${ctx.subject}\n${String(ctx.body).slice(0, 400)}`;
       await sendEscalationMail({
