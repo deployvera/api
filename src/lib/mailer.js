@@ -305,6 +305,7 @@ const NOVA = {
 };
 const PALETTES = { light: NOVA, dark: NOVA };
 
+const SEVERITY = { default: NOVA.lime, danger: "#ef5b5b", warning: "#f5a524", success: "#3ecf8e", info: "#5aa9ff" };
 const SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 
@@ -316,8 +317,16 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https://deployvera.com/brand/misc/deployvera-email-icon-nova-88.png");
 
 /** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
+function cta(href, labelHtml, c = NOVA) {
   return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
       </table>`;
+}
+
+/** Öne çıkan tarih/değer kutusu (ör. "Silinme tarihi"). Rengi mailin önem rengidir. */
+function dateCallout(c, label, value) {
+  const a = c.accent || NOVA.lime;
+          <div style="margin-top:4px;font-family:${SANS};font-size:22px;font-weight:700;line-height:1.3;color:${NOVA.text};">${escapeHtml(value)}</div>
+        </td></tr></table>`;
 }
 
 /**
@@ -336,9 +345,9 @@ export function preheaderHtml(bodyHtml) {
 }
 
 /**
- */
   void theme;
   const bodyHtml = body(base);
+          </tr></table>` : "";
 
   return `<!doctype html>
 <html lang="${normalizeMailLang(lang)}">
@@ -359,6 +368,15 @@ export function preheaderHtml(bodyHtml) {
 </body>
 </html>`;
 }
+
+/** Mail türüne özel rozet etiketleri (5 dil): inbox'ta türü bir bakışta ayırt ettirir. */
+const BADGE = {
+  suspended: { tr: "Hizmet askıda", en: "Service suspended", de: "Dienst gesperrt", fr: "Service suspendu", zh: "服务已暂停" },
+  overdue: { tr: "Ödeme gecikti", en: "Payment overdue", de: "Zahlung überfällig", fr: "Paiement en retard", zh: "付款逾期" },
+  purge: { tr: "Silme uyarısı · 7 gün", en: "Deletion notice · 7 days", de: "Löschhinweis · 7 Tage", fr: "Avis de suppression · 7 jours", zh: "删除通知 · 7 天" },
+};
+const PURGE_DATE_LABEL = { tr: "Silinme tarihi", en: "Deletion date", de: "Löschdatum", fr: "Date de suppression", zh: "删除日期" };
+const badgeFor = (kind, lang) => BADGE[kind][normalizeMailLang(lang)] || BADGE[kind].en;
 
 /** Doğrulama kodu şablonu. Düz metin sürümü de gönderiliyor. Sınanabilsin diye dışa açık. */
 export function otpTemplate({ otp, minutes, lang, theme }) {
@@ -1074,11 +1092,13 @@ ${panelUrl}
 
   const html = layout({
     severity: "warning",
+    badge: badgeFor("overdue", lang),
     theme,
     lang,
     body: (c) => `
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
+      ${cta(panelUrl, `${escapeHtml(button)}`, c)}`,
   });
 
   return { subject: (lang === "zh" ? `已逾期：${invoice.number}` : lang === "de" ? `Überfällig: ${invoice.number}` : lang === "fr" ? `Échéance dépassée : ${invoice.number}` : tr ? `Vade geçti: ${invoice.number}` : `Overdue: ${invoice.number}`), text, html };
@@ -1113,11 +1133,13 @@ ${panelUrl}
 
   const html = layout({
     severity: "danger",
+    badge: badgeFor("suspended", lang),
     theme,
     lang,
     body: (c) => `
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
+      ${cta(panelUrl, `${escapeHtml(button)}`, c)}`,
   });
 
   return {
@@ -1927,7 +1949,10 @@ export function suspendedPurgeWarningTemplate({ name, lang = "en", purgeAfter })
   const text = `${copy.greeting}\n\n${parts.join("\n\n")}\n\n${copy.sign}\n`;
   const html = layout({
     lang: copy.lang,
+    severity: "danger",
+    badge: badgeFor("purge", copy.lang),
     body: (c) => `
+      ${copy.date ? dateCallout(c, PURGE_DATE_LABEL[copy.lang] || PURGE_DATE_LABEL.en, copy.date) : ""}
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
       ${parts.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
       <p class="nb-muted" style="margin:16px 0 0;font-size:14px;color:${c.muted};">${escapeHtml(copy.sign)}</p>`,

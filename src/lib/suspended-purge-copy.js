@@ -43,4 +43,5 @@ export function purgeWarningCopy({ lang, firstName = "", purgeAfter }) {
       sign: "DeployVera",
     },
   }[L];
+  return { lang: L, date, ...T };
 }

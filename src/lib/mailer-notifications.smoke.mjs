@@ -282,3 +282,17 @@ console.log("German/French customer mail templates: ok");
   assert.equal(normalizeMailLang("ZH-cn"), "zh");
 }
 console.log("mailer language consistency ok (23 kinds x 5 languages)");
+
+// Mail türleri ayırt edilebilir: önem rengi (üst şerit + düğme), tür rozeti ve silme tarihi kutusu.
+{
+  const { suspendedPurgeWarningTemplate, suspendedTemplate, overdueTemplate } = await import("./mailer.js");
+  const purge = suspendedPurgeWarningTemplate({ name: "Ada", lang: "tr", purgeAfter: "2026-12-23T10:00:00Z" });
+  assert.match(purge.html, /Silme uyarısı · 7 gün/);
+  assert.match(purge.html, /Silinme tarihi[\s\S]*23 Aralık 2026/);
+  const invoice = { number: "DV-1", total: 10, amount: 10, currency: "USD", due_date: "2026-12-20", issued_at: "2026-12-10", status: "OVERDUE" };
+  const suspended = suspendedTemplate({ invoice, lang: "en", panelUrl: "https://x.test" });
+  const overdue = overdueTemplate({ invoice, lang: "en", panelUrl: "https://x.test" });
+  assert.match(suspended.html, /Service suspended/);
+  assert.match(overdue.html, /Payment overdue/);
+  console.log("mail severity/badge/date callout: ok");
+}
