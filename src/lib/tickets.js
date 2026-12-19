@@ -69,6 +69,15 @@ export async function findTicket(userId, ticketId) {
       WHERE t.id = ${ticketId}
     `;
     if (!ticket) return null;
+    // Aynı işlem bağlantısında iki sorgu birlikte gönderilir (postgres.js boru hattı): ardışık
+    // beklemek her biri için ayrı bir ağ gidiş-dönüşü demekti.
+    const [messages, attachments] = await Promise.all([
+      tx`SELECT * FROM ticket_messages WHERE ticket_id = ${ticketId} ORDER BY created_at`,
+      tx`
+        SELECT id, ticket_id, message_id, filename, mime_type, size_bytes, sha256, created_at
+        FROM ticket_attachments WHERE ticket_id = ${ticketId} ORDER BY created_at
+      `,
+    ]);
     const byMessage = new Map();
     for (const attachment of attachments) {
       const list = byMessage.get(attachment.message_id) || [];
@@ -196,6 +205,13 @@ export async function adminListTickets({ status = null, limit = 100 } = {}) {
 
 export async function adminFindTicket(ticketId) {
   if (!UUID.test(String(ticketId))) return null;
+  // Üç sorgu birbirine bağlı değil: ardışık beklemek üç gidiş-dönüş demekti. Talep yoksa
+  // (nadir) iki boş sorgu boşa gider; okuma olduğu için zararsız.
+  const [[ticket], messages, attachments] = await Promise.all([
+    sql`SELECT * FROM admin_get_ticket(${ticketId})`,
+    sql`SELECT * FROM admin_get_ticket_messages(${ticketId})`,
+    sql`SELECT * FROM admin_list_ticket_attachments(${ticketId})`,
+  ]);
   if (!ticket) return null;
   const byMessage = new Map();
   for (const attachment of attachments) {
@@ -221,6 +237,10 @@ export async function addAdminReply(adminId, ticketId, value, { theme } = {}) {
   const [row] = await sql`SELECT admin_ticket_reply(${ticketId}, ${adminId}, ${body}) AS ok`;
   if (!row.ok) throw new TicketError("TICKET_NOT_REPLYABLE");
   const ticket = await adminFindTicket(ticketId);
+  // Yanıt veritabanına yazıldı; e-posta bildirimi yanıtı BEKLETMEZ. SMTP el sıkışması
+  // (havuz boşken ya da SES yavaşken) saniyeler sürebiliyor ve yönetici "Gönder"de takılıyordu.
+  // Hata zaten yutuluyordu (yalnız günlüğe yazılır); davranış değişmez, sadece beklenmez.
+  void sendTicketReplyMail({
     to: ticket.user_email,
     ticket,
     reply: body,
