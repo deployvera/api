@@ -2161,6 +2161,7 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 });
 
 /** Hesap ayarlarındaki 2FA durumu. */
+router.get("/mfa", requireAuth, async (req, res) => {
   try {
   } catch (error) {
   }
