@@ -115,6 +115,7 @@ ok("owner mail: customer email, invoice, amount, kind, provider, discount, admin
   assert.equal(p({ status: "PAID", total: "10", pay_provider: "iyzico", pay_method: "CREDIT_CARD" }), "iyzico (kart)");
   assert.equal(p({ status: "PAID", total: "10", pay_provider: "ADMIN_MANUAL", pay_method: "BANK_TRANSFER" }), "Havale/EFT (yönetici onayı)");
   assert.equal(p({ status: "PAID", total: "0", pay_provider: "auto" }), "Ücretsiz / %100 indirim");
+  assert.equal(p({ status: "UNPAID", total: "10", service_provider: "MANUAL" }), "Henüz seçilmedi (ödeme bekleniyor)");
   assert.equal(p({ status: "UNPAID", total: "10", service_provider: "PADDLE" }), "Paddle");
 }
 ok("owner mail: payment provider labels");
@@ -133,6 +134,7 @@ ok("owner mail: payment provider labels");
       assert.ok(all.includes("DV-2026-0101") || notice === "RECOVERY_INITIAL_2", `${lang}/${notice}: fatura numarası`);
       assert.doesNotMatch(all, forbidden, `${lang}/${notice}: sahte kıtlık/aciliyet/indirim dili yok`);
       assert.doesNotMatch(all, /undefined|null|NaN/, `${lang}/${notice}: boş değişken sızmadı`);
+      assert.ok(!c.paras.some((p) => /IBAN|havale\/EFT|bank details|Bankdaten|coordonnées bancaires|银行信息/i.test(p)), `${lang}/${notice}: havale/IBAN teklifi yok (Paddle tek yol)`);
       assert.ok(!c.paras.some((p) => /Paddle|PayPal/.test(p)), `${lang}/${notice}: kart kapalıyken kart sözü yok`);
       const withCard = recoveryCopy({ ...base, lang, notice, cardEnabled: true });
       assert.ok(withCard.paras.length === c.paras.length + 1, `${lang}/${notice}: kart açıkken kart satırı eklenir`);
@@ -173,6 +175,7 @@ ok("owner mail: payment provider labels");
   // Bilinmeyen dil en'e düşer.
   assert.equal(recoveryCopy({ ...base, lang: "xx", notice: "RECOVERY_INITIAL_1" }).lang, "en");
 }
+ok("recovery copy: 5 languages x 4 notices; real deadline only; no fake scarcity; no IBAN offer, card only when enabled");
 
 // Şablon: HTML/düz metin, bağlantı, dil etiketi
 {

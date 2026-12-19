@@ -215,6 +215,7 @@ export function recoveryCopy({
   } else if (T.deadlineInitial) {
     paras.push(T.deadlineInitial);
   }
+  // Havale/EFT teklifi kaldırıldı: yeni ödemeler yalnız Paddle (kart/PayPal) üzerinden alınır.
   if (cardEnabled) paras.push(T.card);
 
   return { lang: L, subject, greeting: T.greeting, lead, facts, paras, cta: T.cta, sign: T.sign };

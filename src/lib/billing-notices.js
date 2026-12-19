@@ -57,6 +57,7 @@ export function billingNoticeConfig(env = process.env) {
 const OWNER_CLAIM_LIMIT = 20;
 const RECOVERY_CLAIM_LIMIT = 10;
 
+/** "Sağlayıcı" satırı: ödenmişse ödeme kaydından, değilse hizmetin sağlayıcısından. Sağlayıcı varsayılanı (MANUAL) müşteriye havale sunulduğu anlamına gelmez: ödeme henüz başlamadı. */
 export function providerLabel(ctx) {
   if (ctx.is_free_discount || (ctx.status === "PAID" && Number(ctx.total) <= 0)) return "Ücretsiz / %100 indirim";
   const provider = String(ctx.pay_provider ?? "").toLowerCase();
@@ -69,6 +70,7 @@ export function providerLabel(ctx) {
     return [ctx.pay_provider, ctx.pay_method].filter(Boolean).join(" · ") || "Manuel";
   }
   const service = String(ctx.service_provider ?? "").toUpperCase();
+  return service === "PADDLE" ? "Paddle" : service === "IYZICO" ? "iyzico" : "Henüz seçilmedi (ödeme bekleniyor)";
 }
 
 const safeCall = async (fn, logger, label) => {
