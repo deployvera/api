@@ -461,5 +461,7 @@ assert.equal(client.buildResourceLimits(1, 512, 10).docker_images_to_keep, clien
   const start = coolifySource.indexOf("export async function setApplicationResourceLimits(");
   assert.ok(start > 0, "setApplicationResourceLimits missing");
   const body = coolifySource.slice(start, coolifySource.indexOf("\n  });", start));
+  assert.match(body, /limits = buildResourceLimits\(/, "limits must come from buildResourceLimits");
+  assert.match(body, /\.\.\.limits,/, "limits PATCH must spread the buildResourceLimits result");
 }
 console.log("✓ limit değişiklikleri de yalnız bir önceki sürümün imajını saklar");

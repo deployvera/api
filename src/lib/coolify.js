@@ -1056,14 +1056,65 @@ export const moveResource = (kind, uuid, environmentUuid) =>
     method: "POST", body: { environment_uuid: environmentUuid }, timeoutMs: 30_000,
   });
 
+/**
+ * `custom_docker_run_options` metnini tırnak farkındalıklı biçimde parçalar
+ * (`--hostname "a b"` tek parça kalır). Her parça özgün metniyle döner.
+ */
+function dockerOptionTokens(text) {
+  return String(text || "").match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+}
+
+/**
+ * Platformun sahip olduğu bayraklar: `--init`, `--cgroup-parent` ve
+ * `--security-opt no-new-privileges`. Başka her şey (ör. müşteri/operatörün
+ * eklediği `--security-opt seccomp=...`, `--cap-add`, `--shm-size`) korunur.
+ */
+function dockerOptionUnits(text) {
+  const units = [];
+  for (const token of dockerOptionTokens(text)) {
+    const last = units.at(-1);
+    // `--init` değer almaz; sonraki değer-biçimli parça ona ait sayılmaz.
+    if (token.startsWith("-") || !last || last.tokens[0] === "--init") units.push({ tokens: [token] });
+    else last.tokens.push(token);
+  }
+  return units;
+}
+
+const platformOwnedDockerUnit = ({ tokens }) => {
+  const [flag, ...rest] = tokens;
+  const name = flag.split("=")[0];
+  if (name === "--init" || name === "--cgroup-parent") return true;
+  if (name !== "--security-opt") return false;
+  const value = flag.includes("=") ? flag.slice(flag.indexOf("=") + 1) : rest[0] ?? "";
+  return /^no-new-privileges(?:[:=]|$)/.test(value.replace(/^["']|["']$/g, ""));
+};
+
+/**
+ * Platform seçeneklerini mevcut metne birleştirir: platformun sahip olduğu
+ * bayraklar yenisiyle değişir, geri kalanı aynen korunur. Bu olmadan her
+ * kaynak senkronu alanı tümden ezer ve ör. Playwright için eklenen
+ * `--security-opt seccomp=...` sessizce düşer.
+ */
+export function mergeDockerRunOptions(existing, platform) {
+  const preserved = dockerOptionUnits(existing)
+    .filter((unit) => !platformOwnedDockerUnit(unit))
+    .flatMap((unit) => unit.tokens);
+  return [...dockerOptionTokens(platform), ...preserved].join(" ");
+}
+
 /** Uygulamanın çalışma limitlerini yeni DeployVera hizmetine göre günceller. */
 export async function setApplicationResourceLimits(
   uuid,
   { cpus, memoryMb, diskGb, resourcePool = false, cgroupParent, buildLimits = null },
 ) {
+  const limits = buildResourceLimits(cpus, memoryMb, diskGb, { resourcePool, cgroupParent });
+  // Alan tümden ezilmesin: mevcut değer okunamazsa yazma da yapılmaz.
+  const current = await getApplication(uuid);
   const result = await request(`/applications/${uuid}`, {
     method: "PATCH",
     body: {
+      ...limits,
+      custom_docker_run_options: mergeDockerRunOptions(current?.custom_docker_run_options, limits.custom_docker_run_options),
     },
   });
   // Derleme sınırı plana bağlıdır: ücretsizde yazılır, yükseltmede/ücretlide silinir. Çalışma sınırları az önce
