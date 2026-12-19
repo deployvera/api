@@ -514,10 +514,15 @@ app.all("/api/gitea/git/:userId/:repositoryId/*operation", giteaCloneLimiter,
     }
   });
 
+// Arşiv yükleme: ZIP, tar, tar.gz (ZIP_UPLOAD_ENABLED, varsayılan KAPALI; biçim ilk baytlardan anlaşılır). Yalnız oturumlu kullanıcı (PAT/OAuth jetonları izin listesinde değildir -> 403);
 // kullanıcı başına saatlik sınır + tek eşzamanlı yükleme, süreç başına en çok 3 eşzamanlı işleme. İçerik günlüğe yazılmaz.
 const zipUploadLimiter = rateLimit({
   name: "zip-upload", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 3600, keyFrom: (req) => req.user.id,
 });
+const ZIP_CONTENT_TYPES = [
+  "application/zip", "application/x-zip-compressed", "application/octet-stream",
+  "application/gzip", "application/x-gzip", "application/x-tar", "application/x-compressed-tar", "application/x-gtar",
+];
 const ZIP_MAX_CONCURRENT = 3;
 let zipInFlight = 0;
 function zipErrorResponse(res, error) {
@@ -532,14 +537,18 @@ function zipErrorResponse(res, error) {
 async function zipUploadGate(req, res, next) {
   if (req.pat) return res.status(403).json({ status: "Not allowed for tokens", code: "PAT_ROUTE_NOT_ALLOWED" });
   if (!zipUploads.isEnabled()) return zipErrorResponse(res, new ZipError("ZIP_UPLOAD_DISABLED", 404));
+  req.zipPaid = await zipUploads.hasPaidTier(req.user);
   let lock;
   try { lock = await acquireLock(redisClient, `zip-upload:${req.user.id}`, { ttlMs: 180_000 }); }
   catch { return zipErrorResponse(res, new ZipError("ZIP_STORAGE_FULL", 503)); }
   if (!lock) return zipErrorResponse(res, new ZipError("ZIP_UPLOAD_BUSY", 429));
+  // Sınır denetimi ve sayaç artışı aynı senkron adımda (await araya girmez): eşzamanlı istekler 3'ü aşamaz.
+  if (zipInFlight >= ZIP_MAX_CONCURRENT) { void lock.release(); return zipErrorResponse(res, new ZipError("ZIP_STORAGE_FULL", 503)); }
   zipInFlight += 1;
   res.once("close", () => { zipInFlight -= 1; void lock.release(); });
   return next();
 }
+const zipRawBody = (req, res, next) => express.raw({ type: ZIP_CONTENT_TYPES, limit: zipUploads.zipUploadLimits(process.env, { paid: req.zipPaid }).maxArchiveBytes })(req, res, (error) => {
   if (error) return zipErrorResponse(res, new ZipError(error.type === "entity.too.large" ? "ZIP_TOO_LARGE" : "ZIP_INVALID", error.type === "entity.too.large" ? 413 : 400));
   return next();
 });
@@ -547,6 +556,7 @@ app.post("/api/deployments/zip-uploads", requireAuth, requirePrivilegedAccountUn
   const startedAt = Date.now();
   try {
     if (!Buffer.isBuffer(req.body) || !req.body.length) throw new ZipError("ZIP_INVALID", 400);
+    const upload = await zipUploads.createUpload(req.user.id, req.body, { paid: req.zipPaid });
     console.log(JSON.stringify({ evt: "zip_upload", status: 201, files: upload.fileCount, bytes: upload.uploadBytes, ms: Date.now() - startedAt }));
     return res.status(201).json({ status: "ZIP uploaded", upload });
   } catch (error) {
@@ -2150,14 +2160,6 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
   }
 });
 
-/** Hesap ayarlarındaki 2FA durumu. */
-router.get("/mfa", requireAuth, async (req, res) => {
-  try {
-    res.json({ status: "ok", ...(await mfa.getState(req.user.id)) });
-  } catch (error) {
-  }
-});
-
   try {
   } catch (error) {
   }
@@ -2188,42 +2190,37 @@ router.get("/mfa", requireAuth, async (req, res) => {
   }
 });
 
-  try {
+
+
+
   } catch (error) {
   }
 });
 
-}
-
-  }
-}
-
-  try {
-  } catch (error) {
-  }
-}
-
-  try {
-  } catch (error) {
+    }
   }
 });
 
-  try {
-  } catch (error) {
-  }
 });
 
-  try {
   }
-});
+
+router.post(
+  async (req, res) => {
+    try {
+      }
 
 
-
+      });
+    } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
+    }
+  },
+);
 
 
     }
-
-
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -3841,6 +3838,9 @@ router.post("/deployments/inspect-repository", requireAuth, deploymentProviderRe
 });
 
 // Panel yalnız bayrak açıkken Compose seçeneğini gösterir; sunucu yine de her istekte doğrular.
+router.get("/deployments/capabilities", requireAuth, async (req, res) => {
+  const paid = zipUploads.isEnabled() ? await zipUploads.hasPaidTier(req.user) : true;
+  res.json({ compose: { enabled: composeDeploymentsEnabled(), maxBytes: COMPOSE_LIMITS.maxBytes, maxServices: COMPOSE_LIMITS.maxServices }, zipUpload: zipUploads.capabilities(process.env, { paid }) });
 });
 
 router.post("/deployments/repository-branches", requireAuth, deploymentProviderReadLimiter, reqBody(["repoUrl"]), async (req, res) => {

@@ -63,6 +63,38 @@ export function validateEntryName(rawName, limits = DEFAULT_ZIP_LIMITS) {
   return { segments, isDirectory };
 }
 
+/**
+ * Çakışma denetimi (ZIP ve tar ortak): Unicode (NFC) + büyük/küçük harf duyarsız anahtar. Dosya ile dizin aynı yola düşemez;
+ * aynı yol iki kez gelemez (bir dosyanın altına girdi eklenemez).
+ */
+export function createPathRegistry() {
+  const seen = new Map(); // normalleştirilmiş yol -> "file" | "dir" | "implicit"
+  const fold = (parts) => parts.map((segment) => segment.normalize("NFC").toLowerCase()).join("/");
+  return (segments, isDirectory) => {
+    for (let depth = 1; depth < segments.length; depth += 1) {
+      const parent = fold(segments.slice(0, depth));
+      if (seen.get(parent) === "file") fail("ZIP_DUPLICATE_ENTRY");
+      if (!seen.has(parent)) seen.set(parent, "implicit");
+    }
+    const key = fold(segments);
+    const previous = seen.get(key);
+    if (isDirectory) {
+      if (previous === "file" || previous === "dir") fail("ZIP_DUPLICATE_ENTRY");
+      seen.set(key, "dir");
+    } else {
+      if (previous) fail("ZIP_DUPLICATE_ENTRY");
+      seen.set(key, "file");
+    }
+  };
+}
+
+/** Hedef yolu `root` altında tutar (`path.resolve` sonrası kök önekini doğrular); dışına çıkan yol reddedilir. */
+export function insideRoot(root, segments) {
+  const target = path.resolve(root, ...segments);
+  if (target !== root && !target.startsWith(root + path.sep)) fail("ZIP_UNSAFE_PATH");
+  return target;
+}
+
 function findEndOfCentralDirectory(buffer) {
   const lowest = Math.max(0, buffer.length - EOCD_SIZE - 0xffff);
   for (let index = buffer.length - EOCD_SIZE; index >= lowest; index -= 1) {
@@ -123,6 +155,7 @@ export function parseZip(buffer, limits = DEFAULT_ZIP_LIMITS) {
   if (centralOffset + centralSize !== eocd || centralSize < totalEntries * CENTRAL_SIZE) fail("ZIP_INVALID");
 
   const entries = [];
+  const registerPath = createPathRegistry();
   let cursor = centralOffset;
   let expandedTotal = 0;
   for (let index = 0; index < totalEntries; index += 1) {
@@ -163,6 +196,7 @@ export function parseZip(buffer, limits = DEFAULT_ZIP_LIMITS) {
       if (expandedTotal > limits.maxExpandedBytes) fail("ZIP_EXPANDED_TOO_LARGE");
     }
 
+    registerPath(segments, isDirectory);
 
     // Yerel başlık: ad ve yöntem merkezi dizinle aynı olmalı; veri merkezi dizinden önce kalmalı.
     if (localOffset + LOCAL_SIZE > centralOffset || buffer.readUInt32LE(localOffset) !== SIG_LOCAL) fail("ZIP_INVALID");
@@ -229,6 +263,7 @@ export async function extractZip(buffer, destination, limits = DEFAULT_ZIP_LIMIT
   const budget = { remaining: limits.maxExpandedBytes };
   let files = 0;
   let expandedBytes = 0;
+  const resolveInside = (segments) => insideRoot(root, segments);
   await mkdir(root, { recursive: true, mode: 0o700 });
   for (const entry of entries) {
     const target = resolveInside(entry.segments);

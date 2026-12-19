@@ -1,3 +1,5 @@
+// Arşiv yükleme (ZIP, tar, tar.gz): arşiv güvenle açılır, tek commit'lik bir Git deposuna çevrilir ve API diskinde saklanır.
+// Dosya adları "zip-*" kalır; kaynak sağlayıcı `ZIP`, ortam değişkenleri `ZIP_UPLOAD_*`, uç nokta `/deployments/zip-uploads` (sözleşme sabit).
 // Coolify yalnız git URL'i klonlayabildiği için depo, API'nin /api/zip-source/git/<id> uç noktasından
 // (Basic parola = sunucu anahtarından türetilen HMAC) smart-HTTP ile sunulur.
 // Özellik ZIP_UPLOAD_ENABLED=true olmadıkça yeni yükleme/proje kabul etmez; var olan projelerin klonu çalışmaya devam eder.
@@ -11,6 +13,7 @@ import sql from "../config/db.js";
 import { blindIndex } from "../config/crypto.js";
 import { withUser } from "./db-context.js";
 import { DEFAULT_ZIP_LIMITS, extractZip, ZipError } from "./zip-archive.js";
+import { extractTar, isGzip, isTar } from "./tar-archive.js";
 
 const execFileAsync = promisify(execFile);
 const MIB = 1024 * 1024;
@@ -20,9 +23,30 @@ const MAX_BLOB_BYTES = MIB;
 
 /** Kullanıcıya dönen sabit Türkçe iletiler (panel kendi 5 dilli metnini kodla eşler). İç yol/ortam bilgisi taşımaz. */
 export const ZIP_MESSAGES = Object.freeze({
+  ZIP_UPLOAD_DISABLED: "Arşiv yükleme bu ortamda kapalı",
+  ZIP_UPLOAD_NOT_CONFIGURED: "Arşiv yükleme sunucuda yapılandırılmamış",
+  ZIP_INVALID: "Dosya geçerli bir ZIP, tar veya tar.gz arşivi değil",
+  ZIP_EMPTY: "Arşivde dağıtılacak dosya yok",
+  ZIP_TOO_LARGE: "Arşiv dosyası izin verilen boyutu aşıyor",
+  ZIP_TOO_MANY_FILES: "Arşivde izin verilenden fazla dosya var",
+  ZIP_EXPANDED_TOO_LARGE: "Arşiv açıldığında izin verilen toplam boyutu aşıyor",
+  ZIP_RATIO_TOO_HIGH: "Sıkıştırma oranı olağandışı yüksek; arşiv reddedildi",
   ZIP_ENCRYPTED: "Parolalı (şifreli) ZIP arşivleri desteklenmiyor",
+  ZIP_UNSUPPORTED: "Bu arşiv biçimi desteklenmiyor (zip64, çok parçalı, seyrek dosya veya desteklenmeyen sıkıştırma)",
+  ZIP_UNSAFE_PATH: "Arşivde güvenli olmayan bir dosya yolu var",
+  ZIP_FORBIDDEN_ENTRY: "Arşivde .git dizini bulunamaz",
+  ZIP_DUPLICATE_ENTRY: "Arşivde aynı yola düşen birden fazla girdi var",
+  ZIP_SYMLINK: "Arşivde sembolik veya sert bağlantı bulunamaz",
+  ZIP_SPECIAL_FILE: "Arşivde aygıt, fifo gibi özel dosya türü bulunamaz",
+  ZIP_CORRUPT: "Arşiv bozuk",
+  ZIP_UPLOAD_BUSY: "Devam eden bir yüklemeniz var; bitmesini bekleyin",
+  ZIP_UPLOAD_QUOTA: "Kullanılmamış arşiv yüklemeleriniz dolu; önce bir proje oluşturun",
+  ZIP_STORAGE_FULL: "Arşiv yükleme depolaması şu an dolu; daha sonra tekrar deneyin",
+  ZIP_UPLOAD_NOT_FOUND: "Arşiv yüklemesi bulunamadı veya süresi doldu",
+  ZIP_UPLOAD_USED: "Bu arşiv yüklemesi zaten bir projeye bağlı",
   ZIP_MANIFEST_INVALID: "package.json geçerli JSON değil",
   DEPLOYMENT_POLICY_BLOCKED: "Yüklenen içerik kullanım kurallarıyla uyuşmuyor; yayın engellendi",
+  ZIP_UPLOAD_FAILED: "Arşiv yüklemesi işlenemedi",
 });
 export const zipMessage = (code) => ZIP_MESSAGES[code] || ZIP_MESSAGES.ZIP_UPLOAD_FAILED;
 
@@ -36,11 +60,32 @@ export const uploadRoot = (env = process.env) => path.resolve(env.ZIP_UPLOAD_ROO
 const ttlHours = (env = process.env) => boundedInt(env.ZIP_UPLOAD_TTL_HOURS, 24, 1, 24 * 14);
 const maxTotalBytes = (env = process.env) => boundedInt(env.ZIP_UPLOAD_MAX_TOTAL_MB, 5000, 1, 1_000_000) * MIB;
 
+// Plan kademesi: ücretli etkin hizmeti (ya da yönetici hesabı) olan kullanıcı ortam sınırlarını kullanır; ücretsiz/armağan
+// hesaplar bu daha dar sınırların altında kalır (ortam sınırı daha düşükse o geçerlidir). Sunucu tarafında zorlanır.
+const FREE_TIER = Object.freeze({ archiveMb: 20, expandedMb: 100, entries: 2000, pending: 1 });
+
+export function zipUploadLimits(env = process.env, { paid = false } = {}) {
+  const envExpanded = boundedInt(env.ZIP_UPLOAD_MAX_EXPANDED_MB, 250, 1, 2048);
+  const envArchive = boundedInt(env.ZIP_UPLOAD_MAX_MB, 50, 1, 200);
+  const envEntries = boundedInt(env.ZIP_UPLOAD_MAX_ENTRIES, 5000, 1, 20_000);
+  const maxExpandedBytes = (paid ? envExpanded : Math.min(envExpanded, FREE_TIER.expandedMb)) * MIB;
   return {
     ...DEFAULT_ZIP_LIMITS,
+    maxArchiveBytes: (paid ? envArchive : Math.min(envArchive, FREE_TIER.archiveMb)) * MIB,
     maxExpandedBytes,
     maxFileBytes: Math.min(DEFAULT_ZIP_LIMITS.maxFileBytes, maxExpandedBytes),
+    maxEntries: paid ? envEntries : Math.min(envEntries, FREE_TIER.entries),
   };
+}
+const maxPending = (env = process.env, { paid = false } = {}) => {
+  const configured = boundedInt(env.ZIP_UPLOAD_MAX_PENDING_PER_USER, 3, 1, 20);
+  return paid ? configured : Math.min(configured, FREE_TIER.pending);
+};
+
+/** Kullanıcının kademesi: yönetici ya da ücretli etkin hizmeti olan hesap `paid`. Veritabanı hatasında dar kademeye düşer. */
+export async function hasPaidTier(user, store = databaseStore) {
+  if (user?.role === "admin") return true;
+  try { return await store.paid(user.id); } catch { return false; }
 }
 
 /** Coolify'ın erişeceği genel API adresi (Gitea klon vekiliyle aynı kaynaklar). */
@@ -48,12 +93,15 @@ export const cloneBase = (env = process.env) =>
   env.ZIP_CLONE_API_URL || env.GITEA_CLONE_API_URL || env.GITEA_CALLBACK_URL || env.GITEA_DEPLOY_WEBHOOK_URL || env.CONNECTOR_PUBLIC_API_URL || "";
 
 /** Panel yalnız bu değer true iken ZIP seçeneğini gösterir. */
+export function capabilities(env = process.env, { paid = false } = {}) {
+  const limits = zipUploadLimits(env, { paid });
   const enabled = isEnabled(env) && Boolean(cloneBase(env));
   return {
     enabled,
     ...(enabled ? {
       maxUploadBytes: limits.maxArchiveBytes, maxExpandedBytes: limits.maxExpandedBytes, maxFiles: limits.maxEntries,
       maxFileBytes: limits.maxFileBytes, maxDepth: limits.maxDepth, maxRatio: limits.maxRatio, ttlHours: ttlHours(env),
+      formats: ["zip", "tar", "tar.gz"], tier: paid ? "paid" : "free",
     } : {}),
   };
 }
@@ -119,6 +167,7 @@ async function buildRepository(treeDir, repoDir, home) {
   // git, özel yol kurallarını (core.protectNTFS: `.git.`, `GIT~1` vb.) burada uygular; reddedilen yol 422 olur.
   await git(["-C", treeDir, "add", "-A", "-f"], { cwd: home, home }).catch(() => { throw new ZipError("ZIP_UNSAFE_PATH", 422); });
   await git(["-C", treeDir, "-c", "user.name=DeployVera", "-c", "user.email=zip@deployvera.invalid", "-c", "commit.gpgsign=false",
+    "commit", "-q", "--no-verify", "-m", "Arşiv yüklemesi"], { cwd: home, home });
   await git(["clone", "-q", "--bare", "--no-hardlinks", "--template=", treeDir, repoDir], { cwd: home, home });
   await git(["-C", repoDir, "repack", "-a", "-d", "-q"], { cwd: home, home });
   const { stdout } = await git(["-C", repoDir, "rev-parse", "HEAD"], { cwd: home, home });
@@ -173,6 +222,10 @@ async function scanForRisk(userId, repoDir) {
 
 /** Veritabanı erişimi (testlerde değiştirilir). `pending`: kullanıcının bağlanmamış yüklemeleri; `stored`: tüm yüklemelerin disk boyutu. */
 const databaseStore = {
+  async paid(userId) {
+    const [row] = await withUser(userId, (tx) => tx`SELECT EXISTS (SELECT 1 FROM services WHERE status IN ('ACTIVE', 'PROVISIONING') AND unit_price > 0 AND NOT is_trial) AS paid`);
+    return row?.paid === true;
+  },
   async usage(userId) {
     const [{ pending }] = await withUser(userId, (tx) => tx`SELECT count(*)::int AS pending FROM zip_uploads WHERE attached_at IS NULL`);
     const [{ stored }] = await sql`SELECT zip_uploads_stored_bytes() AS stored`;
@@ -184,14 +237,27 @@ const databaseStore = {
   `),
 };
 
+async function assertCapacity(userId, env, store, tier) {
   const { pending, stored } = await store.usage(userId);
+  if (pending >= maxPending(env, tier)) throw new ZipError("ZIP_UPLOAD_QUOTA", 429);
   if (stored >= maxTotalBytes(env)) throw new ZipError("ZIP_STORAGE_FULL", 503);
 }
 
+/** İlk baytlara bakarak biçimi seçer: gzip -> tar.gz, "ustar" -> tar; diğer her şey ZIP okuyucusuna gider (o reddeder). */
+export const detectFormat = (archive) => (isGzip(archive) ? "tar.gz" : isTar(archive) ? "tar" : "zip");
+const extractArchive = (archive, destination, limits, tempFile) =>
+  detectFormat(archive) === "zip" ? extractZip(archive, destination, limits) : extractTar(archive, destination, limits, tempFile);
+
 /**
+ * Bellekteki arşivi (ZIP, tar, tar.gz) işler: güvenli aç -> tek commit'lik depo -> risk taraması -> kayıt. Başarısızlıkta diskte hiçbir şey kalmaz.
+ * `paid`: plan kademesi (varsayılan ücretsiz = dar sınırlar, unutulursa güvenli tarafta kalır); index.js her istekte `hasPaidTier` ile verir.
  * Dönüş: { id, repoUrl, branch, fileCount, expandedBytes, uploadBytes }.
  */
+export async function createUpload(userId, archive, { env = process.env, scan = scanForRisk, store = databaseStore, paid = false } = {}) {
   requireEnabled(env);
+  const tier = { paid };
+  const limits = zipUploadLimits(env, tier);
+  if (archive.length > limits.maxArchiveBytes) throw new ZipError("ZIP_TOO_LARGE", 413);
   const id = crypto.randomUUID();
   const root = uploadRoot(env);
   const work = path.join(root, ".tmp", id);
@@ -199,6 +265,8 @@ const databaseStore = {
   let installed = false;
   await mkdir(work, { recursive: true, mode: 0o700 });
   try {
+    await assertCapacity(userId, env, store, tier);
+    const { files, expandedBytes } = await extractArchive(archive, path.join(work, "tree"), limits, path.join(work, "tree.tar"));
     const repoDir = path.join(work, "repo.git");
     const commitSha = await buildRepository(path.join(work, "tree"), repoDir, work);
     await rm(path.join(work, "tree"), { recursive: true, force: true });
