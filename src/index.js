@@ -78,6 +78,7 @@ import redisClient from "./config/redis.js";
 import { paymentGuard, onPaymentFailed, onSignup, freePlanGuard } from "./lib/abuse-signals/wiring.js";
 import { Router } from "express";
 import { reqBody } from "./middlewares/auth.js";
+import { parseUiFeedback } from "./lib/ui-feedback.js";
 import {
   encrypt,
   decrypt,
@@ -2154,11 +2155,9 @@ router.get("/mfa", requireAuth, async (req, res) => {
   try {
     res.json({ status: "ok", ...(await mfa.getState(req.user.id)) });
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-/** Kurulum: anahtar ve QR adresi üretir. Henüz etkin değil. */
   try {
   } catch (error) {
   }
@@ -5311,9 +5310,23 @@ router.post("/feedback/dismiss", requireAuth, async (req, res) => {
   }
 });
 
+// Harman -> eski görünüm geçişi: isteğe bağlı neden/not (db/249). Panel gönderim hatasını yutar; geçiş engellenmez.
+const uiFeedbackLimiter = rateLimit({ name: "ui-feedback", max: 10, windowSeconds: 3600, keyFrom: (req) => req.user.id });
+router.post("/ui-feedback", requireAuth, uiFeedbackLimiter, async (req, res) => {
+  const feedback = parseUiFeedback(req.body);
+  if (!feedback) return res.status(400).json({ status: "Invalid feedback", code: "INVALID_UI_FEEDBACK" });
+  try {
+    await withUser(req.user.id, (tx) => tx`
+      INSERT INTO ui_feedback (user_id, kind, reasons, note)
+      VALUES (${req.user.id}, ${feedback.kind}, ${sql.array(feedback.reasons)}::text[], ${feedback.note})
+    `);
+    return res.sendStatus(204);
   } catch (error) {
+    console.error("[ui-feedback] kaydedilemedi:", error.message);
+    return res.status(500).json({ status: "Failed to save feedback", code: "UI_FEEDBACK_SAVE_FAILED" });
   }
 });
+
 
 // GlitchTip: tüm rotalardan sonra, aşağıdaki hata ara katmanından önce (DSN yoksa no-op).
 attachExpressErrorHandler(app);
