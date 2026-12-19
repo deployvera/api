@@ -2160,6 +2160,7 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
   }
 });
 
+/** Hesap ayarlarındaki 2FA durumu. */
   try {
   } catch (error) {
   }
@@ -2190,37 +2191,47 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
   }
 });
 
-
-
-
+  try {
   } catch (error) {
   }
 });
+
+  try {
+  } catch (error) {
+  }
+});
+
+}
+
+  }
+}
+
+  try {
+  } catch (error) {
+  }
+}
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  }
+});
+
+
+
+
 
     }
-  }
-});
-
-});
-
-  }
-
-router.post(
-  async (req, res) => {
-    try {
-      }
 
 
-      });
-    } catch (error) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
-    }
-  },
-);
-
-
-    }
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -2583,6 +2594,8 @@ router.post("/services", requireAuth, requirePrivilegedAccountUnlock, serviceOrd
       });
     }
     if (error instanceof OrderError) {
+      // Bekleyen sipariş: 409 + mevcut faturanın özeti; panel kullanıcıyı onun ödeme ekranına götürür.
+      if (error.code === "OPEN_ORDER_EXISTS") return res.status(409).json({ status: error.message, code: error.code, order: error.details });
       return res.status(400).json({ status: error.message, code: error.code });
     }
     console.error("[order] sipariş oluşturulamadı:", error);

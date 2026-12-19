@@ -131,8 +131,11 @@ function periodEnd(cycle, from = new Date()) {
 }
 
 export class OrderError extends Error {
+  constructor(code, message, details = null) {
     super(message);
     this.code = code;
+    // OPEN_ORDER_EXISTS: ödemesi bekleyen mevcut siparişin özeti (panel ödeme ekranına yönlendirir).
+    if (details) this.details = details;
   }
 }
 
@@ -193,6 +196,26 @@ export async function createService(
   const active = false;
 
   const rows = await withUser(userId, async (tx) => {
+    // Art arda sipariş: ödenmemiş bir ilk siparişi varsa yenisi açılmaz, mevcut faturaya yönlendirilir.
+    // Kullanıcı başına kilit, eşzamanlı iki isteğin ikisini de geçirmesini önler. Yönetici (ücretsiz) hizmeti muaf.
+    if (!complimentary) {
+      await tx`SELECT pg_advisory_xact_lock(hashtext(${"open-order:" + userId}))`;
+      const [open] = await tx`
+        SELECT s.id AS service_id, s.plan_id, s.billing_cycle, i.id AS invoice_id, i.number AS invoice_number
+        FROM services s LEFT JOIN invoices i ON i.service_id = s.id AND i.status = 'UNPAID' AND i.billing_kind = 'INITIAL' AND i.total > 0
+        WHERE s.status = 'PENDING' AND NOT s.is_trial
+          AND (i.id IS NOT NULL OR s.created_at > NOW() - INTERVAL '2 minutes') -- faturası henüz kesilmemiş yeni sipariş de sayılır (eşzamanlı istek)
+        ORDER BY s.created_at DESC LIMIT 1`;
+      if (open) {
+        throw new OrderError("OPEN_ORDER_EXISTS", "Ödemesi bekleyen bir siparişiniz var; önce onu ödeyin ya da iptal edin", {
+          serviceId: open.service_id,
+          planId: open.plan_id,
+          billingCycle: open.billing_cycle,
+          invoiceId: open.invoice_id,
+          invoiceNumber: open.invoice_number,
+        });
+      }
+    }
     const discountPercent = complimentary
       ? 0
       : Number((await tx`SELECT claim_founder_discount(${userId}) AS percent`)[0]?.percent ?? 0);
