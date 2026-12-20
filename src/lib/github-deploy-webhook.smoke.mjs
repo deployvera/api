@@ -67,9 +67,17 @@ assert.equal(
   pushCoordinates({ deleted: true, ref: "refs/heads/main", repository: { full_name: "owner/repo" }, installation: { id: 1 } }),
   null,
 );
+// Depo webhook'u (installation yok): koordinat döner, installationId boş; index.js boşken müşteri dağıtımını atlar.
+const repoWebhookPush = pushCoordinates({ ref: "refs/heads/main", repository: { full_name: "owner/repo" } });
+assert.deepEqual(repoWebhookPush, { fullName: "owner/repo", branch: "main", installationId: "" });
+assert.equal(Boolean(repoWebhookPush.installationId), false);
+// Geçersiz installation id hâlâ reddedilir; silinen ve tag push'ları installation'sız da yok sayılır.
 assert.equal(
+  pushCoordinates({ ref: "refs/heads/main", repository: { full_name: "owner/repo" }, installation: { id: "abc" } }),
   null,
 );
+assert.equal(pushCoordinates({ deleted: true, ref: "refs/heads/main", repository: { full_name: "owner/repo" } }), null);
+assert.equal(pushCoordinates({ ref: "refs/tags/v1", repository: { full_name: "owner/repo" } }), null);
 
 const infrastructure = { "example-org/host-api": "fake00000000000000000002" };
 assert.deepEqual(

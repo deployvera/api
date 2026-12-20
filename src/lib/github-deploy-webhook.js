@@ -69,7 +69,9 @@ export function pushCoordinates(payload) {
 
   const fullName = String(payload.repository?.full_name || "");
   if (!/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(fullName)) return null;
+  // Yalnız GitHub App webhook'ları installation taşır; depo webhook'larında boş kalır.
   const installationId = String(payload.installation?.id ?? "");
+  if (installationId && !/^[1-9][0-9]*$/.test(installationId)) return null;
 
   const branch = payload.ref.slice("refs/heads/".length);
   if (

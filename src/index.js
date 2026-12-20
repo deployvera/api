@@ -1066,10 +1066,17 @@ router.post("/webhooks/github/deploy", githubDeployWebhookLimiter, async (req, r
   }
 
   try {
+    // Installation'sız (depo webhook'u) push müşteri dağıtımı tetikleyemez; yalnız altyapı hedefleri.
+    const result = push.installationId
+      ? await deployGitHubPush({ ...push, commit: payload.after, deliveryId })
+      : { matched: 0, queued: 0, duplicates: 0, denied: 0, failed: 0 };
     const infrastructureTargets = result.matched === 0
       ? configuredInfrastructureTargetsForPush(push, pushChangedFiles(payload))
       : [];
     for (const infrastructureTarget of infrastructureTargets) {
+      // Coolify kendi webhook'uyla aynı commit'i zaten kuyruğa aldıysa ikinci build açma.
+      const history = await listApplicationDeployments(infrastructureTarget).catch(() => null);
+      if (history && deploymentHistoryContainsCommit(history, payload.after)) { result.duplicates += 1; continue; }
       const key = `github:deploy-delivery:${deliveryId}:infrastructure:${infrastructureTarget}`;
       const accepted = await redisClient.set(key, "processing", { NX: true, EX: 300 });
       if (accepted !== "OK") { result.duplicates += 1; continue; }
