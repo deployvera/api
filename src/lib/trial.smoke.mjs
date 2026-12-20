@@ -40,6 +40,7 @@ const makeUser = async (emailLocal) => {
   return { id, email };
 };
 
+let originalTrialDays = null;
 try {
   // --- kanonikleştirme -----------------------------------------------------
   assert.equal(canonicalizeEmail("Ada.Lovelace+trial@GMAIL.com"), "adalovelace@gmail.com");
@@ -54,7 +55,18 @@ try {
   assert.equal(isDisposableEmail("test@ornek-sirket.com"), false);
   console.log("✓ bilinen geçici e-posta alan adları tanınıyor");
 
+  // db/254: yeni siparişlere deneme kapalı. Mevcut deneme hizmetlerinin yollarını
+  // sınamak için plana testin süresince geçici olarak 14 gün yazılır (finally'de geri alınır).
   const [campaignPlan] = await owner`SELECT trial_days FROM plans WHERE id = ${TRIAL_PLAN}`;
+  assert.equal(campaignPlan.trial_days, null, "Studio yeni siparişlere deneme sunmamalı");
+  const closedUser = await makeUser("closed");
+  await assert.rejects(
+    () => createTrialService(closedUser.id, closedUser.email, { planId: TRIAL_PLAN, risk: risk("closed") }),
+    (error) => error instanceof TrialError && error.code === "PLAN_NOT_TRIAL_ELIGIBLE",
+  );
+  originalTrialDays = campaignPlan.trial_days;
+  await owner`UPDATE plans SET trial_days = 14 WHERE id = ${TRIAL_PLAN}`;
+  console.log("✓ yeni siparişe deneme kapalı; mevcut deneme yolları için plan geçici olarak açıldı");
 
   assert.equal(
     trialRiskContext({ ip: "2001:db8::1", userAgent: "smoke" }).networkFingerprint,
@@ -197,6 +209,7 @@ try {
   assert.equal(paidService.is_trial, false, "ödeme sonrası artık deneme sayılmamalı");
   console.log("✓ deneme faturası ödenince is_trial=false'a düşüyor");
 } finally {
+  await owner`UPDATE plans SET trial_days = ${originalTrialDays} WHERE id = ${TRIAL_PLAN}`;
   // Faturalar/ödemeler kullanıcıya RESTRICT ile bağlı (bkz. db/011_invoices.sql)
   // — bilinçli bir güvenlik: mali kayıtlar hesap silinince sessizce kaybolmaz.
   // Test temizliği bu yüzden önce ödeme/fatura, sonra kullanıcı sırasıyla gider.

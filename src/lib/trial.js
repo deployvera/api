@@ -5,6 +5,8 @@ import { isDisposableDomain } from "../config/disposable-domains.js";
 import crypto from "node:crypto";
 import net from "node:net";
 
+// Ürün kararı: yeni siparişlere deneme sunulmaz (db/254 trial_days = NULL). Mevcut deneme hizmetleri
+// bitene kadar sürer; bu dosyadaki yol yalnız plana yeniden trial_days = 14 yazılırsa deneme açar.
 // DB'deki trial_days katalog sunumu için kullanılır; bu sabit, bir yönetici
 // yanlışlıkla başka plana süre yazsa bile API'nin deneme açmamasını sağlar.
 export const TRIAL_PLAN_ID = "container-basic";
@@ -119,6 +121,7 @@ export async function createTrialService(
   if (plan.id !== TRIAL_PLAN_ID || Number(plan.trial_days) !== 14) {
     throw new TrialError(
       "PLAN_NOT_TRIAL_ELIGIBLE",
+      "Yeni siparişler için ücretsiz deneme artık sunulmuyor",
     );
   }
   if (isDisposableEmail(userEmail)) {
