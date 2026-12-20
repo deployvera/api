@@ -39,6 +39,7 @@ try {
   // site_page_group Postgres'te de aynı sonucu verir (uygulama rolü çalıştırabilir).
   const pageGroup = async (path) => (await app`SELECT site_page_group(${path}) AS g`)[0].g;
   for (const [path, expected] of [["/", "home"], ["/tr/", "home"], ["/Register", "signup"], ["/pricing/", "pricing"], ["/tr/blog/bir-yazi", "blog"], ["/docs/tr/quickstart", "docs"],
+    ["/netlify-alternative", "guides"], ["/zeabur-alternative", "guides"], ["/tr/guven", "company"], ["/tr/acik-kaynak", "company"], ["/en/open-source/my-icons", "company"], ["/en/open-source/a/b", null], ["/legal/terms-of-service", "legal"], ["/clientarea/deployments/new", "account"], ["/unsubscribe", "email_links"],
     ["/.env", null], ["/.git/HEAD", null], ["/actuator/heapdump", null], ["/assets/js/auth.js", null], ["/wp-login.php", null], ["/blog/a.php", null], ["", null], [null, null]])
     assert.equal(await pageGroup(path), expected, String(path));
 
