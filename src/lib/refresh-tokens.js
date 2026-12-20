@@ -53,6 +53,7 @@ const toUser = (id, row) => ({
 });
 
 import { clientIp } from "./rate-limit.js";
+import { legacyTokenAcceptable } from "./cookies.js";
 
 /** İstek üstbilgilerinden cihaz bilgisi — oturum listesinde gösterilir. */
 export function deviceInfoFrom(req) {
@@ -244,4 +245,22 @@ export async function revokeSessionById(userId, sessionId) {
     RETURNING id
   `);
   return rows.length > 0;
+}
+
+/**
+ * Eski adlı (`deployvera_refresh`) çerezle gelen jeton kabul edilebilir mi?
+ * Jetonun açılış anı satırda ayrı dönmediği için `expires_at − ömür` ile
+ * türetilir (ömür env ile sonradan değişirse küçük sapma olur; bu da
+ * yalnız birkaç saatlik fark demektir).
+ */
+export async function legacyCookieSessionAcceptable(rawToken, nowMs = Date.now()) {
+  if (!rawToken) return false;
+  const [row] = await sql`SELECT * FROM auth_refresh_lookup(${hashToken(rawToken)})`;
+  if (!row) return false;
+  const createdAtMs = new Date(row.expires_at).getTime() - ttlFor(row.remembered) * 1000;
+  return legacyTokenAcceptable({
+    createdAtMs,
+    maxTtlSeconds: Math.max(REMEMBER_TTL_SECONDS, SESSION_TTL_SECONDS),
+    nowMs,
+  });
 }

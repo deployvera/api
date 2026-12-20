@@ -47,6 +47,7 @@ for (const first of ['router.post("/register"', 'router.post("/verify-otp"', 'ro
 assert.equal((index.match(/auth_register\(/g) ?? []).length, 1, "kullanıcı oluşturan tek giriş noktası /register");
 assert.equal((index.match(/INSERT INTO users/g) ?? []).length, 0, "index.js doğrudan kullanıcı eklemez");
 // Gitea/GitHub/GitLab OAuth: yalnız oturumdaki mevcut kullanıcıya bağlar, kullanıcı oluşturmaz.
+assert.match(index, /router\.get\("\/gitea\/callback"[\s\S]{0,300}activeSessionUser\(\(await refreshTokenFromCookie\(req\)\)\.token\)[\s\S]{0,200}if \(!sessionUserId/);
 ok("lock precedes limiters; no escape flag; OAuth callbacks only link existing sessions");
 
 // 3) Zorunlu şifre değişimi: geçici şifre must_change_password=true, giriş oturum açmadan değişim jetonu döner,

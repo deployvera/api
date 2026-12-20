@@ -109,6 +109,10 @@ const cookieResponse = {
 };
 
 setRefreshCookie(cookieResponse, "refresh-token", { remembered: true, ttlSeconds: 60 });
+// `__Host-` çerezi Path=/ ister; COOKIE_PATH yalnız eski adlı çerezin silinmesinde kullanılır.
+assert.equal(cookie.name, "__Host-deployvera_refresh");
+assert.equal(cookie.options.path, "/");
+assert.equal(cleared.find((c) => c.name === "deployvera_refresh" && !c.options.domain).options.path, "/backend/api");
 assert.equal(cookie.options.secure, true);
 assert.equal(cookie.options.httpOnly, true);
 assert.equal(cookie.options.domain, undefined);

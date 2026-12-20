@@ -110,12 +110,14 @@ import {
   listSessions,
   revokeSessionById,
   activeSessionUser,
+  legacyCookieSessionAcceptable,
   deviceInfoFrom,
   REFRESH_OUTCOME,
 } from "./lib/refresh-tokens.js";
 import {
   setRefreshCookie,
   clearRefreshCookie,
+  readRefreshCookie,
 } from "./lib/cookies.js";
 
 import { runExclusiveTick } from "./lib/tick-lock.js";
@@ -1919,6 +1921,19 @@ async function issueTailnetSession(req, res) {
   return res.json({ status: "Refreshed", token, expiresInSeconds, remembered: false, user: publicUser(user) });
 }
 
+/**
+ * Refresh çerezinden jeton: eski adlı çerez yalnız geçiş penceresinde ve
+ * pencereden önce açılmış oturum için kabul edilir (bkz. cookies.js).
+ */
+async function refreshTokenFromCookie(req) {
+  const cookie = readRefreshCookie(req);
+  if (cookie.rejected) return { token: null, rejected: true };
+  if (cookie.legacy && !(await legacyCookieSessionAcceptable(cookie.token))) {
+    return { token: null, rejected: true };
+  }
+  return { token: cookie.token, rejected: false };
+}
+
 router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
   if (req.tailnet) {
     try {
@@ -1928,6 +1943,12 @@ router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
       return res.status(503).json({ status: "Authentication temporarily unavailable", code: "AUTH_UNAVAILABLE" });
     }
   }
+  const cookie = await refreshTokenFromCookie(req);
+  if (cookie.rejected) {
+    clearRefreshCookie(res);
+    return res.status(401).json({ status: "Invalid or expired refresh token", code: "INVALID_REFRESH" });
+  }
+  const refreshToken = cookie.token || req.body?.refreshToken;
 
   if (!refreshToken) {
     return res.status(401).json({ status: "Missing refresh token", code: "NO_REFRESH" });
@@ -2011,6 +2032,7 @@ router.post("/refresh-token", refreshIpLimiter, async (req, res) => {
 router.post("/logout", async (req, res) => {
   let sessionUserId = null;
   try {
+    sessionUserId = await endSession(readRefreshCookie(req).token || req.body?.refreshToken);
   } catch (error) {
     // Çıkış hiçbir koşulda hata dönmemeli: istemci zaten oturumu atıyor.
     console.warn(`[auth] çıkışta hata: ${error.message}`);
@@ -2143,12 +2165,6 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
     const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
     if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
 
-    // Parola adımı ile kod adımı arasında hesap askıya alınmış olabilir.
-    if (account.status !== "ACTIVE") {
-      return res.status(400).json({ status: "User is not active", code: account.status });
-    }
-
-    const policy = await passwordPolicy(account.id);
 
   } catch (error) {
       return res.status(400).json({ status: error.message, code: error.code });
@@ -2188,23 +2204,23 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
   }
 });
 
-
-  try {
-
-
-  } catch (error) {
-    }
-  }
-});
-
   try {
   } catch (error) {
   }
 });
 
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
 });
 
+});
 
+}
+
+  }
+}
 
 router.post(
   async (req, res) => {
@@ -3666,6 +3682,7 @@ router.post("/github/connect", requireAuth, requirePrivilegedAccountUnlock, gith
 
 router.get("/github/callback", githubCallbackLimiter, async (req, res) => {
   try {
+    const sessionUserId = await activeSessionUser((await refreshTokenFromCookie(req)).token);
     const userId = await github.completeOAuth(req.query.code, req.query.state, sessionUserId);
     void recordMarketingEvent(userId, "github_connected");
     recordServerJourney(userId, "source_connection");
@@ -3717,6 +3734,7 @@ router.post("/gitlab/connect", requireAuth, requirePrivilegedAccountUnlock, gitl
 
 router.get("/gitlab/callback", gitlabCallbackLimiter, async (req, res) => {
   try {
+    const sessionUserId = await activeSessionUser((await refreshTokenFromCookie(req)).token);
     const userId = await gitlab.completeOAuth(req.query.code, req.query.state, sessionUserId);
     recordServerJourney(userId, "source_connection");
     res.redirect(303, gitlabPanelRedirect("connected"));
@@ -3790,6 +3808,7 @@ router.post("/gitea/token", requireAuth, requireGiteaConnector, giteaConnectLimi
 
 router.get("/gitea/callback", giteaCallbackLimiter, async (req, res) => {
   try {
+    const sessionUserId = await activeSessionUser((await refreshTokenFromCookie(req)).token);
     if (!sessionUserId || !giteaOAuth.isConfigured()) throw new giteaOAuth.GiteaOAuthError("GITEA_NOT_CONFIGURED");
     const userId = await giteaOAuth.completeOAuth(req.query.code, req.query.state, sessionUserId);
     void recordMarketingEvent(userId, "gitea_connected");
