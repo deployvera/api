@@ -1,3 +1,4 @@
+FROM node:24.24.0-alpine AS dependencies-env
 WORKDIR /app
 COPY package.json package-lock.json ./
 # Güvenlik kapısı: izinsiz kritik/yüksek üretim açığı varsa build burada durur ve Coolify çalışan önceki sürümü olduğu gibi bırakır
@@ -7,6 +8,7 @@ COPY security ./security
 RUN node scripts/security/audit-gate.mjs --mode=build
 RUN --mount=type=cache,id=deployvera-api-npm,target=/root/.npm,sharing=locked npm ci --omit=dev
 
+FROM node:24.24.0-alpine
 # migrate-remote.mjs migration dosyalarını gerçek psql ile uyguluyor —
 # bkz. scripts/migrate-remote.mjs'teki not (postgres.js'in unsafe()'i
 # çok ifadeli/dolar-tırnaklı SQL dosyalarında yanlış hata veriyordu).
