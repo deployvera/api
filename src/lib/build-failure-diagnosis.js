@@ -19,8 +19,11 @@ export function buildFailureDiagnosis(raw) {
     ["disk", /\bENOSPC\b|no space left on device/i],
     ["permissions", /\bEACCES\b|\bEPERM\b|\bEROFS\b|Read-only file system|cannot create .*: Permission denied/i],
     ["source_transfer", /RPC failed|curl \d+ .*transfer closed|early EOF|fetch-pack: invalid index-pack output|unexpected disconnect while reading sideband packet|connection (?:reset|timed out).*git|unable to read data from the transport connection/i],
+    // Eski Node nedeniyle yerel bağlantı (rolldown/swc) yüklenemedi: kök neden Node sürümü, paket değil.
+    ["node_version", /EBADENGINE[\s\S]*?(?:Cannot find native binding|Cannot find module ['"]@(?:rolldown|rollup)\/|Failed to load SWC)|require\(\) of ES Module[\s\S]{0,200}not supported/i],
     ["native_dependency", /Cannot find native binding|Cannot find module ['"]@(?:rolldown|rollup)\/(?:binding|rollup)-|Failed to load SWC binary/i],
     ["missing_start", /Missing script:\s*["']?start|No start command (?:could be )?found|(?:ba|da|z|k)?sh: -c: (?:option )?requires an argument|exec: "": executable file not found|exec: no command specified|OCI runtime .*exec: ""/i],
+    ["node_version", /\brequires?\b[^\n]{0,80}\bNode\.js|Node\.js v\d+\.\d+\.\d+ is not supported|Unsupported engine|EBADENGINE|\bnode\b[^\n]{0,40}\bversion\b[^\n]{0,40}(?:not supported|unsupported)/i],
     ["memory", /JavaScript heap out of memory|Allocation failed.*heap|(?:exit|exited|exit code)\s*:?\s*137\b|OOMKilled|\bKilled\b|out of memory/i],
     ["source_access", /Authentication failed|Permission denied \(publickey\)|Repository not found|could not read Username|fatal:.*(?:unable to access|could not read)/i],
     ["dependencies", /npm (?:ERR!|error) code (?:ERESOLVE|ETARGET|EINTEGRITY|ELOCKVERIFY)|npm ci.*(?:only install|in sync)|ERR_PNPM_OUTDATED_LOCKFILE|frozen.lockfile.*(?:fail|outdated)/i],
@@ -31,6 +34,8 @@ export function buildFailureDiagnosis(raw) {
     ["configuration", /expected string, received undefined|Ge[çc]ersiz ortam yap[ıi]land[ıi]rmas[ıi]|\b[A-Z][A-Z0-9_]{2,} (?:tan[ıi]ml[ıi] de[ğg]il|is not (?:set|defined)|is required|must be (?:set|defined|provided))\b/],
     // Dockerfile CMD/ENTRYPOINT geçersiz JSON dizi: kabuk "[sh," gibi bir komut arar (exit 127).
     ["missing_start", /\/bin\/(?:ba)?sh: (?:\d+: )?\[[^\s\]]*: not found/],
+    ["missing_module", /(?:sh|bash): (?:line \d+: )?(?:\d+: )?[\w@./-]{1,60}: (?:command )?not found[\s\S]{0,400}exit code: 127\b/i],
+    ["dependencies", /error: externally-managed-environment/],
     ["missing_module", /Cannot find module|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ModuleNotFoundError: No module named|\bCLI not found\b|: command not found\b/i],
     ["compile", /\b(?:IndentationError|TabError): /],
     ["compile", /Type error:|error TS\d+|Failed to compile|Module not found:|Could not resolve|SyntaxError:|Build failed with \d+ error/i],

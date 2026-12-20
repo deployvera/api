@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { dependencyPatchResult, evaluateBlankPortEnv, evaluateBuildPreflight, evaluateLearnedFixes, evaluateRepeatFailure, missingEnvNamesFromLog, preflightSummary } from "./build-preflight.js";
+import { noteKey, revertNote, revertedKey, trialKey, trialRecord, TRIAL_TTL_SECONDS } from "./build-envfix-trial.js";
 import { ENV_PORT_KEYS } from "./repository-port.js";
 
 const STORE_TTL_SECONDS = 14 * 24 * 60 * 60;
@@ -77,9 +78,14 @@ async function repeatFindings({ uuid, io, currentSha, envKeys, fingerprint, prev
     if (typeof logs === "string") { try { entries = JSON.parse(logs); } catch { /* düz metin */ } }
     const text = Array.isArray(entries) ? entries.map((entry) => entry?.output || "").join("\n") : String(logs || "");
     // Kod dışı, bilinen neden: ayar düzeltilir; "aynı hata tekrar eder" uyarısı yerine düzeltme gösterilir.
+    const learned = evaluateLearnedFixes({ logText: text, settings, envKeys });
+    if (learned.some((item) => item.severity === "fix")) return learned;
     const unchanged = Boolean(previous?.fingerprint && previous.fingerprint === fingerprint
       && Date.parse(previous.checkedAt || 0) <= Date.parse(latest.created_at || 0) + 60_000);
+    // Elle düzeltilecek bilinen neden (ör. Dockerfile'da kilit dosyası): kesin çözüm uyarısı, tekrar-hata kuralının yanında gösterilir.
+    return [...learned, ...evaluateRepeatFailure({
       latest, diagnosisCode: await io.diagnose(logs), missingEnv: missingEnvNamesFromLog(text), currentSha, envKeys, unchanged,
+    })];
   } catch { return []; }
 }
 
@@ -120,6 +126,12 @@ export function loopbackConnectionKeys(envs) {
     patchApplication: coolify.patchApplicationFields,
     // Derleme zamanı değişkeni: Coolify yapılandırma farkı görür ve aynı commit'i yeniden DERLER (yamalı imajı yeniden kullanmaz).
     setBuildEnv: (uuid, key, value) => coolify.setEnv(uuid, key, value, { is_buildtime: true, is_runtime: false, is_literal: true }),
+    // Değer korunur, yalnız "derleme zamanı" bayrağı kapanır (ör. NODE_ENV=production devDependencies'i kurdurmasın).
+    setRuntimeEnv: (uuid, key, value) => coolify.setEnv(uuid, key, value, { is_buildtime: false, is_runtime: true }),
+    // Nixpacks->Railpack denemesi kaydı (build-envfix-trial.js).
+    recordTrial: async (uuid, record) => { const { default: redisClient } = await import("../config/redis.js"); await redisClient.set(trialKey(uuid), JSON.stringify(record), { EX: TRIAL_TTL_SECONDS }); },
+    trialReverted: async (uuid) => { const { default: redisClient } = await import("../config/redis.js"); return Boolean(await redisClient.get(revertedKey(uuid))); },
+    takeRevertNote: async (uuid) => { const { default: redisClient } = await import("../config/redis.js"); return Boolean(await redisClient.getDel(noteKey(uuid))); },
     recordPort: async (userId, deploymentId, port) => {
       const { withUser } = await import("./db-context.js");
       await withUser(userId, (tx) => tx`UPDATE deployments SET port = ${port}, updated_at = NOW() WHERE id = ${deploymentId}`);
@@ -146,6 +158,10 @@ const FIX_BODY = {
   buildCommand: (to) => ({ build_command: to }),
 };
 // Uygulama ayarı değil, Coolify yamasının okuduğu proje anahtarı (os-package-update.py).
+const FIX_ENV = {
+  dependencyPatch: (to) => ["DEPLOYVERA_DEPENDENCY_PATCH", to === "off" ? "0" : "1"],
+  env: (to, fix) => [fix.key, String(to)],
+};
 
 /**
  * @param {object} params
@@ -185,13 +201,27 @@ export async function runBuildPreflight({ uuid, application, deployment, source 
     result.findings.push(...await repeatFindings({ uuid, io, currentSha, envKeys: facts.envKeys, fingerprint, previous, settings }));
     result.blocked = result.findings.some((item) => item.severity === "block");
 
+    // Geri alınmış Railpack denemesi 7 gün tekrarlanmaz; kullanıcıya ne olduğu söylenir.
+    if (await io.trialReverted?.(uuid).catch(() => false)) {
+      for (const item of result.findings) if (item.severity === "fix" && item.fix?.env) item.severity = "warn";
+    }
+    if (await io.takeRevertNote?.(uuid).catch(() => false)) result.findings.push(revertNote());
     const applied = [];
     if (preflightAutofixEnabled(env)) {
       for (const item of result.findings.filter((entry) => entry.severity === "fix")) {
         const body = FIX_BODY[item.fix.field]?.(item.fix.to);
+        const envFix = FIX_ENV[item.fix.field]?.(item.fix.to, item.fix);
+        const runtimeOnly = item.fix.field === "envRuntimeOnly" ? envs.find((env) => !env.is_preview && env.key === item.fix.key) : null;
+        if (!body && !envFix && !runtimeOnly) continue;
         try {
           if (envFix) await io.setBuildEnv(uuid, ...envFix);
+          else if (runtimeOnly) await io.setRuntimeEnv(uuid, runtimeOnly.key, runtimeOnly.value ?? "");
           else await io.patchApplication(uuid, body);
+          if (item.fix.env) {
+            await io.setBuildEnv(uuid, item.fix.env.key, item.fix.env.value);
+            const existing = envs.find((entry) => !entry.is_preview && entry.key === item.fix.env.key);
+            await io.recordTrial?.(uuid, trialRecord({ from: item.fix.from, to: item.fix.to, key: item.fix.env.key, existing }));
+          }
           if (item.fix.field === "port") await io.recordPort(deployment.user_id, deployment.id, item.fix.to).catch((error) => io.logger.warn(`[build-preflight] port kaydı güncellenemedi: deployment=${short} ${error.message}`));
           applied.push(item.code);
         } catch (error) {

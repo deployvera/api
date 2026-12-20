@@ -8,6 +8,8 @@
 //   fix   — güvenli otomatik düzeltme: `fix` alanındaki ayar uygulanırsa sorun ortadan kalkar.
 //   warn  — olası sorun; derleme engellenmez.
 
+import { evaluateEnvFixes } from "./build-env-fixes.js";
+
 const NODE_PACKS = new Set(["nixpacks", "railpack"]);
 const NODE_ENTRY_FILES = ["server.js", "app.js", "main.js", "server.mjs", "app.mjs", "main.mjs"];
 const START_OVERRIDE_FILES = ["Procfile", "nixpacks.toml", "nixpacks.json", "railpack.json"];
@@ -633,6 +635,8 @@ const LEARNED_FIXES = [
     code: "npm_lockfile_out_of_sync",
     pattern: /`?npm ci`? can only install packages when your package\.json and package-lock\.json[\s\S]{0,80}in sync|npm (?:ERR!|error) code EUSAGE[\s\S]{0,400}Missing: \S+ from lock file/i,
     to: "npm install",
+    manualTr: "Son derleme, package-lock.json dosyası package.json ile uyumsuz olduğu için durdu (npm ci). Yerelde `npm install` çalıştırıp güncellenen package-lock.json'u commit edin; Dockerfile'ınızda `npm ci` yerine `npm install` kullanmak geçici çözümdür.",
+    manualEn: "The last build stopped because package-lock.json is out of sync with package.json (npm ci). Run `npm install` locally and commit the updated package-lock.json; using `npm install` instead of `npm ci` in your Dockerfile is a stopgap.",
     tr: "Son derleme, package-lock.json dosyası package.json ile uyumsuz olduğu için durdu (npm ci). Bu derlemede bağımlılıkları \"npm install\" ile kurduk. Kalıcı çözüm: projede npm install çalıştırıp güncel package-lock.json'u commit edin.",
     en: "The last build stopped because package-lock.json is out of sync with package.json (npm ci). This build installs dependencies with \"npm install\". For a lasting fix, run npm install and commit the updated package-lock.json.",
   },
@@ -640,6 +644,8 @@ const LEARNED_FIXES = [
     code: "npm_lockfile_missing",
     pattern: /`?npm ci`? command can only install with an existing package-lock\.json/i,
     to: "npm install",
+    manualTr: "Son derleme, depoda package-lock.json olmadığı için durdu (npm ci). Yerelde `npm install` çalıştırıp oluşan package-lock.json'u commit edin; Dockerfile'ınızda `npm ci` yerine `npm install` kullanmak geçici çözümdür.",
+    manualEn: "The last build stopped because the repository has no package-lock.json (npm ci). Run `npm install` locally and commit the generated package-lock.json; using `npm install` instead of `npm ci` in your Dockerfile is a stopgap.",
     tr: "Son derleme, depoda package-lock.json olmadığı için durdu (npm ci). Bu derlemede bağımlılıkları \"npm install\" ile kurduk. Daha hızlı ve tekrarlanabilir derleme için package-lock.json'u commit edin.",
     en: "The last build stopped because the repository has no package-lock.json (npm ci). This build installs dependencies with \"npm install\". Commit package-lock.json for faster, repeatable builds.",
   },
@@ -647,6 +653,8 @@ const LEARNED_FIXES = [
     code: "pnpm_lockfile_outdated",
     pattern: /ERR_PNPM_OUTDATED_LOCKFILE/,
     to: "pnpm install --no-frozen-lockfile",
+    manualTr: "Son derleme, pnpm-lock.yaml package.json ile uyumsuz olduğu için durdu. Yerelde `pnpm install` çalıştırıp güncel pnpm-lock.yaml'ı commit edin.",
+    manualEn: "The last build stopped because pnpm-lock.yaml is out of sync with package.json. Run `pnpm install` locally and commit the updated pnpm-lock.yaml.",
     tr: "Son derleme, pnpm-lock.yaml package.json ile uyumsuz olduğu için durdu. Bu derlemede kilit dosyasını güncelleyerek kurduk. Kalıcı çözüm: pnpm install çalıştırıp güncel pnpm-lock.yaml'ı commit edin.",
     en: "The last build stopped because pnpm-lock.yaml is out of sync with package.json. This build updates the lockfile while installing. For a lasting fix, run pnpm install and commit the updated pnpm-lock.yaml.",
   },
@@ -658,13 +666,21 @@ const LEARNED_FIXES = [
  * @param {object} input.settings  applicationBuildSettings + installCommand
  * @returns {object[]} "fix" bulguları (en fazla bir tane)
  */
+export function evaluateLearnedFixes({ logText = "", settings = {}, envKeys = [] } = {}) {
   // Bağımlılık güvenlik yaması uygulanmış imaj açılmadı (sağlık/başlatma): yamasız yeniden derle (fail-open).
   if (dependencyPatchResult(logText)?.app > 0) {
     return [finding("fix", "dependency_patch_rolled_back", {
     }, { fix: { field: "dependencyPatch", from: "on", to: "off" }, kb: "dependencies", learned: true })];
   }
+  // Ortam kaynaklı hatalar (Node sürümü, PEP 668, NODE_ENV): kurulum komutundan bağımsız, günlükten türetilir.
+  const envFix = evaluateEnvFixes({ logText, settings, envKeys });
+  if (envFix) return [envFix];
   const rule = LEARNED_FIXES.find((item) => item.pattern.test(String(logText)));
   if (!rule) return [];
+  // Dockerfile veya elle yazılmış kurulum komutu kullanıcıya aittir: dokunmadan tam çözümü söyleriz.
+  if (!NODE_PACKS.has(String(settings.buildPack || "")) || String(settings.installCommand || "").trim()) {
+    return [finding("warn", `${rule.code}_manual`, { tr: rule.manualTr, en: rule.manualEn }, { kb: "dependencies", learned: true })];
+  }
   return [finding("fix", rule.code, { tr: rule.tr, en: rule.en }, { fix: { field: "installCommand", from: "", to: rule.to }, kb: "dependencies", learned: true })];
 }
 
