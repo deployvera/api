@@ -1,4 +1,5 @@
 {
+  "version": "legal-cc2277368dd4548c",
   "contexts": {
     "REGISTER": [
       "terms-of-service",
@@ -97,6 +98,7 @@
     {
       "slug": "cookie-policy",
       "title": "Çerez Politikası",
+      "updated": "20 Aralık 2026",
       "sections": [
         {
           "body": [
