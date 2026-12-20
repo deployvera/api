@@ -46,6 +46,9 @@ try {
   const [service] = await owner`INSERT INTO services (user_id, plan_id, status, billing_cycle, unit_price,
     cpu_limit, memory_mb, disk_gb, app_quota, is_complimentary_grant, period_ends_at)
     VALUES (${ids[0]}, 'container-basic', 'ACTIVE', 'MONTHLY', 0, 1, 512, 5, 1, true, NOW() - interval '2 days') RETURNING id`;
+  // Süresi dolan sıradan hediye hizmet ücretli aboneliğe çevrilir (db/255); yalnız pilot ortak hizmeti eski "askıya al + durdur" yolunda kalır.
+  await owner`INSERT INTO design_partner_pilots (user_id, service_id, approved_by, project_name, repo_url, starts_at, ends_at)
+    VALUES (${ids[0]}, ${service.id}, ${ids[1]}, 'Expiry pilot', 'https://github.com/example/test', NOW() - interval '32 days', NOW() - interval '2 days')`;
   const [deployment] = await owner`INSERT INTO deployments (service_id, user_id, name, repo_url, coolify_app_uuid, status)
     VALUES (${service.id}, ${ids[0]}, 'Test app', 'https://github.com/example/test', 'owned-app', 'LIVE') RETURNING id`;
   await assert.rejects(() => removeEnvVar(ids[1], deployment.id, "owned-env"), { code: "DEPLOYMENT_NOT_FOUND" });
@@ -71,6 +74,7 @@ try {
   console.log("✓ resources: traversal/alias rejection, legitimate provider paths, tenant/env membership, expiry stop and failed-stop retry");
 } finally {
   global.fetch = originalFetch;
+  await owner`DELETE FROM design_partner_pilots WHERE user_id = ANY(${ids}::uuid[])`;
   for (const id of ids) await owner`DELETE FROM users WHERE id = ${id}`;
   await Promise.all([owner.end(), sql.end(), redis.quit()]);
 }

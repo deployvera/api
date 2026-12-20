@@ -7,6 +7,7 @@ const {
   adminServiceOrderTemplate,
   adminTicketActivityTemplate,
   complimentaryExpiryTemplate,
+  complimentaryRevokedTemplate,
   deploymentFailureTemplate,
   loginAlertTemplate,
   replyToFor,
@@ -174,12 +175,21 @@ const complimentary = complimentaryExpiryTemplate({
 });
 assert.equal(complimentary.subject, "Ücretsiz hizmetinizin süresi doluyor");
 assert.match(complimentary.text, /3 gün sonra/);
+assert.match(complimentary.text, /ücretli aboneliğe geçer/);
+assert.doesNotMatch(complimentary.text, /iletişime geçin/);
 assert.match(complimentary.html, /Blog &lt;unsafe&gt;/);
 assert.doesNotMatch(complimentary.html, /Blog <unsafe>/);
 
+const revokedMail = complimentaryRevokedTemplate({
+  service: { id: "service-1", label: "Blog <unsafe>" },
+  endsAt: new Date("2027-01-19T09:00:00Z"),
   lang: "tr",
   panelUrl: "https://deployvera.com/clientarea/services/service-1",
 });
+assert.match(revokedMail.subject, /19 Ocak 2027/);
+assert.match(revokedMail.text, /ödeme yapmanız gerekir/);
+assert.match(revokedMail.html, /Blog &lt;unsafe&gt;/);
+assert.doesNotMatch(revokedMail.html, /Blog <unsafe>/);
 
 console.log("mailer notification smoke: ok");
 
@@ -200,6 +210,9 @@ for (const lang of ["de", "fr"]) {
     assert.match(result.html, lang === "de" ? /Rechnungsnummer/ : /N° de facture/);
     assert.doesNotMatch(result.html, /Fatura no|Ara toplam/);
   }
+  for (const template of [complimentaryExpiryTemplate, complimentaryRevokedTemplate]) {
+    const result = template({ service: { label: "App <unsafe>" }, daysRemaining: 3, endsAt: new Date("2027-01-19T09:00:00Z"), lang, panelUrl: "https://example.com/service" });
+    assert.match(result.text, template === complimentaryExpiryTemplate ? /3/ : /2027/);
     assert.match(result.html, /App &lt;unsafe&gt;/);
     assert.doesNotMatch(result.html, /App <unsafe>/);
   }
@@ -246,6 +259,8 @@ console.log("German/French customer mail templates: ok");
     payment: m.paymentTemplate({ invoice, lang: l, panelUrl: url, hasAttachment: true }),
     overdue: m.overdueTemplate({ invoice, lang: l, panelUrl: url }),
     suspended: m.suspendedTemplate({ invoice, lang: l, panelUrl: url }),
+    complimentary: m.complimentaryExpiryTemplate({ service: { label: "S" }, daysRemaining: 3, lang: l, panelUrl: url }),
+    complimentaryRevoked: m.complimentaryRevokedTemplate({ service: { label: "S" }, endsAt: new Date("2027-01-19T09:00:00Z"), lang: l, panelUrl: url }),
     ticket: m.ticketReplyTemplate({ ticket, reply: "ok", lang: l, panelUrl: url }),
     onboarding: m.onboardingNudgeTemplate({ name: "Ada", lang: l, senderName: "Y" }),
     freemium: m.freemiumUpsellTemplate({ name: "Ada", lang: l }),

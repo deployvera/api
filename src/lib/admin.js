@@ -11,6 +11,7 @@ import { requireMobileAdmin, useReadWindow } from "./admin-mobile.js";
 import { captureAdminLifecycle } from "./log-archive-capture.js";
 import { invalidatePlanCatalog } from "./plan-catalog-cache.js";
 import { isTailnetSession } from "./tailnet-auth.js";
+import { sendComplimentaryRevokedMail } from "./mailer.js";
 
 /**
  * Yönetici yetkisi.
@@ -460,8 +461,28 @@ export async function setServiceStatus(serviceId, status) {
   return service;
 }
 
+/**
+ * Ücretsiz hizmeti 30 gün bildirimle geri alır (hemen durdurmaz). Müşteriye tek e-posta gider; ikinci geri alma ne tarihi uzatır
+ * ne yeniden e-posta yollar. Gönderilemezse e-posta hakkı geri verilir, geri alma yeniden denenebilir.
+ */
 export async function revokeComplimentaryService(adminId, serviceId) {
   const [service] = await sql`SELECT * FROM admin_revoke_complimentary_service(${adminId}, ${serviceId})`;
+  const [claim] = await sql`SELECT * FROM complimentary_revoke_claim_notice(${serviceId})`;
+  let notified = false;
+  if (claim?.user_email) {
+    try {
+      const result = await sendComplimentaryRevokedMail({
+        to: claim.user_email,
+        service: { id: service.id, label: service.label || service.plan_id },
+        endsAt: service.period_ends_at,
+      });
+      notified = result?.delivered === true;
+    } catch (error) {
+      console.error(`[admin] ücretsiz hizmet geri alma e-postası gönderilemedi (hizmet ${serviceId}): ${error.message}`);
+    }
+    if (!notified) await sql`SELECT complimentary_revoke_release_notice(${serviceId})`;
+  }
+  return { service, notified };
 }
 
 export async function cancelInvoice(invoiceId) {
@@ -484,6 +505,7 @@ export async function markInvoiceUnpaid(adminId, invoiceId, reason) {
 export async function grantComplimentaryService(adminId, userId, input) {
   const [service] = await sql`
     SELECT * FROM admin_grant_complimentary_service(
+      ${adminId}, ${userId}, ${input.planId}, ${input.label ?? null}, ${input.duration}, ${input.amount ?? null}
     )
   `;
   return service;

@@ -117,6 +117,7 @@ const sendSmtpMail = createGuardedSmtpSender({
 
 /** Internal kurulumunda hiç gönderilmeyen ticari e-posta türleri (fatura, ödeme, deneme, yükseltme, davet indirimi). */
 const INTERNAL_COMMERCIAL_MAIL_KINDS = new Set([
+  "invoice_issued", "invoice_paid", "invoice_overdue", "invoice_suspended", "complimentary_expiry", "complimentary_revoked",
   "freemium_upsell", "upgrade_offer", "upgrade_offer_followup", "feature_announcement", "resource_limit",
   "first_deploy_review", "referral_invite_prompt", "referral_joined",
   "admin_service_order", "admin_trial_started", "admin_billing_event", "billing_recovery",
@@ -345,6 +346,7 @@ export function preheaderHtml(bodyHtml) {
 }
 
 /**
+ */
   void theme;
   const bodyHtml = body(base);
           </tr></table>` : "";
@@ -1297,7 +1299,32 @@ export async function sendBillingRecoveryMail({ userId, to, name, lang, notice, 
   return { delivered: true, messageId: info.messageId };
 }
 
+/** Yönetici bağışı sona ererken haber verir: süre bitince hizmet ücretli aboneliğe geçer, devam etmek için ödeme gerekir. */
+export function complimentaryExpiryTemplate({ service, daysRemaining, lang, theme, panelUrl }) {
   lang = normalizeMailLang(lang);
+  const copy = {
+    zh: {
+      title: "免费服务即将到期",
+      button: "查看服务",
+    },
+    de: {
+      title: "Ihr kostenloser Dienst läuft bald ab",
+      button: "Dienst ansehen",
+    },
+    fr: {
+      button: "Voir le service",
+    },
+    en: {
+      title: "Your complimentary service is ending",
+      lead: `The complimentary period for ${service.label} ends in ${daysRemaining} day${daysRemaining === 1 ? "" : "s"}. After that it continues as a paid subscription at the plan's normal price, and you will need to pay to keep it running.`,
+      button: "View service",
+    },
+    tr: {
+      title: "Ücretsiz hizmetinizin süresi doluyor",
+      lead: `${service.label} için ücretsiz kullanım süresi ${daysRemaining} gün sonra dolacak. Ardından hizmet, planın normal fiyatıyla ücretli aboneliğe geçer; çalışmaya devam etmesi için ödeme yapmanız gerekir.`,
+      button: "Hizmeti görüntüle",
+    },
+  }[lang];
   const text = `${copy.title}\n\n${copy.lead}\n\n${panelUrl}\n`;
   const html = layout({
     severity: "warning",
@@ -1310,15 +1337,72 @@ export async function sendBillingRecoveryMail({ userId, to, name, lang, notice, 
   return { subject: copy.title, text, html };
 }
 
+/** Yönetici ücretsiz hizmeti geri aldığında: bitiş tarihi ve ardından ücretli aboneliğe geçileceği bildirilir. */
+export function complimentaryRevokedTemplate({ service, endsAt, lang, theme, panelUrl }) {
+  lang = normalizeMailLang(lang);
+  const locale = { zh: "zh-CN", de: "de-DE", fr: "fr-FR", en: "en-GB", tr: "tr-TR" }[lang];
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "Europe/Istanbul" }).format(new Date(endsAt));
+  const copy = {
+    zh: {
+      button: "打开面板",
+    },
+    de: {
+      title: `Ihr kostenloser Dienst endet am ${date}`,
+      button: "Panel öffnen",
+    },
+    fr: {
+      title: `Votre service gratuit prend fin le ${date}`,
+      button: "Ouvrir le panneau",
+    },
+    en: {
+      title: `Your complimentary service ends on ${date}`,
+      lead: `The complimentary period for ${service.label} ends on ${date}. After that it continues as a paid subscription at the plan's normal price, and you will need to pay to keep it running.`,
+      button: "Open the panel",
+    },
+    tr: {
+      title: `Ücretsiz hizmetiniz ${date} tarihinde sona erecek`,
+      lead: `${service.label} için ücretsiz kullanım süresi ${date} tarihinde bitecek. Ardından hizmet, planın normal fiyatıyla ücretli aboneliğe geçer; çalışmaya devam etmesi için ödeme yapmanız gerekir.`,
+      button: "Paneli aç",
+    },
+  }[lang];
+  const text = `${copy.title}\n\n${copy.lead}\n\n${panelUrl}\n`;
+  const html = layout({
+    severity: "warning",
+    theme,
+    lang,
+    body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      ${cta(panelUrl, `${escapeHtml(copy.button)}`)}`,
+  });
+  return { subject: copy.title, text, html };
+}
+
+export async function sendComplimentaryExpiryMail({ to, service, daysRemaining, lang, theme }) {
   lang = await recipientMailLang(to, lang);
   const panelUrl = `${PANEL}/clientarea/services/${service.id}`;
   const { subject, text, html } = complimentaryExpiryTemplate({
+    service, daysRemaining, lang, theme, panelUrl,
   });
   if (undelivered("complimentary_expiry", to)) {
     console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
     return { delivered: false };
   }
   const info = await sendTracked("complimentary_expiry", {
+    ...senderHeaders(), to, subject, text, html,
+  });
+  console.log(`[mail] ${subject} → ${maskRecipient(to)} (${info.messageId})`);
+  return { delivered: true, messageId: info.messageId };
+}
+
+export async function sendComplimentaryRevokedMail({ to, service, endsAt, lang, theme }) {
+  lang = await recipientMailLang(to, lang);
+  const panelUrl = `${PANEL}/clientarea/services/${service.id}`;
+  const { subject, text, html } = complimentaryRevokedTemplate({ service, endsAt, lang, theme, panelUrl });
+  if (undelivered("complimentary_revoked", to)) {
+    console.log(`[mail] (gönderilmedi) ${maskRecipient(to)} → ${subject}`);
+    return { delivered: false };
+  }
+  const info = await sendTracked("complimentary_revoked", {
     ...senderHeaders(), to, subject, text, html,
   });
   console.log(`[mail] ${subject} → ${maskRecipient(to)} (${info.messageId})`);

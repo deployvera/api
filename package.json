@@ -20,6 +20,7 @@
     "test:admin-mcp": "node src/lib/admin-mcp-approvals.integration.mjs",
     "test:domains": "node src/lib/domain-registrations.smoke.mjs && node src/lib/domain-registrations.integration.mjs",
     "test:account-domains": "node src/lib/account-domains.smoke.mjs && node src/lib/account-domains.integration.mjs",
+    "test:billing": "node src/lib/billing-cron.smoke.mjs && node src/lib/billing-payment-windows.integration.mjs && node src/lib/billing-notices.integration.mjs && node src/lib/complimentary-lifecycle.integration.mjs",
     "test:iyzico": "node src/lib/iyzico.smoke.mjs",
     "test:paddle": "node src/lib/paddle.smoke.mjs && node src/lib/paddle-billing.integration.mjs",
     "test:payments": "node src/lib/payment-lifecycle.integration.mjs",

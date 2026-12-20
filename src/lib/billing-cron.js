@@ -3,6 +3,7 @@ import { invoiceForService, notifyInvoice, notifyOverdue, notifySuspended } from
 import { stopAllForService } from "./deployments.js";
 import { stopAllManagedDatabasesForService } from "./managed-databases.js";
 import { withUser } from "./db-context.js";
+import { priceForBillingCycle } from "./services.js";
 import { sendComplimentaryExpiryMail } from "./mailer.js";
 import { maskRecipient } from "./email-outbox.js";
 import { processPaidDomainRegistrations } from "./domain-registrations.js";
@@ -180,6 +181,43 @@ async function suspendExpiredTrials() {
   return suspended;
 }
 
+/**
+ * Süresi biten (doğal ya da geri alınmış) yönetici bağışını liste fiyatlı ücretli aboneliğe çevirir ve ilk faturayı keser.
+ * Tahsilat otomatik değildir (autoPay: false): müşteri faturayı ödeme sayfasından öder; ödemezse mevcut
+ * vade hatırlatması → askıya alma akışı işler. Fatura kesilemezse hizmet artık bağış sayılmadığı için billing_services_due
+ * sonraki turda normal yenileme faturasını keser.
+ */
+async function convertExpiredComplimentaryServices() {
+  const targets = await sql`SELECT * FROM complimentary_services_to_convert()`;
+  let converted = 0;
+  for (const row of targets) {
+    try {
+      // Plan pasif olsa da katalog fiyatı geçerli: planName de aynı şekilde pasif planı okur.
+      const [plan] = await sql`SELECT * FROM plans WHERE id = ${row.plan_id}`;
+      const price = plan ? priceForBillingCycle(plan, row.billing_cycle, row.currency ?? "TRY") : NaN;
+      if (!Number.isFinite(price) || price <= 0) {
+        console.error(`[billing] ücretsiz hizmet çevrilemedi, katalog fiyatı yok (hizmet ${row.id})`);
+        continue;
+      }
+      const [service] = await sql`SELECT * FROM complimentary_service_convert(${row.id}, ${price})`;
+      if (!service) continue;
+      converted += 1;
+      const invoice = await invoiceForService(service, {
+        planName: plan.name?.tr ?? service.plan_id,
+        periodStart: service.period_ends_at,
+        renewal: true,
+        autoPay: false,
+      });
+      await notifyInvoice(row.user_email, invoice, { paid: false });
+      console.log(`[billing] ücretsiz dönem bitti, ücretli aboneliğe geçti · ${maskRecipient(row.user_email)} · fatura ${invoice.number}`);
+    } catch (error) {
+      console.error(`[billing] ücretsiz hizmet ücretliye çevrilemedi (hizmet ${row.id}): ${error.message}`);
+    }
+  }
+  return converted;
+}
+
+/** Yalnız pilot ortak hizmetleri: süre bitince faturaya dönüşmeden kapatılır (eski davranış). */
 async function suspendExpiredComplimentaryServices() {
   const targets = await sql`SELECT * FROM complimentary_services_expired()`;
   let suspended = 0;
@@ -191,7 +229,9 @@ async function suspendExpiredComplimentaryServices() {
         stopAllManagedDatabasesForService(row.user_id, row.id),
       ]);
       suspended += 1;
+      console.log(`[billing] pilot hizmet süresi doldu · hizmet ${row.id}`);
     } catch (error) {
+      console.error(`[billing] pilot hizmet kapatılamadı (hizmet ${row.id}): ${error.message}`);
     }
   }
   return suspended;
@@ -252,6 +292,7 @@ export async function runBillingCycle({ internal = internalMode() } = {}) {
       `;
       return {
         cancelled: 0, renewed: 0, reminded: 0, suspended: 0, trialsSuspended: 0,
+        complimentaryReminded: 0, complimentaryConverted: 0, complimentarySuspended: 0, staleUsersDeleted, domains: 0,
         ownerNotified: 0, recoveryMailed: 0,
       };
     }
@@ -270,6 +311,7 @@ export async function runBillingCycle({ internal = internalMode() } = {}) {
     const ownerNotified = (await safeStage("sahip bildirimleri", () => deliverOwnerBillingEvents())).sent ?? 0;
     const recoveryMailed = (await safeStage("kurtarma e-postaları", () => deliverRecoveryMails())).sent ?? 0;
     const complimentaryReminded = await remindExpiringComplimentaryServices();
+    const complimentaryConverted = await convertExpiredComplimentaryServices();
     const complimentarySuspended = await suspendExpiredComplimentaryServices();
     // Alan adı kayıtları: ödenmişleri kaydeder; hata fırlatmaz.
     const domains = await processPaidDomainRegistrations();
@@ -279,12 +321,14 @@ export async function runBillingCycle({ internal = internalMode() } = {}) {
     `;
     return {
       cancelled, renewed, reminded, suspended, trialsSuspended,
+      complimentaryReminded, complimentaryConverted, complimentarySuspended, staleUsersDeleted, domains,
       ownerNotified, recoveryMailed,
     };
   });
   if (!locked.acquired) {
     const summary = {
       cancelled: 0, renewed: 0, reminded: 0, suspended: 0, trialsSuspended: 0,
+      complimentaryReminded: 0, complimentaryConverted: 0, complimentarySuspended: 0, staleUsersDeleted: 0,
       skipped: true, ms: Date.now() - startedAt,
     };
     console.log(`[billing] başka bir döngü çalışıyor, bu tetikleme atlandı`);

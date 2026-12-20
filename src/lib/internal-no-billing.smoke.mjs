@@ -64,6 +64,7 @@ assert.equal(run(true, "POST", "/services", { service: svc }).service.unit_price
 ok("internal: scrub middleware is gated by the flag and method");
 
 // 4) Ticari e-posta türleri son kapıda düşer; OTP/şifre/güvenlik e-postaları düşmez.
+for (const kind of ["invoice_issued", "invoice_paid", "invoice_overdue", "invoice_suspended", "complimentary_expiry", "complimentary_revoked",
   "freemium_upsell", "upgrade_offer", "upgrade_offer_followup", "feature_announcement", "resource_limit", "referral_invite_prompt", "referral_joined",
   "admin_service_order", "admin_trial_started", "admin_billing_event", "billing_recovery"]) {
   assert.equal(mailer.isInternalCommercialMailKind(kind), true, kind);
