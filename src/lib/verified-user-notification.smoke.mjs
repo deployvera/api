@@ -15,6 +15,7 @@ for(const scenario of ['success','invalid','expired','active','race','mail-failu
   throw Error('Unexpected SQL');
  };
  runInNewContext(route,{
+  router:{post:(_path,...args)=>{handler=args.at(-1)}},tarpitEmail:()=>()=>{},otpVerifyIpLimiter:()=>{},otpVerifyAccountLimiter:()=>{},reqBody:()=>()=>{},sql,
   redisClient:{get:async()=>scenario==='expired'?null:'correct',incr:async()=>1,expire:async()=>{},del:async()=>{}},otpKey:()=>'',otpAttemptsKey:()=>'',OTP_TTL_SECONDS:300,OTP_MAX_ATTEMPTS:5,
   otpDestinationFromRow:()=>({target:user.email}),hashOtp:()=>scenario==='invalid'?'incorrect':'correct',Buffer,crypto,
   recordMarketingEvent:async()=>{},recordServerJourney:()=>{},authFail:()=>{},clientIp:()=>'127.0.0.1',activateRegistrationSubscriber:async()=>{},awardUserMilestone:async()=>{},

@@ -22,6 +22,7 @@ let deadMutations=0,deadSends=0,deadBudget=0;
 const dead=runInNewContext(`(${issue}\n})`,{isRecipientSuppressed:async()=>false,otpDestination:()=>({channel:'EMAIL',target:'user@nomail.example'}),checkEmailDomain:async()=>({ok:false,reason:'EMAIL_DOMAIN_UNREACHABLE'}),console:{warn(){}},reserveAuthMail:async()=>{deadBudget++;return{allowed:true}},maskTarget:()=>'u***@nomail.example',OTP_TTL_SECONDS:600,generateOtp:()=>{deadMutations++;return '123456'},redisClient:{set:()=>{deadMutations++;},del:()=>{deadMutations++;}},sendOtpMail:async()=>{deadSends++;return{delivered:true}}});
 assert.equal((await dead({email:'user@nomail.example'},'REGISTER',{ip:'1.2.3.4'})).otpDelivered,false);assert.deepEqual([deadMutations,deadSends,deadBudget],[0,0,0]);
 const reset=fs.readFileSync(new URL('./password-reset.js',import.meta.url),'utf8');assert.ok(reset.indexOf('reserveAuthMail(user.email, ip)')<reset.indexOf('SELECT auth_reset_invalidate'));
+for(const route of ['register','resend-otp','forgot-password'])assert.ok(source.includes(`router.post("/${route}", ${route === 'resend-otp' ? '' : 'tarpitFloor, '}authMailIpLimiter, authMailDailyIpLimiter,`));
 console.log('PASS shared auth-mail budgets, normalized private keys, fail-closed storage, recipient-only rejection backoff, and blocked resend preserves valid OTP/reset tokens');
 // Denetim auth-mail-guard/recipient-budget-unauthenticated-exhaustion: tek anonim IP, sahibin alıcı bütçesini tüketememeli.
 {

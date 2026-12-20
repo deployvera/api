@@ -124,6 +124,7 @@ import { runExclusiveTick } from "./lib/tick-lock.js";
 import { scanLiveDeploymentRisks } from "./lib/deployment-risk-monitor.js";
 import { containDeploymentRisk } from "./lib/deployment-risk-containment.js";
 import { rateLimit, clientIp, ipAndEmail, normalizedEmail, bodyToken } from "./lib/rate-limit.js";
+import { tarpit } from "./lib/auth-tarpit.js";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
 import {
   TAILNET_SESSION_TTL_SECONDS, isTailnetSession,
@@ -1213,6 +1214,12 @@ router.post("/webhooks/gitea/deploy", giteaDeployWebhookLimiter, async (req, res
   }
 });
 
+// Kaba kuvvete karşı bilerek yavaşlatma (src/lib/auth-tarpit.js); hız sınırlarının önünde, DB işinden önce.
+const tarpitEmail = (name) => tarpit.gate({ name, accountFrom: (req) => req.body?.email, ipFrom: clientIp });
+const tarpitToken = (name, field) => tarpit.gate({ name, accountFrom: (req) => req.body?.[field], ipFrom: clientIp });
+const tarpitUser = (name) => tarpit.gate({ name, accountFrom: (req) => req.user?.id ?? req.admin?.id, ipFrom: clientIp });
+const tarpitFloor = tarpit.floor({ ipFrom: clientIp });
+
 // İki BAĞIMSIZ kova gerekir: birleşik IP+hesap anahtarı, saldırgan IP
 // değiştirdiğinde aynı hesaba sınırsız deneme hakkı verirdi.
 const loginIpLimiter = rateLimit({ name: "login-ip", max: 30, windowSeconds: 900, keyFrom: clientIp });
@@ -1240,6 +1247,7 @@ const internalResolveLoginUsername = async (req, _res, next) => {
   next();
 };
 
+router.post("/login", internalLoginIdentifier, tarpitEmail("login"), loginIpLimiter, internalResolveLoginUsername, loginAccountLimiter, reqBody(["email", "password"]), async (req, res) => {
   const { password, remember = false } = req.body;
   let email = String(req.body.email).trim();
 
@@ -1467,6 +1475,7 @@ router.post(
 
 // Kayıt kapısı en üstte (internalSignupLock); bu noktada ayrıca bir şey gerekmez.
 
+router.post("/register", tarpitFloor, authMailIpLimiter, authMailDailyIpLimiter, registerIpLimiter, registerIpPrefixLimiter, registerAccountLimiter, reqBody(["email", "password"]), turnstileGate, async (req, res) => {
   const {
     email: rawEmail,
     password,
@@ -1669,6 +1678,7 @@ router.post(
 const otpVerifyIpLimiter = rateLimit({ name: "otp-verify-ip", max: 30, windowSeconds: 900, keyFrom: clientIp });
 const otpVerifyAccountLimiter = rateLimit({ name: "otp-verify-account", max: 10, windowSeconds: 900, keyFrom: normalizedEmail });
 
+router.post("/verify-otp", tarpitEmail("verify-otp"), otpVerifyIpLimiter, otpVerifyAccountLimiter, reqBody(["email", "otp"]), async (req, res) => {
   const { email, otp } = req.body;
   const purpose = "REGISTER";
 
@@ -2150,6 +2160,7 @@ const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, ke
 const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mfaChallengeLimiter, reqBody(["challengeToken", "code"]), async (req, res) => {
   let mfaAccountId = "";
   try {
     const grant = await mfa.consumeChallenge(req.body.challengeToken);
