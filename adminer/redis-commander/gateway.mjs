@@ -20,6 +20,7 @@ const SWEEP_INTERVAL_MS = 5_000;
 const UPSTREAM_TIMEOUT_MS = 120_000;
 const SECURITY_HEADERS = {
   'Cache-Control': 'no-store',
+  'Referrer-Policy': 'same-origin',
   'X-Frame-Options': 'DENY',
   'X-Content-Type-Options': 'nosniff',
   // Redis Commander satır içi olay işleyicileri ve istemci tarafı EJS

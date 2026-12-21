@@ -35,6 +35,7 @@ if ($script === '/launch.php' || str_starts_with($script, '/mongo/')
 $scriptFile = realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) ?: '';
 if (str_starts_with($script, '/phpmyadmin/') || str_starts_with($scriptFile, '/var/www/html/phpmyadmin/')) {
     require_once '/opt/dbadmin/pma-gate.php';
+    header('Referrer-Policy: same-origin');
     header('X-Content-Type-Options: nosniff');
     if (!dv_pma_gate_valid($_COOKIE, time())) {
         dv_pma_page(403, 'Oturum bulunamadı ya da süresi doldu', 'Bu sayfaya doğrudan erişilemez. Panelden phpMyAdmin düğmesine tekrar tıklayın.');
@@ -57,6 +58,7 @@ if (str_starts_with($script, '/phpmyadmin/') || str_starts_with($scriptFile, '/v
 }
 
 header('Cache-Control: no-store');
+header('Referrer-Policy: same-origin');
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
 header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");

@@ -16,6 +16,7 @@ setInterval(() => { for (const [id, s] of sessions) if (s.expires <= Date.now())
 process.on('SIGTERM', async () => { for (const id of sessions.keys()) drop(id); await stopCompass?.(); process.exit(); });
 
 http.createServer(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'same-origin'); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('X-Content-Type-Options', 'nosniff');
   const url = new URL(req.url, 'https://db.deployvera.com');
   if (url.pathname === '/mongo/' && req.method === 'GET') {
     const ticket = url.searchParams.get('ticket') || '';
@@ -52,6 +53,7 @@ http.createServer(async (req, res) => {
   if (!session?.port || session.expires <= Date.now() || supplied !== session.secret) return fail(res, 403, 'Oturum sona erdi. Panelden yeniden Yönet seçin.');
   if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== 'https://db.deployvera.com') return fail(res, 403, 'Invalid origin.');
   const upstream = http.request({ host: '127.0.0.1', port: session.port, path: req.url, method: req.method, headers: req.headers }, (response) => {
+    const headers = { ...response.headers, 'cache-control': 'no-store', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY' };
     if (headers['set-cookie']) headers['set-cookie'] = headers['set-cookie'].map(cookie => cookie.replace(/;\s*Path=[^;]*/i, `; Path=/mongo/s/${id}/`) + '; Secure; SameSite=Strict');
     res.writeHead(response.statusCode, headers); response.pipe(res);
   });
