@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 require_once '/opt/dbadmin/pma-gate.php';
 
+header('Referrer-Policy: same-origin');
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
 header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");

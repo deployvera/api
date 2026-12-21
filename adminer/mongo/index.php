@@ -1,6 +1,7 @@
 <?php
 header('Cache-Control: no-store');
 header('X-Frame-Options: DENY');
+header('Referrer-Policy: same-origin');
 session_start();
 
 function failMongoPage(string $message): never {
