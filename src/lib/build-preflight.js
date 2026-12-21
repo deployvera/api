@@ -670,6 +670,8 @@ export function evaluateLearnedFixes({ logText = "", settings = {}, envKeys = []
   // Bağımlılık güvenlik yaması uygulanmış imaj açılmadı (sağlık/başlatma): yamasız yeniden derle (fail-open).
   if (dependencyPatchResult(logText)?.app > 0) {
     return [finding("fix", "dependency_patch_rolled_back", {
+      tr: "Son yayında npm paketlerine uyguladığımız güvenlik yamasından sonra uygulama açılmadı. Yamasız sürümle yeniden derledik ve bu projede bağımlılık yamasını kapattık. Yeniden açmak için proje ayarlarından “Otomatik güvenlik yamaları” anahtarını açın.",
+      en: "After the security patch we applied to npm packages in the last release, the app did not start. We rebuilt without the patch and turned dependency patching off for this project. To turn it back on, switch on “Automatic security patches” in the project settings.",
     }, { fix: { field: "dependencyPatch", from: "on", to: "off" }, kb: "dependencies", learned: true })];
   }
   // Ortam kaynaklı hatalar (Node sürümü, PEP 668, NODE_ENV): kurulum komutundan bağımsız, günlükten türetilir.

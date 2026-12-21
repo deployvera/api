@@ -204,6 +204,7 @@ const lifecycleRulesSource = [
   ["PATCH", /^\/deployments\/([^/]+)\/(?:build-settings|auto-deploy|exposure|preview-auth|service)$/, "SETTINGS_CHANGE", "deployment"],
   ["PATCH", /^\/deployments\/([^/]+)\/domain$/, "SETTINGS_CHANGE", "deployment"],
   ["DELETE", /^\/deployments\/([^/]+)\/domain$/, "SETTINGS_CHANGE", "deployment"],
+  ["PUT", /^\/deployments\/([^/]+)\/(?:public-port|client-ip-mode|dependency-patch)$/, "SETTINGS_CHANGE", "deployment"],
   ["DELETE", /^\/deployments\/([^/]+)\/public-port$/, "SETTINGS_CHANGE", "deployment"],
   ["POST", /^\/deployments\/([^/]+)\/envs(?:\/bulk)?$/, "ENV_CHANGE", "deployment"],
   ["DELETE", /^\/deployments\/([^/]+)\/envs\/[^/]+$/, "ENV_CHANGE", "deployment"],

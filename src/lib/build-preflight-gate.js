@@ -304,6 +304,8 @@ export function securityPatchFinding(record) {
   return {
     code: "security_patch_applied", severity: "fix", applied: true,
     message: {
+      tr: `${parts.tr.join("; ")}. Yalnız yayındaki imaj güncellendi, deponuza dokunulmadı. Kapatmak için proje ayarlarındaki “Otomatik güvenlik yamaları” anahtarını kapatın.`,
+      en: `${parts.en.join("; ")}. Only the running image changed; your repository was not touched. To turn this off, switch off “Automatic security patches” in the project settings.`,
     },
   };
 }

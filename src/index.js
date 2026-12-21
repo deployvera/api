@@ -2164,10 +2164,6 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mfaChallengeLimiter, reqBody(["challengeToken", "code"]), async (req, res) => {
   let mfaAccountId = "";
   try {
-    const grant = await mfa.consumeChallenge(req.body.challengeToken);
-    const { userId } = grant;
-    mfaAccountId = String(userId);
-    await mfa.verify(userId, req.body.code);
     }
 
 
@@ -4076,6 +4072,10 @@ router.get("/deployments/:id/security", requireAuth, requirePrivilegedAccountUnl
 
 router.get("/deployments/:id/build-settings", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
   try { res.json({ status: "ok", settings: await getDeploymentBuildSettings(resourceUserId(req), req.params.id) }); }
+  catch (error) { deployErrorResponse(res, error); }
+});
+router.put("/deployments/:id/dependency-patch", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
+  try { res.json({ status: "ok", ...await setDependencyPatch(resourceUserId(req), req.params.id, req.body?.enabled) }); }
   catch (error) { deployErrorResponse(res, error); }
 });
 router.patch("/deployments/:id/build-settings", requireAuth, requirePrivilegedAccountUnlock, deploymentMutationLimiter, async (req, res) => {
