@@ -173,5 +173,3 @@ export function createShadowTrigger({
   };
 }
 
-async function githubPublic(deployment) {
-}
