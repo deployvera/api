@@ -130,6 +130,7 @@ assert.equal(followupSubject({ lang: "en" }), "Re: A thank-you from Alex at Depl
 const fuEn = upgradeOfferText(upgradeOfferFollowupCopy({ lang: "en", firstName: "Sam", project: "my-shop", offer, panel }));
 assert.match(fuEn, /^Hi Sam,\n\nA quick follow-up to my note from a few days ago, in case it got buried\./);
 assert.match(fuEn, /put my-shop on your own domain, and every git push deploys it automatically/);
+assert.match(fuEn, /The code for 50% off for life is still open \(first 10 customers\):\nhttps:\/\/deployvera\.com\/clientarea\/order\?/);
 assert.match(fuEn, /This is the last email you'll get from me about this offer\./);
 const usedEn = upgradeOfferText(upgradeOfferFollowupCopy({ lang: "en", firstName: "Sam", project: "my-shop", offer: inactive, panel }));
 assert.match(usedEn, /The launch discount has been claimed, but my other offer still stands/);

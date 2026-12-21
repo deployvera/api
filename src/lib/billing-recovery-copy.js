@@ -78,6 +78,7 @@ export function recoveryCopy({
       greeting: hi("Merhaba"),
       RECOVERY_INITIAL_1: {
         subject: "Ödemeniz tamamlanmadı, yardım edelim mi?",
+        lead: `${name} siparişiniz için ${number} numaralı fatura${amount ? ` (${amount})` : ""} hâlâ ödenmemiş görünüyor. Ödeme sırasında bir yerde takıldıysanız ya da hata aldıysanız bu e-postayı yanıtlayın, birlikte bakalım.`,
       },
       RECOVERY_INITIAL_2: {
         subject: `${name} siparişiniz hazır, ödeme bekliyor`,
@@ -87,14 +88,17 @@ export function recoveryCopy({
       RECOVERY_INITIAL_3: {
         subject: due ? `Siparişiniz ${due} tarihinde iptal edilecek` : "Siparişiniz yakında iptal edilecek",
         lead: `${number} numaralı fatura ödenmezse siparişiniz otomatik iptal edilir; yeniden denemek isterseniz yeni bir sipariş vermeniz gerekir. Vazgeçtiyseniz bir şey yapmanız gerekmez. Hâlâ istiyorsanız faturayı ödemeniz yeterli.`,
+        extra: "Aklınıza takılan bir şey varsa (fiyat, ödeme yöntemi, kurulum) bu e-postayı yanıtlayın, ben okuyorum.",
       },
       RENEWAL_HELPER: {
         subject: "Yenileme faturanız henüz ödenmedi",
         lead: `${name} döneminiz${periodEnd ? ` (${periodEnd})` : ""} sona erdi ve ${number} numaralı yenileme faturası${amount ? ` (${amount})` : ""} henüz ödenmemiş görünüyor. Havale ile ödüyorsanız tutar henüz bize ulaşmamış olabilir.`,
         cardSubject: "Kartınızla ilgili bir sorun olabilir, yardım edelim mi?",
+        cardLead: `${name} döneminiz${periodEnd ? ` (${periodEnd})` : ""} sona erdi ve ${number} numaralı yenileme faturası${amount ? ` (${amount})` : ""} henüz ödenmemiş görünüyor. Kartınızla ilgili bir sorun olabilir (limit, kart değişimi, banka onayı); havale ile ödüyorsanız tutar henüz bize ulaşmamış olabilir.`,
       },
       deadlineInitial: due ? `Sipariş ${due} tarihine kadar açık kalır.` : "",
       deadlineRenewal: due ? `Ödeme ${due} tarihine kadar alınmazsa hizmetiniz askıya alınır ve uygulamalarınız durdurulur. Ödeme yapıldığında hizmet otomatik olarak yeniden açılır.` : "",
+      card: "Aşağıdaki bağlantıdan kartla ödeyebilirsiniz.",
       priceFact: (v) => `Fatura tutarı: ${v} (KDV dahil)`,
       appsFact: (n) => `${n} uygulama`,
       cta: cardEnabled ? "Faturayı öde" : "Faturayı görüntüle",
@@ -114,6 +118,7 @@ export function recoveryCopy({
       RECOVERY_INITIAL_3: {
         subject: due ? `Your order will be cancelled on ${due}` : "Your order will be cancelled soon",
         lead: `If invoice ${number} is not paid, your order is cancelled automatically and you would need to place a new one to try again. If you changed your mind, there is nothing to do. If you still want it, paying the invoice is enough.`,
+        extra: "If something is holding you back (price, payment method, setup), reply to this email. I read the replies myself.",
       },
       RENEWAL_HELPER: {
         subject: "Your renewal invoice is still unpaid",
@@ -123,6 +128,7 @@ export function recoveryCopy({
       },
       deadlineInitial: due ? `The order stays open until ${due}.` : "",
       deadlineRenewal: due ? `If payment is not received by ${due}, your service is suspended and your apps are stopped. The service reopens automatically once the payment goes through.` : "",
+      card: "You can pay by card from the link below.",
       priceFact: (v) => `Invoice total: ${v} (VAT included)`,
       appsFact: (n) => `${n} app${n === 1 ? "" : "s"}`,
       cta: cardEnabled ? "Pay the invoice" : "View the invoice",
@@ -131,14 +137,28 @@ export function recoveryCopy({
     de: {
       greeting: hi("Hallo"),
       RECOVERY_INITIAL_1: {
+        subject: "Ihre Zahlung ist nicht durchgegangen. Können wir helfen?",
+        lead: `Die Rechnung ${number}${amount ? ` (${amount})` : ""} für Ihre ${name}-Bestellung scheint noch unbezahlt zu sein. Wenn beim Bezahlen etwas hakte oder ein Fehler erschien, antworten Sie einfach auf diese E-Mail; wir schauen gemeinsam nach.`,
       },
       RECOVERY_INITIAL_2: {
+        subject: `Ihre ${name}-Bestellung wartet nur noch auf die Zahlung`,
+        lead: "Ihre Bestellung enthält:",
+        extra: "Wenn Sie möchten, richten wir nach der Zahlung das erste Projekt gemeinsam ein: Repository verbinden, Umgebungsvariablen, Domain. Antworten Sie einfach auf diese E-Mail.",
       },
       RECOVERY_INITIAL_3: {
+        subject: due ? `Ihre Bestellung wird am ${due} storniert` : "Ihre Bestellung wird bald storniert",
+        lead: `Wird die Rechnung ${number} nicht bezahlt, wird Ihre Bestellung automatisch storniert; für einen neuen Versuch müssten Sie neu bestellen. Falls Sie sich anders entschieden haben, müssen Sie nichts tun. Wenn Sie sie weiterhin möchten, müssen Sie nur die Rechnung bezahlen.`,
+        extra: "Wenn Ihnen etwas im Weg steht (Preis, Zahlungsart, Einrichtung), antworten Sie auf diese E-Mail. Ich lese die Antworten selbst.",
       },
       RENEWAL_HELPER: {
+        subject: "Ihre Verlängerungsrechnung ist noch offen",
+        lead: `Ihr ${name}-Zeitraum${periodEnd ? ` (${periodEnd})` : ""} ist abgelaufen und die Verlängerungsrechnung ${number}${amount ? ` (${amount})` : ""} scheint noch unbezahlt zu sein. Falls Sie per Überweisung zahlen, ist sie möglicherweise noch nicht bei uns angekommen.`,
+        cardSubject: "Ihre Verlängerungszahlung ist nicht eingegangen. Gibt es ein Problem?",
+        cardLead: `Ihr ${name}-Zeitraum${periodEnd ? ` (${periodEnd})` : ""} ist abgelaufen und die Verlängerungsrechnung ${number}${amount ? ` (${amount})` : ""} scheint noch unbezahlt zu sein. Möglicherweise gibt es ein Problem mit Ihrer Karte (Limit, ausgetauschte Karte, Bankfreigabe) oder eine Überweisung ist noch nicht bei uns angekommen.`,
       },
       deadlineInitial: due ? `Die Bestellung bleibt bis ${due} offen.` : "",
+      deadlineRenewal: due ? `Geht die Zahlung bis ${due} nicht ein, wird Ihr Dienst ausgesetzt und Ihre Apps werden gestoppt. Nach Zahlungseingang wird der Dienst automatisch wieder freigeschaltet.` : "",
+      card: "Über den Link unten können Sie mit Karte bezahlen.",
       priceFact: (v) => `Rechnungsbetrag: ${v} (inkl. MwSt.)`,
       appsFact: (n) => `${n} App${n === 1 ? "" : "s"}`,
       cta: cardEnabled ? "Rechnung bezahlen" : "Rechnung ansehen",
@@ -147,14 +167,18 @@ export function recoveryCopy({
     fr: {
       greeting: hi("Bonjour"),
       RECOVERY_INITIAL_1: {
+        subject: "Votre paiement n'a pas abouti. Pouvons-nous vous aider ?",
         lead: `La facture ${number}${amount ? ` (${amount})` : ""} de votre commande ${name} semble toujours impayée. Si quelque chose a bloqué ou si une erreur s'est affichée pendant le paiement, répondez simplement à cet e-mail et nous regarderons ensemble.`,
       },
       RECOVERY_INITIAL_2: {
+        subject: `Votre commande ${name} n'attend plus que le paiement`,
         lead: "Votre commande comprend :",
+        extra: "Si vous le souhaitez, nous pouvons faire la première mise en place ensemble après le paiement : connexion du dépôt, variables d'environnement, domaine. Répondez simplement à cet e-mail.",
       },
       RECOVERY_INITIAL_3: {
         subject: due ? `Votre commande sera annulée le ${due}` : "Votre commande sera bientôt annulée",
         lead: `Si la facture ${number} n'est pas réglée, votre commande est annulée automatiquement et il faudrait passer une nouvelle commande pour réessayer. Si vous avez changé d'avis, vous n'avez rien à faire. Si vous la souhaitez toujours, il suffit de régler la facture.`,
+        extra: "Si quelque chose vous bloque (prix, moyen de paiement, installation), répondez à cet e-mail. Je lis les réponses moi-même.",
       },
       RENEWAL_HELPER: {
         subject: "Votre facture de renouvellement n'est pas encore réglée",
@@ -163,6 +187,8 @@ export function recoveryCopy({
         cardLead: `Votre période ${name}${periodEnd ? ` (${periodEnd})` : ""} est terminée et la facture de renouvellement ${number}${amount ? ` (${amount})` : ""} semble toujours impayée. Il peut y avoir un problème avec votre carte (plafond, carte remplacée, validation de la banque), ou un virement ne nous est pas encore parvenu.`,
       },
       deadlineInitial: due ? `La commande reste ouverte jusqu'au ${due}.` : "",
+      deadlineRenewal: due ? `Sans paiement avant le ${due}, votre service est suspendu et vos applications sont arrêtées. Le service est rétabli automatiquement dès réception du paiement.` : "",
+      card: "Vous pouvez payer par carte depuis le lien ci-dessous.",
       priceFact: (v) => `Montant de la facture : ${v} (TVA incluse)`,
       appsFact: (n) => `${n} application${n === 1 ? "" : "s"}`,
       cta: cardEnabled ? "Régler la facture" : "Voir la facture",
@@ -172,6 +198,7 @@ export function recoveryCopy({
       greeting: firstName ? `${firstName}，你好：` : "你好：",
       RECOVERY_INITIAL_1: {
         subject: "你的付款没有完成，需要我们帮忙吗？",
+        lead: `你订购的 ${name} 好像还没付款（发票号 ${number}${amount ? `，金额 ${amount}` : ""}）。如果支付时卡住了或者报错了，直接回复这封邮件，我们一起看看。`,
       },
       RECOVERY_INITIAL_2: {
         subject: `你的 ${name} 订单已就绪，等待付款`,
@@ -180,14 +207,18 @@ export function recoveryCopy({
       },
       RECOVERY_INITIAL_3: {
         subject: due ? `你的订单将于 ${due} 取消` : "你的订单即将取消",
+        lead: `如果发票 ${number} 未支付，订单会自动取消，之后想用需要重新下单。不打算用了的话，什么都不用做；还想用，付掉发票就行。`,
+        extra: "如果有任何阻碍（价格、支付方式、部署），请回复这封邮件，我会亲自看。",
       },
       RENEWAL_HELPER: {
         subject: "你的续费发票尚未支付",
         lead: `你的 ${name} 周期${periodEnd ? `（${periodEnd}）` : ""}已结束，续费发票 ${number}${amount ? `（${amount}）` : ""}似乎仍未支付。如果你使用银行转账，款项可能尚未到账。`,
+        cardSubject: "续费扣款没有成功，需要帮忙看看吗？",
         cardLead: `你的 ${name} 周期${periodEnd ? `（${periodEnd}）` : ""}已结束，续费发票 ${number}${amount ? `（${amount}）` : ""}似乎仍未支付。可能是银行卡出了问题（额度、换卡、银行确认），也可能是转账尚未到账。`,
       },
       deadlineInitial: due ? `订单保留至 ${due}。` : "",
       deadlineRenewal: due ? `如果在 ${due} 前仍未收到付款，服务将被暂停，应用会停止运行。付款完成后服务会自动恢复。` : "",
+      card: "点击下方链接即可刷卡支付。",
       priceFact: (v) => `发票金额：${v}（含税）`,
       appsFact: (n) => `${n} 个应用`,
       cta: cardEnabled ? "支付发票" : "查看发票",

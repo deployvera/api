@@ -62,9 +62,14 @@ export function upsellCopy({ lang, stage, firstName = "", project = "", limit = 
   const T = {
     tr: {
       greeting: hi("Merhaba", ","),
+        : S === "limit_pressure" ? "Ücretsiz plan sınırına yaklaştınız"
+        : (proj ? `${proj} için kendi alan adınız` : "Projenize kendi alan adınızı bağlamak ister misiniz?"),
       lead: S === "limit_pressure"
         : S === "day21_growth"
+      offer: on ? `Bağlantıda sınırlı sayıda kurucu müşteriye özel %${pct} indirim kodu hazır; aboneliğin her yenilemesinde geçerli${ends ? ` (${ends} tarihine kadar)` : ""}.` : "",
+      help: "Tek tıkla geçiş yapabilirsiniz. Takılırsanız bu e-postaya yanıt verin, birebir yardımcı olurum. Aboneliği istediğiniz zaman iptal edebilirsiniz.",
       sign: "Alex, DeployVera",
+      footer: "Ücretsiz planınız süre sınırı olmadan açık kalmaya devam eder.",
     },
     en: {
       greeting: hi("Hi", ","),
@@ -79,10 +84,14 @@ export function upsellCopy({ lang, stage, firstName = "", project = "", limit = 
     },
     de: {
       greeting: hi("Hallo", ","),
+        : S === "limit_pressure" ? "Sie nähern sich dem Limit des Gratis-Tarifs"
+        : (proj ? `Eine eigene Domain für ${proj}?` : "Eigene Domain für Ihr Projekt?"),
       lead: S === "limit_pressure"
         : S === "day21_growth"
       offer: on ? `Ein ${pct} %-Rabattcode für eine begrenzte Zahl an Gründerkunden steckt im Link; er gilt für jede Verlängerung des Abos${ends ? ` (bis ${ends})` : ""}.` : "",
+      help: "Der Wechsel geht mit einem Klick. Wenn Sie nicht weiterkommen, antworten Sie auf diese E-Mail, dann helfe ich Ihnen persönlich. Sie können jederzeit kündigen.",
       sign: "Alex, DeployVera",
+      footer: "Ihr Gratis-Tarif bleibt ohne Zeitlimit bestehen.",
     },
     fr: {
       greeting: hi("Bonjour", ","),
@@ -101,6 +110,7 @@ export function upsellCopy({ lang, stage, firstName = "", project = "", limit = 
         : (proj ? `给 ${proj} 绑定自己的域名？` : "想给项目绑定自己的域名吗？"),
       lead: S === "limit_pressure"
         : S === "day21_growth"
+      offer: on ? `链接里已带上创始客户专属的 ${pct}% 折扣码（名额有限），订阅的每一次续费都有效${ends ? `（截至 ${ends}）` : ""}。` : "",
       help: "一键即可升级。遇到问题请直接回复此邮件，我会一对一协助你。可随时取消订阅。",
       sign: "Alex，DeployVera",
       footer: "你的免费套餐将继续保留，没有时间限制。",

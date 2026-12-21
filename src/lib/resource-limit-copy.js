@@ -48,12 +48,20 @@ export function resourceLimitCopy({ lang, firstName = "", project = "", reason =
     tr: {
       res: reason === "cpu" ? "CPU" : "RAM",
       greeting: hi("Merhaba", ","),
+      subject: next ? `${proj || "Projeniz"} kaynak sınırına yaklaşıyor` : `${proj || "Projeniz"} için size özel paket`,
       lead: (r) => reason === "ram-takilma"
+        ? `${proj ? `${proj} projeniz` : "Projeniz"} ${cur} paketinin RAM sınırına dayandı ve bu yüzden yavaşladı.`
+        : `${proj ? `${proj} projeniz` : "Projeniz"} son 30 dakikadır ${cur} paketinin ${r} sınırının %80'inden fazlasını kullanıyor.`,
       offer: next
         ? `${nxt} paketinde ${cpu} vCPU ve ${ram} RAM var${price ? `; aylık ${price}` : ""}.`
+        : `${cur} en üst paketimiz. Daha fazla CPU, RAM veya disk gerekiyorsa ihtiyacınıza göre özelleştirilmiş bir paket hazırlayabiliriz.`,
       help: next
+        ? "Yükseltmek isterseniz bağlantıdan yeni paketi alabilirsiniz. Projelerinizi yeni pakete taşımak için bu e-postaya yanıt vermeniz yeterli, birlikte yapalım."
+        : "Bu e-postaya ihtiyaçlarınızı kısaca yazarak yanıt verin, birlikte bakalım.",
+      cta: next ? `${nxt} paketine geçin` : "Özel paket isteyin",
       mailSubject: "Özel paket talebi",
       sign: "Alex, DeployVera",
+      footer: "Bu yalnızca bir bilgilendirme; uygulamanızda hiçbir şey değiştirmedik.",
     },
     en: {
       res: reason === "cpu" ? "CPU" : "RAM",
@@ -71,6 +79,7 @@ export function resourceLimitCopy({ lang, firstName = "", project = "", reason =
       cta: next ? `Upgrade to ${nxt}` : "Request a custom plan",
       mailSubject: "Custom plan request",
       sign: "Alex, DeployVera",
+      footer: "This is just a heads-up. We haven't changed anything in your app.",
     },
     de: {
       res: reason === "cpu" ? "CPU" : "RAM",
@@ -83,10 +92,12 @@ export function resourceLimitCopy({ lang, firstName = "", project = "", reason =
         ? `Der Tarif ${nxt} bietet ${cpu} vCPU und ${ram} RAM${price ? `, ${price} pro Monat` : ""}.`
         : `${cur} ist unser größter Tarif. Wenn Sie mehr CPU, RAM oder Speicher brauchen, stellen wir Ihnen einen individuellen Tarif zusammen.`,
       help: next
+        ? "Wenn Sie upgraden möchten, können Sie den neuen Tarif über den Link buchen. Um Ihre Projekte umzuziehen, antworten Sie einfach auf diese E-Mail, dann erledigen wir das gemeinsam."
         : "Antworten Sie auf diese E-Mail mit einer kurzen Beschreibung Ihres Bedarfs, wir schauen es uns gemeinsam an.",
       cta: next ? `Auf ${nxt} upgraden` : "Individuellen Tarif anfragen",
       mailSubject: "Anfrage individueller Tarif",
       sign: "Alex, DeployVera",
+      footer: "Das ist nur ein Hinweis. An Ihrer App haben wir nichts geändert.",
     },
     fr: {
       res: reason === "cpu" ? "CPU" : "RAM",
@@ -99,21 +110,30 @@ export function resourceLimitCopy({ lang, firstName = "", project = "", reason =
         ? `L'offre ${nxt} comprend ${cpu} vCPU et ${ram} de RAM${price ? `, ${price} par mois` : ""}.`
         : `${cur} est notre offre la plus grande. S'il vous faut plus de CPU, de RAM ou de disque, nous pouvons préparer une offre adaptée à vos besoins.`,
       help: next
+        ? "Pour passer à l'offre supérieure, vous pouvez la commander depuis le lien. Pour y déplacer vos projets, répondez simplement à cet e-mail, nous le ferons ensemble."
         : "Répondez à cet e-mail en décrivant brièvement vos besoins, nous regarderons cela ensemble.",
       cta: next ? `Passer à ${nxt}` : "Demander une offre sur mesure",
       mailSubject: "Demande d'offre sur mesure",
       sign: "Alex, DeployVera",
+      footer: "C'est une simple information : nous n'avons rien modifié dans votre application.",
     },
     zh: {
       res: reason === "cpu" ? "CPU" : "内存",
+      greeting: hi("你好", "，"),
+      subject: next ? `${proj || "你的项目"}即将达到资源上限` : `为${proj || "你的项目"}定制套餐`,
       lead: (r) => reason === "ram-takilma"
+        ? `${proj || "你的项目"}已达到 ${cur} 套餐的内存上限，因此运行变慢。`
+        : `过去 30 分钟内，${proj || "你的项目"}使用了 ${cur} 套餐 ${r} 上限的 80% 以上。`,
       offer: next
         ? `${nxt} 套餐提供 ${cpu} 个 vCPU 和 ${ram} 内存${price ? `，每月 ${price}` : ""}。`
+        : `${cur} 是我们最大的套餐。如果你需要更多 CPU、内存或磁盘，我们可以按需为你定制套餐。`,
       help: next
         ? "如需升级，可通过链接购买新套餐。如需将项目迁移到新套餐，直接回复此邮件即可，我们一起完成。"
+        : "请回复此邮件简要说明你的需求，我们一起来看看。",
       cta: next ? `升级至 ${nxt}` : "申请定制套餐",
       mailSubject: "定制套餐申请",
       sign: "Alex，DeployVera",
+      footer: "这只是一则提醒，我们没有改动你的应用。",
     },
   }[L];
 

@@ -29,6 +29,7 @@ const trNone = onboardingNudgeTemplate({ name: "Ayşe Yılmaz", lang: "tr", send
 assert.match(trNone.text, /^Merhaba Ayşe,\n/);
 assert.match(trNone.text, /Ben Ada, DeployVera'nın kurucusuyum\./);
 assert.match(trNone.text, /kalıcı ücretsiz planı \(1 uygulama\) deneyebilir/);
+assert.match(trNone.text, /Hangi paketi seçeceğinizi bilmiyorsanız yardımcı olabilirim/);
 assert.doesNotMatch(trNone.text, /Yanıtlar doğrudan bana gelir/);
 assert.ok(trNone.text.includes(SIGNATURE("Ada")), "English signature in every language");
 assert.doesNotMatch(trNone.text, /Kurucu ·|Git’ten/, "the bilingual offer signature is not used here");
@@ -38,17 +39,23 @@ assert.match(trNone.text, /bir kez gönderildi/);
 const trFree = onboardingNudgeTemplate({ name: "Ayşe", lang: "tr", senderName: "Ada Deniz Kaya", stage: "free" });
 assert.match(trFree.text, /Ben Ada, DeployVera/);
 assert.ok(trFree.text.includes(SIGNATURE("Ada Deniz Kaya")));
+assert.match(trFree.text, /Ücretsiz planınız aktif ama üzerinde henüz yayında bir uygulama yok\./);
+assert.match(trFree.text, /Deponuzun bağlantısını gönderin/);
 
 const trPaid = onboardingNudgeTemplate({ name: "Ayşe", lang: "tr", senderName: "Ada", stage: "paid" });
+assert.match(trPaid.text, /Paketiniz hazır ama üzerinde henüz yayında bir uygulama görünmüyor\./);
+assert.match(trPaid.text, /Depo bağlama, ortam değişkenleri/);
 
 // "active": the account already created a project; it is welcomed instead of being skipped.
 const trActive = onboardingNudgeTemplate({ name: "Ayşe", lang: "tr", senderName: "Ada", stage: "active" });
+assert.match(trActive.text, /İlk projenizi oluşturduğunuz için teşekkürler/);
 assert.doesNotMatch(trActive.text, /quickstart|henüz/, "no 'you have not started' wording or beginner guide once a project exists");
 
 const enFallback = onboardingNudgeTemplate({ name: "", lang: "es", senderName: "Ada", stage: "none" });
 assert.match(enFallback.text, /^Hi,\n/);
 assert.match(enFallback.text, /I'm Ada, founder of DeployVera\./);
 assert.match(enFallback.text, /permanent free plan \(1 app included\)/);
+assert.match(enFallback.text, /Reply with what you're building/);
 assert.ok(enFallback.text.includes(SIGNATURE("Ada")));
 assert.match(enFallback.text, /\/docs\/en\/quickstart/);
 assert.match(enFallback.text, /sent once/);
@@ -63,6 +70,7 @@ assert.match(enActive.text, /Thanks for creating your first project/);
 assert.doesNotMatch(`${trActive.text}${enActive.text}`, /gördüm|I saw/, "no wording that sounds like the account is being watched");
 
 const zh = onboardingNudgeTemplate({ name: "Wei", lang: "zh", senderName: "Ada", stage: "free" });
+assert.match(zh.text, /回复你的代码仓库链接/);
 const de = onboardingNudgeTemplate({ name: "Hans", lang: "de", senderName: "Ada", stage: "none" });
 assert.match(de.text, /Hallo Hans,\n/);
 const fr = onboardingNudgeTemplate({ name: "Claire", lang: "fr", senderName: "Ada", stage: "paid" });

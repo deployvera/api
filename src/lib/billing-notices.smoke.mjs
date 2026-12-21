@@ -88,6 +88,7 @@ ok("invoice mails: discount line (list price, code, percent, amount) in all temp
     billing_cycle: "MONTHLY", provider_label: "Paddle (kart/PayPal)", is_sandbox: false, user_role: "user",
   };
   const paid = mailer.adminBillingEventTemplate({ event: "OWNER_PAID", ctx, panel: "https://panel.test" });
+  assert.equal(paid.subject, "Ödeme alındı: DV-2026-0099 · 1.371,90 ₺ · ada@example.test");
   for (const needle of ["ada@example.test", "DV-2026-0099", "İlk sipariş", "Paddle (kart/PayPal)", "İndirim (KOD123, %50)", "https://panel.test/tiramisu/users/33333333-3333-4333-8333-333333333333", "https://panel.test/tiramisu/invoices"]) {
     assert.ok(paid.text.includes(needle), `sahip e-postası: ${needle}`);
   }
