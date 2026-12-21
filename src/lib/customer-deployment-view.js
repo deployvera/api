@@ -3,6 +3,7 @@
 // kimlikleri istemciye asla gitmez.
 export const INTERNAL_DEPLOYMENT_FIELDS = [
   "coolify_app_uuid", "coolify_private_key_uuid", "source_webhook_secret_hash",
+  "source_webhook_id", "source_deploy_key_id", "engine_workload_id",
 ];
 export function stripInternalDeploymentFields(rows) {
   const strip = (row) => {

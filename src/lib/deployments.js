@@ -26,6 +26,9 @@ import {
 import { commitRelation } from "./commit-relation.js";
 import { commitSourceError } from "./commit-status-error.js";
 import * as coolify from "./coolify.js";
+import * as runtime from "./runtime.js";
+import { isEngine, runtimeOf } from "./runtime.js";
+import { switchRuntime, defaultDeps as runtimeSwitchDeps } from "./runtime-switch.js";
 import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from "./source-location.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
@@ -467,10 +470,12 @@ async function consumeCapacity(tx, reservationId) {
 async function applyServiceResourceShare(userId, service, deploymentCount) {
   const share = deploymentResourceShare(service, deploymentCount);
   const rows = await withUser(userId, (tx) => tx`
+    SELECT id, coolify_app_uuid, runtime, engine_workload_id, COALESCE(coolify_resource_kind, 'APPLICATION') AS resource_kind
     FROM deployments WHERE service_id = ${service.id} AND NOT adopted ORDER BY created_at
   `);
   for (const row of rows) {
     if (row.resource_kind !== "APPLICATION") continue;
+    await runtime.applyResourceLimits(row, share);
     await withUser(userId, (tx) => tx`
       UPDATE deployments
       SET assigned_cpu = ${share.cpus}, assigned_memory_mb = ${share.memoryMb},
@@ -589,6 +594,10 @@ async function assertActingUserRepositoryAccess(provider, ownerId, repoUrl) {
   }
 }
 
+async function assertDeploymentSourceAccess(userId, deployment, { repairLegacy: requestedRepair = false, application = null } = {}) {
+  // Motor satırında Coolify kaynak bağı/onarımı yoktur: yalnız sağlayıcı yetkisi denetlenir.
+  const engineRow = isEngine(deployment);
+  const repairLegacy = requestedRepair && !engineRow;
   const provider = String(deployment.source_provider || "PUBLIC").toUpperCase();
   try {
     if (provider !== "GITEA" && internalGiteaCloneUrl(deployment.repo_url)) {
@@ -632,6 +641,7 @@ async function assertActingUserRepositoryAccess(provider, ownerId, repoUrl) {
           "Dağıtım başka bir GitHub kurulumuna bağlı; bu hesapla kullanılamaz",
         );
       }
+      let coolifyInstallationId = engineRow ? authorizedInstallationId : await coolify.applicationGitHubInstallationId(
         deployment.coolify_app_uuid,
         { application },
       );
@@ -1699,6 +1709,7 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
     if (isNoopStatusChange(peek, status, extra, { transitional: TRANSITIONAL })) return null;
 
     const [before] = await tx`
+      SELECT d.status, d.last_error, d.name, d.repo_url, d.last_deployed_at, d.quarantined_at, d.domain_restart_pending, d.coolify_app_uuid, d.runtime, u.email, u.build_failure_notifications,
              u.status AS user_status,
              EXISTS (SELECT 1 FROM services s JOIN plans p ON p.id = s.plan_id WHERE s.id = d.service_id
                        AND (s.is_trial OR p.monthly_price = 0)) AS free_plan
@@ -1707,8 +1718,12 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
       FOR UPDATE OF d
     `;
     becameLive = status === "LIVE" && before?.status !== "LIVE" && extra.published === true;
+    // Motor satırlarında Coolify kimliği kullanılmaz (güvenlik yaması kaydı, bekleyen yeniden başlatma, otomatik iyileştirme Coolify'dır).
+    const coolifyBound = before?.runtime !== "ENGINE";
+    liveAppUuid = coolifyBound ? (before?.coolify_app_uuid ?? null) : null;
     becameBuilding = status === "BUILDING" && before?.status !== "BUILDING";
     const runDomainRestart = shouldRunPendingDomainRestart({ before, status, published: extra.published });
+    if (runDomainRestart && coolifyBound) pendingDomainRestartUuid = before.coolify_app_uuid ?? null;
     await tx`
       UPDATE deployments
       SET status = ${status},
@@ -1734,6 +1749,7 @@ async function setStatus(userId, deploymentId, status, extra = {}) {
         notifyCustomer: before.build_failure_notifications === true,
         abuseFlagged: abuseFlaggedForAdminMail(before),
         failureKind: extra.lastError === "runtime_crash_loop" ? "runtime" : extra.lastError === "runtime_unhealthy" ? "health" : "build",
+        appUuid: coolifyBound ? (before.coolify_app_uuid ?? null) : null,
       }
       : null;
   });
@@ -2009,6 +2025,8 @@ export async function deploy(userId, deploymentId, { force = false } = {}) {
     await assertDeploymentSourceAccess(userId, deployment, { repairLegacy: true });
     // Yeni konteyner eskinin yerine geçmeden önce son çalışma anı logları arşive.
     void captureRuntimeSnapshot(deployment, "pre-deploy");
+    if (deployment.runtime === "ENGINE" && isEngine(deployment)) await runtime.deploy(deployment, { force, actorUserId:userId });
+    else await coolify.triggerDeploy(deployment.coolify_app_uuid, { force, actorUserId:userId });
   }
   await recordEvent(userId, deploymentId, "DEPLOY");
   return setStatus(userId, deploymentId, "QUEUED");
@@ -2023,10 +2041,15 @@ export async function applyRuntimeEnvironment(userId, deploymentId) {
   if(deployment.coolify_resource_kind==="SERVICE")throw new DeployError("ENV_RUNTIME_UNSUPPORTED","Bu kaynak için yeniden dağıtımı kullanın");
   const lock=await acquireServiceMutationLocks([deployment.service_id]);
   try {
+    const viaEngine=deployment.runtime==="ENGINE"&&isEngine(deployment);
+    const history=viaEngine?await runtime.listBuilds(deployment):await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
     const jobs=Array.isArray(history)?history:history?.deployments??[];
     if(jobs.some(j=>["queued","in_progress","running"].includes(j.status)))throw new DeployError("BUILD_IN_PROGRESS","Bu uygulamada işlem sürüyor");
     const {admitManualBuild}=await import("./manual-build-admission.js");
     await admitManualBuild(userId,async()=>{
+      const result=viaEngine?await runtime.restart(deployment):await coolify.restartApplication(deployment.coolify_app_uuid);
+      const jobUuid=result?.deployment_uuid??result?.deployments?.[0]?.deployment_uuid;
+      if(!jobUuid)throw new DeployError("DEPLOY_ENGINE_MOVE_UNAVAILABLE","Yeniden başlatma kimliği alınamadı");
     });
     await recordEvent(userId,deploymentId,"RESTART").catch(()=>{});
     return await setStatus(userId,deploymentId,"QUEUED");
@@ -2897,12 +2920,15 @@ export async function setCustomDomain(userId, deploymentId, input, { includeWww:
   }
 
   try {
+    await runtime.applyDomains(deployment, nextDomains);
+    if (domainRestartAction(deployment.status) === "restart" && !isEngine(deployment)) await coolify.restartApplication(deployment.coolify_app_uuid);
     await redisClient.del(customDomainChallengeKey(userId, deploymentId));
   } catch (error) {
     await withUser(userId, (tx) => tx`
       UPDATE deployments SET custom_domain = ${previous}, custom_domain_www = ${previousWww}, updated_at = NOW()
       WHERE id = ${deploymentId} AND custom_domain = ${canonical}
     `).catch(() => {});
+    await runtime.applyDomains(deployment, previousDomains).catch(() => {});
     throw error;
   }
   await deferDomainRestartIfBuilding(userId, deployment);
@@ -2915,6 +2941,7 @@ export async function setCustomDomain(userId, deploymentId, input, { includeWww:
  * Bayrak yazılamazsa alan adı değişikliği geri alınmaz; yalnız günlüğe düşer.
  */
 async function deferDomainRestartIfBuilding(userId, deployment) {
+  if (isEngine(deployment)) return; // motorda alan adı yeniden başlatma gerektirmez (rota ön proxy'de)
   if (domainRestartAction(deployment.status) !== "defer") return;
   await withUser(userId, (tx) => tx`
     UPDATE deployments SET domain_restart_pending = TRUE WHERE id = ${deployment.id}
@@ -2948,11 +2975,15 @@ export async function removeCustomDomain(userId, deploymentId) {
   const previous = deployment.custom_domain;
   const managedDomains = [String(deployment.domain).replace(/\/+$/, "")];
   try {
+    await runtime.applyDomains(deployment, managedDomains);
+    if (domainRestartAction(deployment.status) === "restart" && !isEngine(deployment)) await coolify.restartApplication(deployment.coolify_app_uuid);
     await withUser(userId, (tx) => tx`
       UPDATE deployments SET custom_domain = NULL, custom_domain_www = true, updated_at = NOW()
       WHERE id = ${deploymentId}
     `);
   } catch (error) {
+    await runtime.applyDomains(
+      deployment,
       customDomainUrls(previous, deployment.domain, { includeWww: rowIncludeWww(deployment) }),
     ).catch(() => {});
     throw error;
@@ -3056,6 +3087,14 @@ async function managedLifecycleResources(userId, deploymentId) {
 }
 
 async function runLifecycleAction(deployment, dependencies, action) {
+  if (isEngine(deployment)) {
+    // Motor satırı: bağımlılık yok (hazırlık denetimi engeller), tek çağrı; restart motorda yeni sürüm olarak (derlemesiz) yürür.
+    try { await runtime.control(deployment, action); } catch (error) {
+      console.warn(`[runtime] ${action} başarısız (${deployment.id}): ${error?.code || error?.name}`);
+      throw new DeployError("RESOURCE_CONTROL_FAILED", "Uygulama kaynağı yönetilemedi; lütfen tekrar deneyin");
+    }
+    return;
+  }
   if (action === "restart") {
     // Bir Compose restart'ının güvenli karşılığı: önce yazan uygulamayı,
     // sonra veri kaynaklarını kapat; ters sırada yeniden aç.
@@ -3233,6 +3272,7 @@ const driftThrottled = (key, minIntervalMs) => {
  * durumunda DB satırı aynen döner: sayfa asla bozulmaz. Dağıtım başına en çok `minIntervalMs`'de bir Coolify okuması.
  */
 export async function reconcileDeploymentDrift(userId, deployment, { timeoutMs = 2000, minIntervalMs = 30_000 } = {}) {
+  if (!deployment?.coolify_app_uuid || (deployment.coolify_resource_kind || "APPLICATION") !== "APPLICATION" || isEngine(deployment)
       || !coolify.isConfigured() || driftThrottled(`d:${deployment.id}`, minIntervalMs)) return deployment;
   try {
     const application = await withDeadline(coolify.getApplication(deployment.coolify_app_uuid), timeoutMs);
@@ -3394,6 +3434,7 @@ const engineShadow = createShadowTrigger({ getEnvs: coolify.listEnvs });
 export async function syncStatus(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.runtime === "ENGINE" && isEngine(deployment)) return syncEngineStatus(userId, deployment);
   if (deployment.resource_move_source_service_id) {
     const pending = await syncResourceMove(userId, deployment);
     if (pending) return pending;
@@ -3642,6 +3683,8 @@ async function syncMonitoredDeployments(userId, statuses = null, monitoredIds = 
   const rows = await listDeployments(userId);
   const monitored = rows.filter((row) => MONITORED.has(row.status) || row.resource_move_source_service_id);
   for (const row of monitored) monitoredIds?.add(row.id);
+  // Motor satırları Coolify durum listesinde yoktur; kapı yalnız Coolify satırları içindir.
+  const due = monitored.filter((row) => row.runtime === "ENGINE" || stableSyncGate.shouldSync(row, statuses));
   for (let start = 0; start < due.length; start += MAX_PARALLEL_SYNC) {
     await Promise.all(due.slice(start, start + MAX_PARALLEL_SYNC).map((row) =>
       syncStatus(userId, row.id)
@@ -3776,6 +3819,9 @@ export async function getRuntimeDiagnosis(userId, deploymentId) {
   if (cached) { try { const parsed=JSON.parse(cached); if (typeof parsed.code === "string" && ["detected","possible"].includes(parsed.confidence)) return {code:parsed.code,confidence:parsed.confidence}; } catch {} }
   let raw;
   try {
+    raw = deployment.runtime === "ENGINE" && isEngine(deployment)
+      ? await runtime.runtimeLogs(deployment, 100)
+      : await coolify.getResourceLogs(deployment.coolify_resource_kind || "APPLICATION", deployment.coolify_app_uuid, 100);
   } catch (error) {
     // Çökme döngüsündeki uygulamanın o an konteyneri yoktur: Coolify 400 "Application is not running" döner.
     // Bu beklenen bir durumdur (DEPLOY_ENGINE_UNAVAILABLE 502 + yönetici e-postası değil); tanı bilinmiyor sayılır.
@@ -3795,6 +3841,7 @@ export async function logs(userId, deploymentId, lines = 200) {
     return { logs: "" };
   }
   try {
+    return await runtime.runtimeLogs(deployment, lines);
   } catch (error) {
     const msg = String(error?.body?.message || error?.message || "").toLowerCase();
     if (error?.status === 400 || error?.status === 404 || msg.includes("not running") || msg.includes("not found")) {
@@ -3903,6 +3950,8 @@ export async function listBuilds(userId, deploymentId, page = {}) {
       forceRebuild: false,
     }));
   }
+  const raw = deployment.runtime === "ENGINE" && isEngine(deployment)
+    : await coolify.listApplicationDeployments(deployment.coolify_app_uuid, { skip, take });
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
   const builds = list.map((entry) => toBuild(entry, { source: sources.get(entry.deployment_uuid) }));
@@ -3934,6 +3983,9 @@ export async function listRollbackOptions(userId, deploymentId) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase() !== "APPLICATION") {
     return [];
+  }
+  if (isEngine(deployment)) {
+    // Motor: yayındaki ve daha önce yayında olmuş sürümler; kimlik `engine-<sürüm>` (imaj motorda tutulur).
   }
 
   const [raw, historyRaw] = await Promise.all([
@@ -4145,11 +4197,15 @@ export async function deployRepositoryCommit(userId, deploymentId, ref) {
   let previousCommit = "HEAD";
   let pinned = false;
   try {
+    if (isEngine(deployment)) {
+      // Motor commit'i deploy gövdesindeki `ref` ile alır; Coolify'daki gibi kalıcı sabitleme/geri alma yok.
+    } else {
     const application = await coolify.getApplication(deployment.coolify_app_uuid);
     previousCommit = String(application?.git_commit_sha || "HEAD");
     await coolify.setApplicationCommit(deployment.coolify_app_uuid, target.sha);
     pinned = true;
     await coolify.triggerDeploy(deployment.coolify_app_uuid, { force: false, source: "MANUAL", actorUserId:userId });
+    }
     queued = true;
     await recordEvent(
       userId,
@@ -4199,6 +4255,7 @@ export async function rollbackBuild(userId, deploymentId, buildId) {
   if (!COOLIFY_BUILD_ID.test(String(buildId || ""))) {
     throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   }
+  if (isEngine(deployment)) return rollbackEngineBuild(userId, deployment, buildId);
 
   const listedRaw = await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
   const listed = Array.isArray(listedRaw) ? listedRaw : (listedRaw?.deployments ?? []);
@@ -4245,6 +4302,22 @@ export async function rollbackBuild(userId, deploymentId, buildId) {
   return setStatus(userId, deploymentId, "BUILDING");
 }
 
+/** Motor satırı geri dönüşü: hedef sürüm bu iş yükünün geçmişinde ve daha önce başarıyla yayınlanmış olmalı (motor da doğrular). */
+async function rollbackEngineBuild(userId, deployment, buildId) {
+  const history = await runtime.listBuilds(deployment, { skip: 0, take: 50 });
+  if (!target) throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
+  if (target.status !== "finished") throw new DeployError("ROLLBACK_BUILD_INVALID", "Yalnız başarıyla tamamlanmış sürümlere dönülebilir");
+  await acquireBuildSlot(userId, deployment.id);
+  try {
+    await runtime.rollback(deployment, releaseIdOf(target.deployment_uuid));
+    await recordEvent(userId, deployment.id, "ROLLBACK", "QUEUED", `Sürüm ${target.deployment_uuid}`);
+  } catch (error) {
+    await releaseBuildSlot(userId, deployment.id);
+    throw error;
+  }
+  return setStatus(userId, deployment.id, "BUILDING");
+}
+
 /** Yalnız bu kullanıcının bu uygulamasına ait süren/sıradaki build iptal edilebilir. */
 export async function cancelBuild(userId, deploymentId, buildId) {
   const deployment = await findDeployment(userId, deploymentId);
@@ -4252,12 +4325,16 @@ export async function cancelBuild(userId, deploymentId, buildId) {
   if (deployment.coolify_resource_kind === "SERVICE" || !COOLIFY_BUILD_ID.test(String(buildId || ""))) {
     throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   }
+  const viaEngine = deployment.runtime === "ENGINE" && isEngine(deployment);
+  const raw = viaEngine ? await runtime.listBuilds(deployment) : await coolify.listApplicationDeployments(deployment.coolify_app_uuid);
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
   const build = list.find((entry) => entry.deployment_uuid === buildId);
   if (!build) throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   if (!["queued", "in_progress", "running"].includes(build.status)) {
     throw new DeployError("BUILD_NOT_RUNNING", "Bu derleme artık sürmüyor");
   }
+  if (viaEngine) await runtime.cancelBuild(deployment, buildId);
+  else await coolify.cancelDeployment(buildId);
   // İptal gerçekleştiyse sonraki senkronizasyon hatası iptali başarısız göstermez.
   return syncStatus(userId, deploymentId).catch(() => findDeployment(userId, deploymentId));
 }
@@ -4292,11 +4369,13 @@ export async function getBuild(userId, deploymentId, buildId) {
   // kanıtlıyoruz; uygulama adı kullanıcı tarafından değiştirilebildiği için
   // yalnız `application_name` karşılaştırması güvenilir bir sahiplik sınırı
   // değildir.
+  const listedRaw = await runtime.listBuilds(deployment);
   const listed = Array.isArray(listedRaw) ? listedRaw : (listedRaw?.deployments ?? []);
   if (!listed.some((entry) => entry.deployment_uuid === buildId)) {
     throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   }
 
+  const raw = await runtime.buildLog(deployment, buildId);
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, [buildId]);
   return toBuild(raw, { withLog: true, source: sources.get(buildId) });
 }
@@ -4474,4 +4553,16 @@ export function serviceEventBuild(event, buildId) {
     forceRebuild: false,
     log: event.detail || `DeployVera işlemi: ${event.action}`,
   };
+}
+
+/** Yönetici elle geçişi (POST /admin/deployments/:id/runtime): hazırlık denetimi + iş yükü kurulumu + bayrak; trafik TAŞINMAZ (runtime-switch.js). */
+
+/** ENGINE satırı: durum motorun iş yükü + son sürümlerinden gelir; Coolify'a HİÇ dokunulmaz (bkz. mapEngineStatus). */
+async function syncEngineStatus(userId, deployment) {
+  const { workload, releases } = await runtime.status(deployment);
+  const mapped = mapEngineStatus({ workload, releases });
+  if (!mapped) return findDeployment(userId, deployment.id);
+  if (!["QUEUED", "BUILDING", "STARTING"].includes(mapped.status)) await releaseBuildSlot(userId, deployment.id);
+  const { status, ...extra } = mapped;
+  return setStatus(userId, deployment.id, status, { ...extra, preserveAttempt: true });
 }

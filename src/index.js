@@ -2196,10 +2196,6 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
 
     // Parola adımı ile kod adımı arasında hesap askıya alınmış olabilir.
     if (account.status !== "ACTIVE") {
-      return res.status(400).json({ status: "User is not active", code: account.status });
-    }
-
-    const policy = await passwordPolicy(account.id);
 
   } catch (error) {
       return res.status(400).json({ status: error.message, code: error.code });
@@ -3539,6 +3535,10 @@ function deployErrorResponse(res, error) {
   }
   if (error.name === "CoolifyError" && error.code === "DEPLOYMENT_SECURITY_SCAN_UNAVAILABLE") {
     return res.status(503).json({ status: error.message, code: error.code });
+  }
+  if (error?.name === "EngineRuntimeError") {
+    console.error(`[runtime] ${error.code}`);
+    return res.status(error.code === "ENGINE_TIMEOUT" ? 504 : 502).json({ status: "Runtime unavailable", code: "RUNTIME_UNAVAILABLE" });
   }
   if (error instanceof ComposeRejectedError) {
     return res.status(422).json({ status: "Compose configuration rejected", code: "COMPOSE_INVALID", issues: error.issues });
