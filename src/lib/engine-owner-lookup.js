@@ -42,9 +42,28 @@ function planText(row) {
   return text || row.plan_id;
 }
 
+const LINK_VIA = new Set(["managed", "connection"]);
+
+/** Satırları sözleşme biçimine çevirir; aynı uuid birden çok satırda gelirse ilki geçerli, bağlantılar (links) birleşir. */
 export function shapeOwners(rows) {
   const owners = {};
   for (const row of rows) {
+    if (!row?.resource_uuid) continue;
+    if (!owners[row.resource_uuid]) {
+      const entry = { kind: row.kind === "service" || row.kind === "database" ? row.kind : "application", customer: customerCode(row.user_id) };
+      const fields = {
+        email: clip(row.user_email, LIMITS.email), service_label: clip(row.service_label, LIMITS.service_label),
+        plan: clip(planText(row), LIMITS.plan), project: clip(row.project, LIMITS.project),
+      };
+      for (const [key, value] of Object.entries(fields)) if (value !== undefined) entry[key] = value;
+      owners[row.resource_uuid] = entry;
+    }
+    const entry = owners[row.resource_uuid];
+    const appUuid = row.linked_app_uuid;
+    if (typeof appUuid === "string" && UUID_RE.test(appUuid) && LINK_VIA.has(row.link_via)) {
+      entry.links ??= [];
+      if (!entry.links.some((l) => l.app_uuid === appUuid && l.via === row.link_via)) entry.links.push({ app_uuid: appUuid, via: row.link_via });
+    }
   }
   return owners;
 }

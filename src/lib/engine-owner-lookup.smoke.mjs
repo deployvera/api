@@ -64,3 +64,14 @@ ok("sonuç biçimi, ilk satır kazanır, bilinmeyen uuid yok, kırpma, plan tr/y
 assert.equal(customerCode(USER), "0F3A9C21");
 assert.equal(shapeOwners([{ resource_uuid: A, kind: "weird", user_id: USER, plan_name: "Düz" }])[A].kind, "application"); ok("bilinmeyen tür -> application");
 assert.equal((await call({ headers: auth, fail: true })).status, 500); ok("sorgu hatası -> 500");
+
+const APP = "c".repeat(24);
+const linked = shapeOwners([
+  { resource_uuid: B, kind: "database", user_id: USER, plan_id: "p", linked_app_uuid: null, link_via: null },
+  { resource_uuid: B, kind: "database", user_id: USER, plan_id: "p", linked_app_uuid: APP, link_via: "managed" },
+  { resource_uuid: B, kind: "database", user_id: USER, plan_id: "p", linked_app_uuid: APP, link_via: "managed" },
+  { resource_uuid: B, kind: "database", user_id: USER, plan_id: "p", linked_app_uuid: APP, link_via: "connection" },
+  { resource_uuid: B, kind: "database", user_id: USER, plan_id: "p", linked_app_uuid: "BAD!", link_via: "connection" },
+]);
+assert.deepEqual(linked[B].links, [{ app_uuid: APP, via: "managed" }, { app_uuid: APP, via: "connection" }]);
+assert.ok(!("links" in a) && !("links" in b)); ok("links: birleşir, tekilleşir, boş/geçersiz atlanır, alan yoksa links yok");
