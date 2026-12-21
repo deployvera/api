@@ -64,6 +64,7 @@ const run = (fake, id, extra = {}) => notifyProjectLive(id, { db: fake.db, send,
   const second = await run(fake, "b");
   assert.deepEqual([second.sent, second.event], [true, "PROJECT_LIVE"]);
   const mail = adminProjectLiveTemplate(sent[1]);
+  assert.match(mail.subject, /Yeni proje yayında: İkinci/);
   assert.match(mail.text, /Canlı adres: https:\/\/www\.musteri\.com/);
   console.log("✓ yeni proje yayında (özel alan adı)");
 }
@@ -165,6 +166,7 @@ console.log("PASS: ilk yayın, yeni proje, yeniden dağıtımda sessizlik, dedup
     for (const k of ["subject", "greeting", "lead", "where", "next", "cta", "sign"]) assert.ok(c[k] && !/undefined/.test(c[k]), `${lang}/${k}`);
   }
   const pub = firstLiveTemplate({ name: "Ada", lang: "tr", project: "blog", domain: "https://blog-1a2b3c.apps.deployvera.com", customDomain: "blog.example.com", exposure: "PUBLIC", panel: "https://deployvera.com" });
+  assert.match(pub.subject, /ilk projeniz yayında/i);
   assert.match(pub.text, /https:\/\/blog\.example\.com/, "custom domain preferred");
   const priv = firstLiveTemplate({ name: "Ada", lang: "en", project: "worker", domain: "https://w.apps.deployvera.com", exposure: "PRIVATE", deploymentId: "d7", panel: "https://deployvera.com" });
   assert.doesNotMatch(priv.text, /apps\.deployvera\.com/, "private apps do not expose an address");

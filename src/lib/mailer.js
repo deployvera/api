@@ -385,8 +385,12 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
 
+  const title = lang === "zh" ? "验证你的账户" : (lang === "de" ? "Bestätigen Sie Ihr Konto" : lang === "fr" ? "Vérifiez votre compte" : tr ? "Hesabınızı doğrulayın" : "Verify your account");
+  const lead = lang === "zh" ? "输入下面的验证码，即可激活你的 DeployVera 账户。" : (lang === "de" ? "Mit dem folgenden Code aktivieren Sie Ihr DeployVera-Konto." : lang === "fr" ? "Saisissez le code ci-dessous pour activer votre compte DeployVera." : tr
     ? "DeployVera hesabınızı açmak için aşağıdaki kodu girin."
     : "Enter the code below to activate your DeployVera account.");
+  const expiry = lang === "zh" ? `验证码 ${minutes} 分钟内有效。` : lang === "de" ? `Der Code ist ${minutes} Minuten gültig.` : lang === "fr" ? `Ce code est valable ${minutes} minutes.` : tr ? `Kod ${minutes} dakika geçerli.` : `The code is valid for ${minutes} minutes.`;
+  const ignore = lang === "zh" ? "如果不是你本人操作，忽略这封邮件即可。" : (lang === "de" ? "Falls Sie das nicht angefordert haben, können Sie diese E-Mail ignorieren." : lang === "fr" ? "Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail." : tr
     ? "Bu isteği siz yapmadıysanız bu e-postayı yok sayabilirsiniz."
     : "If you didn't request this, you can safely ignore this email.");
 
@@ -403,6 +407,7 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
       <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(ignore)}</p>`,
   });
 
+  return { subject: (lang === "zh" ? `你的验证码：${otp}` : lang === "de" ? `Ihr Bestätigungscode: ${otp}` : lang === "fr" ? `Votre code de vérification : ${otp}` : tr ? `Doğrulama kodunuz: ${otp}` : `Your verification code: ${otp}`), text, html };
 }
 
 /**
@@ -443,11 +448,17 @@ export function resetTemplate({ link, minutes, lang, theme }) {
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
 
+  const title = lang === "zh" ? "重置你的密码" : (lang === "de" ? "Passwort zurücksetzen" : lang === "fr" ? "Réinitialisez votre mot de passe" : tr ? "Şifrenizi sıfırlayın" : "Reset your password");
+  const lead = lang === "zh" ? "点击下面的链接设置新密码。" : (lang === "de" ? "Über den folgenden Link legen Sie ein neues Passwort fest." : lang === "fr" ? "Le lien ci-dessous vous permet de choisir un nouveau mot de passe." : tr
     ? "Aşağıdaki bağlantıdan yeni bir şifre belirleyebilirsiniz."
     : "Use the link below to choose a new password.");
+  const button = lang === "zh" ? "设置新密码" : (lang === "de" ? "Neues Passwort festlegen" : lang === "fr" ? "Définir un nouveau mot de passe" : tr ? "Yeni şifre belirle" : "Set a new password");
+  const expiry = lang === "zh" ? `链接 ${minutes} 分钟内有效，且只能使用一次。` : (lang === "de" ? `Der Link ist ${minutes} Minuten gültig und kann nur einmal verwendet werden.` : lang === "fr" ? `Le lien est valable ${minutes} minutes et ne peut être utilisé qu'une fois.` : tr
     ? `Bağlantı ${minutes} dakika geçerli ve yalnızca bir kez kullanılabilir.`
     : `The link is valid for ${minutes} minutes and can be used once.`);
+  const ignore = lang === "zh" ? "如果不是你本人操作，无需理会，密码不会改变。" : (lang === "de" ? "Falls Sie das nicht angefordert haben, müssen Sie nichts tun. Ihr Passwort bleibt unverändert." : lang === "fr" ? "Si vous n'êtes pas à l'origine de cette demande, vous n'avez rien à faire : votre mot de passe reste inchangé." : tr
     ? "Bu isteği siz yapmadıysanız hiçbir şey yapmanıza gerek yok; şifreniz değişmez."
+    : "If you didn't request this, no action is needed. Your password stays the same.");
 
   const text = `${title}\n\n${lead}\n\n${link}\n\n${expiry}\n${ignore}\n`;
 
@@ -462,6 +473,7 @@ export function resetTemplate({ link, minutes, lang, theme }) {
       <p class="nb-subtle" style="margin:0;font-size:13px;color:${c.subtle};">${escapeHtml(ignore)}</p>`,
   });
 
+  return { subject: (lang === "zh" ? "你的密码重置链接" : lang === "de" ? "Ihr Link zum Zurücksetzen des Passworts" : lang === "fr" ? "Votre lien de réinitialisation du mot de passe" : tr ? "Şifre sıfırlama bağlantınız" : "Your password reset link"), text, html };
 }
 
 export async function sendResetMail({ to, link, expiresInSeconds, lang, theme }) {
@@ -502,12 +514,16 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
 
+  const title = lang === "zh" ? "你的密码已更改" : (lang === "de" ? "Ihr Passwort wurde geändert" : lang === "fr" ? "Votre mot de passe a été modifié" : tr ? "Şifreniz değiştirildi" : "Your password was changed");
   const lead = byAdmin
+    ? (lang === "zh" ? "DeployVera 团队已重置你的账户密码。新密码会另行发给你，首次登录时需要设置自己的密码。" : lang === "de" ? "Ihr Kontopasswort wurde vom DeployVera-Team zurückgesetzt. Das neue Passwort erhalten Sie separat. Bei der ersten Anmeldung werden Sie gebeten, ein eigenes festzulegen." : lang === "fr" ? "L'équipe DeployVera a réinitialisé le mot de passe de votre compte. Le nouveau vous sera communiqué séparément, et vous choisirez le vôtre à la première connexion." : tr
       ? "Hesabınızın şifresi DeployVera ekibi tarafından sıfırlandı. Yeni şifreniz size ayrıca iletilecek; ilk girişte kendi şifrenizi belirlemeniz istenecek."
       : "Your account password was reset by the DeployVera team. Your new password will be shared separately, and you'll be asked to set your own at first sign-in.")
+    : (lang === "zh" ? "你的账户密码刚刚已更改，所有设备都已退出登录。" : lang === "de" ? "Das Passwort Ihres Kontos wurde soeben geändert. Sie wurden auf allen Geräten abgemeldet." : lang === "fr" ? "Le mot de passe de votre compte vient d'être modifié et toutes vos sessions ont été fermées." : tr
       ? "Hesabınızın şifresi az önce değiştirildi. Tüm cihazlardaki oturumlarınız kapatıldı."
       : "Your account password was just changed. All your sessions were signed out.");
 
+  const warn = lang === "zh" ? "如果不是你本人操作，请立即联系我们。" : (lang === "de" ? "Falls Sie das nicht waren, melden Sie sich sofort bei uns." : lang === "fr" ? "Si ce n'était pas vous, contactez-nous immédiatement." : tr
     ? "Bu işlemi siz yapmadıysanız hemen bizimle iletişime geçin."
     : "If this wasn't you, contact us immediately.");
 
@@ -553,26 +569,34 @@ export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
   const oauth = kind === "oauth";
   const C = {
     tr: {
+      title: "Hesabınıza yeni bir ajan erişimi eklendi",
       oauth: (l) => `"${l || "Bir uygulama"}" uygulamasına OAuth ile erişim izni verildi.`,
       pat: (l) => `"${l || "Yeni anahtar"}" adlı kişisel erişim anahtarı oluşturuldu.`,
+      warn: "Bunu siz yapmadıysanız hesabınızdaki “Yapay zekâ ajanı erişimi” bölümünden erişimi iptal edin ve şifrenizi değiştirin.",
     },
     en: {
       title: "A new agent access was added to your account",
       oauth: (l) => `"${l || "An application"}" was granted OAuth access.`,
       pat: (l) => `A personal access key named "${l || "new key"}" was created.`,
+      warn: "If this wasn't you, revoke it from the AI agent access section of your account and change your password.",
     },
     de: {
+      title: "Neuer Agent-Zugriff auf Ihr Konto",
       oauth: (l) => `„${l || "Eine Anwendung"}“ wurde OAuth-Zugriff gewährt.`,
       pat: (l) => `Ein persönlicher Zugriffsschlüssel mit dem Namen „${l || "Neuer Schlüssel"}“ wurde erstellt.`,
+      warn: "Falls Sie das nicht waren, widerrufen Sie den Zugriff im Bereich „KI-Agent-Zugriff“ Ihres Kontos und ändern Sie Ihr Passwort.",
     },
     fr: {
       title: "Un nouvel accès d’agent a été ajouté à votre compte",
       oauth: (l) => `« ${l || "Une application"} » a reçu un accès OAuth.`,
       pat: (l) => `Une clé d’accès personnelle nommée « ${l || "Nouvelle clé"} » a été créée.`,
+      warn: "Si vous n’en êtes pas à l’origine, révoquez cet accès dans la rubrique « Accès des agents IA » de votre compte et changez de mot de passe.",
     },
     zh: {
+      title: "你的账户新增了一项代理访问权限",
       oauth: (l) => `已授予“${l || "某个应用"}”OAuth 访问权限。`,
       pat: (l) => `已创建名为“${l || "新密钥"}”的个人访问密钥。`,
+      warn: "如果不是你本人操作，请到账户的“AI 代理访问”页面撤销授权，并修改密码。",
     },
   }[lang];
   const title = C.title;
@@ -607,27 +631,40 @@ export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, them
   const copy = lang === "zh"
     ? {
         title: "账户登录提醒",
+        hello: `你好${name ? `，${name}` : ""}，`,
+        lead: "你的 DeployVera 账户刚刚有一次新登录。",
         time: "登录时间",
         ip: "IP 地址",
         device: "浏览器 / 设备",
+        safe: "如果是你本人，无需任何操作。",
+        warn: "如果不是，请立即修改密码并退出其他会话。",
         button: "检查账户安全",
       }
     : (lang === "de" ? {
           title: "Neue Anmeldung auf Ihrem Konto",
           hello: `Guten Tag${name ? ` ${name}` : ""},`,
+          lead: "Gerade hat sich jemand neu bei Ihrem DeployVera-Konto angemeldet.",
           time: "Anmeldezeit",
           ip: "IP-Adresse",
           device: "Browser / Gerät",
+          safe: "Waren Sie das, müssen Sie nichts tun.",
+          warn: "Falls nicht, ändern Sie sofort Ihr Passwort und beenden Sie die anderen Sitzungen.",
           button: "Kontosicherheit prüfen",
         } : lang === "fr" ? {
           title: "Nouvelle connexion à votre compte",
           hello: `Bonjour${name ? ` ${name}` : ""},`,
+          lead: "Une nouvelle connexion à votre compte DeployVera vient d'avoir lieu.",
           time: "Heure de connexion",
           ip: "Adresse IP",
+          device: "Navigateur / appareil",
+          safe: "Si c'est bien vous, vous n'avez rien à faire.",
+          warn: "Sinon, changez immédiatement de mot de passe et fermez les autres sessions.",
+          button: "Vérifier la sécurité du compte",
         } : lang === "en"
       ? {
           title: "New sign-in to your account",
           hello: `Hello${name ? ` ${name}` : ""},`,
+          lead: "Someone just signed in to your DeployVera account.",
           time: "Sign-in time",
           ip: "IP address",
           device: "Browser / device",
@@ -637,10 +674,13 @@ export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, them
         }
       : {
           title: "Hesabınıza yeni giriş",
+          hello: `Merhaba${name ? ` ${name}` : ""},`,
           lead: "DeployVera hesabınıza az önce yeni bir giriş yapıldı.",
           time: "Giriş zamanı",
           ip: "IP adresi",
           device: "Tarayıcı / cihaz",
+          safe: "Bu giriş size aitse bir şey yapmanız gerekmez.",
+          warn: "Size ait değilse hemen şifrenizi değiştirin ve diğer oturumları kapatın.",
           button: "Hesap güvenliğini incele",
         });
   const parsedDate = new Date(signedInAt);
@@ -745,6 +785,7 @@ export function adminVerifiedUserTemplate({ user, customerNumber = null, registe
   const html = layout({
     lang: "tr",
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${ordinal ? `DeployVera'nın <strong>${escapeHtml(ordinal)}si</strong>. ` : ""}Bir kullanıcı e-postasını doğruladı, hesabı etkinleştirildi.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>`,
   });
@@ -764,6 +805,7 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>`,
   });
+  return { subject: `${title}: ${resolvedPlan}`, text, html };
 }
 
 async function sendAdminNotification(template, kind = "admin_notification", meta = {}) {
@@ -838,6 +880,7 @@ export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>`,
   });
+  return { subject: `${title}: ${resolvedPlan}`, text, html };
 }
 
 export const sendAdminTrialStartedMail = (options) =>
@@ -889,6 +932,7 @@ export function adminProjectLiveTemplate({ event, user, project, buildDurationMs
   const first = event === "FIRST_LIVE";
   const clean = (value, max = 160) => String(value ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, max);
   const projectName = clean(project.name, 120) || "Proje";
+  const title = first ? "İlk projesini yayınladı" : "Yeni proje yayında";
   const method = BUILD_METHOD_LABELS[String(project.build_pack || "").toLowerCase()] || "Belirtilmedi";
   const signup = new Date(signedUpAt);
   const live = new Date(liveAt);
@@ -915,6 +959,7 @@ export function adminProjectLiveTemplate({ event, user, project, buildDurationMs
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
       </table>`,
   });
+  return { subject: `${title}: ${projectName}`, text, html };
 }
 
 export const sendAdminProjectLiveMail = (options) =>
@@ -960,6 +1005,7 @@ export function adminTicketActivityTemplate({ ticket, customerEmail, activity, m
       </table>
       ${cta(adminUrl, `Talebi yönetim panelinde aç`)}`,
   });
+  return { subject: `[Destek] ${title} ${number}: ${subjectLabel}`, text, html };
 }
 
 export const sendAdminTicketActivityMail = (options) =>
@@ -979,6 +1025,7 @@ export function adminTicketEscalationTemplate({ ticket, customerEmail, summary, 
       <p class="nb-muted" style="margin:0 0 20px;font-size:14px;line-height:1.6;color:${c.muted};">Müşteriye “teknik ekibe iletildi” yanıtı gitti; talep sizde bekliyor.</p>
       ${cta(adminUrl, "Talebi yönetim panelinde aç")}`,
   });
+  return { subject: `[Destek] Teknik devir ${number}: ${subjectLabel}`, text, html };
 }
 
 export const sendAdminTicketEscalationMail = (options) =>
@@ -1046,8 +1093,11 @@ const invoiceTextLines = (invoice, lang) => {
 export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
+  const title = lang === "zh" ? "你的发票已生成" : (lang === "de" ? "Ihre Rechnung ist da" : lang === "fr" ? "Votre facture est prête" : tr ? "Faturanız hazır" : "Your invoice is ready");
+  const lead = lang === "zh" ? "你的服务已开具发票，详情可在控制面板中查看。" : (lang === "de" ? "Für Ihren Dienst wurde eine Rechnung erstellt. Die Details finden Sie im Panel." : lang === "fr" ? "Une facture a été émise pour votre service. Vous en trouverez le détail dans votre panneau." : tr
     ? "Hizmetiniz için fatura oluşturuldu. Ayrıntıları panelinizden görüntüleyebilirsiniz."
     : "An invoice was created for your service. You can view the details in your panel.");
+  const button = lang === "zh" ? "查看发票" : (lang === "de" ? "Rechnung anzeigen" : lang === "fr" ? "Voir la facture" : tr ? "Faturayı görüntüle" : "View invoice");
 
   const text = `${title}\n\n${lead}\n\n${invoiceTextLines(invoice, lang)}\n${panelUrl}\n`;
 
@@ -1060,19 +1110,27 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
       ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 
+  return { subject: (lang === "zh" ? `你的发票：${invoice.number}` : lang === "de" ? `Ihre Rechnung: ${invoice.number}` : lang === "fr" ? `Votre facture : ${invoice.number}` : tr ? `Faturanız: ${invoice.number}` : `Your invoice: ${invoice.number}`), text, html };
 }
 
 /** Ödeme alındı bildirimi. */
 export function paymentTemplate({ invoice, lang, theme, panelUrl, hasAttachment = false }) {
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
+  const title = lang === "zh" ? "已收到你的付款" : (lang === "de" ? "Zahlung eingegangen" : lang === "fr" ? "Paiement reçu" : tr ? "Ödemeniz alındı" : "Payment received");
+  const lead = lang === "zh" ? "付款已确认，服务已开通。谢谢。" : (lang === "de" ? "Ihre Zahlung ist bestätigt und Ihr Dienst ist aktiv. Vielen Dank." : lang === "fr" ? "Votre paiement est confirmé et votre service est actif. Merci." : tr
     ? "Ödemeniz onaylandı ve hizmetiniz etkinleştirildi. Teşekkür ederiz."
     : "Your payment is confirmed and your service is active. Thank you.");
   const attachmentNote = hasAttachment
+    ? (lang === "zh" ? "正式的 PDF 发票见附件。" : lang === "de"
+      ? "Die offizielle Rechnung finden Sie als PDF im Anhang."
       : lang === "fr"
+        ? "Vous trouverez votre facture officielle en pièce jointe, au format PDF."
         : tr
+          ? "Resmi faturanız PDF olarak ektedir."
           : "Your official PDF invoice is attached to this email.")
     : null;
+  const button = lang === "zh" ? "前往控制面板" : (lang === "de" ? "Zum Panel" : lang === "fr" ? "Accéder au panneau" : tr ? "Panele git" : "Go to panel");
 
   const text = `${title}\n\n${lead}${attachmentNote ? `\n\n${attachmentNote}` : ""}\n\n${invoiceTextLines(invoice, lang)}\n${panelUrl}\n`;
 
@@ -1087,12 +1145,18 @@ export function paymentTemplate({ invoice, lang, theme, panelUrl, hasAttachment 
       ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
 
+  return { subject: (lang === "zh" ? `已收到付款：${invoice.number}` : lang === "de" ? `Zahlung eingegangen: ${invoice.number}` : lang === "fr" ? `Paiement reçu : ${invoice.number}` : tr ? `Ödemeniz alındı: ${invoice.number}` : `Payment received: ${invoice.number}`), text, html };
 }
 
 /** Vadesi geçmiş, hâlâ ödenmemiş fatura hatırlatması. */
 export function overdueTemplate({ invoice, lang, theme, panelUrl }) {
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
+  const title = lang === "zh" ? "你的发票已逾期" : (lang === "de" ? "Ihre Rechnung ist überfällig" : lang === "fr" ? "Votre facture est en retard" : tr ? "Faturanızın vadesi geçti" : "Your invoice is overdue");
+  const lead = lang === "zh" ? "下面这张发票已逾期，尚未支付。请尽快付款，以免服务中断。" : (lang === "de" ? "Die folgende Rechnung ist überfällig. Bitte begleichen Sie sie bald, damit Ihr Dienst ohne Unterbrechung weiterläuft." : lang === "fr" ? "La facture ci-dessous a dépassé son échéance et n'est pas encore réglée. Réglez-la rapidement pour éviter une interruption de service." : tr
+    ? "Aşağıdaki faturanın vadesi geçti. Hizmetiniz kesintiye uğramasın diye lütfen kısa sürede ödeyin."
+    : "The invoice below is past due. Please pay it soon so your service isn't interrupted.");
+  const button = lang === "zh" ? "立即支付" : (lang === "de" ? "Jetzt zahlen" : lang === "fr" ? "Payer maintenant" : tr ? "Şimdi öde" : "Pay now");
 
   const text = `${title}
 
@@ -1124,12 +1188,17 @@ ${panelUrl}
 const TRIAL_SUSPENDED_LEAD = {
   tr: "Deneme süreniz doldu ve yenileme faturası ödenmediği için hizmetiniz askıya alındı; uygulamalarınız durduruldu. Uygulamalarınız, ayarlarınız ve veritabanlarınız silinmedi. Faturayı ödediğinizde hizmet yeniden açılır; ardından uygulamalarınızı panelden başlatabilirsiniz.",
   en: "Your trial has ended and the renewal invoice is unpaid, so your service was suspended and your apps were stopped. Your apps, settings and databases have not been deleted. When you pay the invoice the service reopens, and you can then start your apps from the panel.",
+  de: "Ihr Testzeitraum ist abgelaufen und die Verlängerungsrechnung ist noch offen. Deshalb wurde Ihr Dienst gesperrt und Ihre Apps wurden gestoppt. Apps, Einstellungen und Datenbanken wurden nicht gelöscht. Sobald Sie die Rechnung bezahlen, wird der Dienst wieder freigeschaltet und Sie können Ihre Apps im Panel starten.",
+  fr: "Votre essai est terminé et la facture de renouvellement est impayée : votre service a été suspendu et vos applications arrêtées. Vos applications, réglages et bases de données n'ont pas été supprimés. Dès que vous aurez réglé la facture, le service reprendra et vous pourrez relancer vos applications depuis le panneau.",
+  zh: "你的试用期已结束，续费账单还没有支付，因此服务已暂停，应用已停止。应用、设置和数据库都没有删除。支付账单后服务会重新开启，之后即可在面板中启动应用。",
 };
 
 /** Ödeme gecikmesi yüzünden hizmet askıya alındı bildirimi. */
 export function suspendedTemplate({ invoice, lang, theme, panelUrl, trial = false }) {
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
+  const title = lang === "zh" ? "你的服务已被暂停" : (lang === "de" ? "Ihr Dienst wurde gesperrt" : lang === "fr" ? "Votre service est suspendu" : tr ? "Hizmetiniz askıya alındı" : "Your service has been suspended");
+  const leadBase = lang === "zh" ? "因为有一张发票未支付，你的服务已暂停。付款完成后会自动恢复。" : (lang === "de" ? "Wegen einer offenen Rechnung wurde Ihr Dienst gesperrt. Sobald die Zahlung eingegangen ist, wird er automatisch wieder freigeschaltet." : lang === "fr" ? "Votre service est suspendu à cause d'une facture impayée. Il reprendra automatiquement dès réception du paiement." : tr
     ? "Ödenmemiş bir fatura yüzünden hizmetiniz askıya alındı. Ödemeyi tamamladığınızda hizmet otomatik olarak yeniden açılır."
     : "Your service was suspended because of an unpaid invoice. It reopens automatically as soon as the payment goes through.");
   const lead = trial ? TRIAL_SUSPENDED_LEAD[lang] : leadBase;
@@ -1155,6 +1224,7 @@ ${panelUrl}
   });
 
   return {
+    subject: (lang === "zh" ? `服务已暂停：${invoice.number}` : lang === "de" ? `Dienst gesperrt: ${invoice.number}` : lang === "fr" ? `Service suspendu : ${invoice.number}` : tr ? `Hizmetiniz askıya alındı: ${invoice.number}` : `Service suspended: ${invoice.number}`),
     text,
     html,
   };
@@ -1247,6 +1317,7 @@ const OWNER_EVENT_LEADS = {
     ctx.is_sandbox ? ["Ortam", "sandbox / test", false] : null,
   ].filter(Boolean);
 
+  const subject = `${tag}${title}${hasInvoice ? `: ${ctx.number}` : ""}${amount && Number(ctx.total) > 0 ? ` · ${amount}` : ""}${ctx.email ? ` · ${ctx.email}` : ""}`;
   const text = `${tag}${title}\n\n${OWNER_EVENT_LEADS[kind] ?? ""}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join("\n")}\n\nMüşteri: ${customerUrl}\nFaturalar: ${invoicesUrl}\n`;
   const html = layout({
     lang: "tr",
@@ -1315,13 +1386,17 @@ export function complimentaryExpiryTemplate({ service, daysRemaining, lang, them
   const copy = {
     zh: {
       title: "免费服务即将到期",
+      lead: `${service.label} 的免费使用期还剩 ${daysRemaining} 天。到期后将按套餐原价转为付费订阅，需要付款才能继续运行。`,
       button: "查看服务",
     },
     de: {
       title: "Ihr kostenloser Dienst läuft bald ab",
+      lead: `Die kostenlose Nutzung von ${service.label} endet in ${daysRemaining} ${daysRemaining === 1 ? "Tag" : "Tagen"}. Danach wird daraus ein kostenpflichtiges Abonnement zum regulären Tarifpreis. Damit der Dienst weiterläuft, müssen Sie bezahlen.`,
       button: "Dienst ansehen",
     },
     fr: {
+      title: "Votre service gratuit expire bientôt",
+      lead: `La période gratuite de ${service.label} se termine dans ${daysRemaining} jour${daysRemaining === 1 ? "" : "s"}. Il devient ensuite un abonnement payant au tarif normal de l'offre : il faudra le régler pour que le service continue de fonctionner.`,
       button: "Voir le service",
     },
     en: {
@@ -1354,14 +1429,18 @@ export function complimentaryRevokedTemplate({ service, endsAt, lang, theme, pan
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "Europe/Istanbul" }).format(new Date(endsAt));
   const copy = {
     zh: {
+      title: `你的免费服务将于 ${date} 结束`,
+      lead: `${service.label} 的免费使用期将于 ${date} 结束。到期后将按套餐原价转为付费订阅，需要付款才能继续运行。`,
       button: "打开面板",
     },
     de: {
       title: `Ihr kostenloser Dienst endet am ${date}`,
+      lead: `Die kostenlose Nutzung von ${service.label} endet am ${date}. Danach wird daraus ein kostenpflichtiges Abonnement zum regulären Tarifpreis. Damit der Dienst weiterläuft, müssen Sie bezahlen.`,
       button: "Panel öffnen",
     },
     fr: {
       title: `Votre service gratuit prend fin le ${date}`,
+      lead: `La période gratuite de ${service.label} se termine le ${date}. Il devient ensuite un abonnement payant au tarif normal de l'offre : il faudra le régler pour que le service continue de fonctionner.`,
       button: "Ouvrir le panneau",
     },
     en: {
@@ -1424,6 +1503,8 @@ export function ticketReplyTemplate({ ticket, reply, lang, theme, panelUrl, auto
   lang = normalizeMailLang(lang);
   const tr = lang !== "en";
   const number = formatTicketNumber(ticket);
+  const title = lang === "zh" ? "你的工单有新回复" : (lang === "de" ? "Neue Antwort auf Ihr Support-Ticket" : lang === "fr" ? "Nouvelle réponse à votre ticket" : tr ? "Destek talebinize yanıt geldi" : "Your support ticket has a new reply");
+  const humanLead = lang === "zh" ? `DeployVera 回复了你的工单 ${number}“${ticket.subject}”。` : (lang === "de" ? `DeployVera hat auf Ihr Ticket ${number} „${ticket.subject}“ geantwortet.` : lang === "fr" ? `DeployVera a répondu à votre ticket ${number}, “${ticket.subject}”.` : tr
     ? `${number} numaralı “${ticket.subject}” talebiniz DeployVera ekibi tarafından yanıtlandı.`
     : `DeployVera replied to your ticket ${number}, “${ticket.subject}”.`);
   // Otomatik yanıt kendini yapay zekâ asistanı olarak belirtir; insan ekip arkadaşı gibi görünmez.
@@ -1432,6 +1513,7 @@ export function ticketReplyTemplate({ ticket, reply, lang, theme, panelUrl, auto
     en: `DeployVera AI Assistant replied to your ticket ${number}, “${ticket.subject}”. A human teammate will take over if needed.`,
     de: `Der DeployVera KI-Assistent hat auf Ihr Ticket ${number}, “${ticket.subject}”, geantwortet. Bei Bedarf übernimmt ein menschlicher Kollege.`,
     fr: `L’assistant IA de DeployVera a répondu à votre ticket ${number}, “${ticket.subject}”. Un membre de l’équipe prendra le relais si nécessaire.`,
+    zh: `DeployVera AI 助手已回复你的工单 ${number}“${ticket.subject}”。如有需要，会由真人同事接手。`,
   }[lang];
   const lead = auto && aiLead ? aiLead : humanLead;
   const button = lang === "zh" ? "查看回复" : (lang === "de" ? "Antwort anzeigen" : lang === "fr" ? "Voir la réponse" : tr ? "Yanıtı görüntüle" : "View reply");
@@ -1443,6 +1525,7 @@ export function ticketReplyTemplate({ ticket, reply, lang, theme, panelUrl, auto
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
+  return { subject: (lang === "zh" ? `支持回复：${number}` : lang === "de" ? `Support-Antwort: ${number}` : lang === "fr" ? `Réponse de l’assistance : ${number}` : tr ? `Destek yanıtı: ${number}` : `Support reply: ${number}`), text, html };
 }
 
 export async function sendTicketReplyMail({ to, ticket, reply, lang, theme, auto = false }) {
@@ -1516,6 +1599,7 @@ export function deploymentFailureTemplate({ deployment, panelUrl, theme, lang })
       leadHealth: `${name} uygulaması sağlık kontrolünü geçemedi.`, leadLoop: `${name} uygulaması başlarken kapanıyor ve tekrar tekrar yeniden başlatılıyor.`,
       leadRuntime: "Uygulama şu anda erişilebilir olmayabilir. Başlangıç komutunu, çalışma ortamını ve konteyner loglarını panelde kontrol edin.",
       leadBuild: `${name} uygulamasının derlemesi tamamlanamadı. Hata ayrıntılarını güvenli şekilde panelde inceleyebilirsiniz.`,
+      btnRuntime: "Uygulama ayrıntılarını aç", btnBuild: "Derleme ayrıntılarını aç",
     },
     en: {
       health: "Application health check failed", loop: "Application is in a restart loop", build: "Build failed",
@@ -1525,12 +1609,15 @@ export function deploymentFailureTemplate({ deployment, panelUrl, theme, lang })
       btnRuntime: "Open application details", btnBuild: "Open build details",
     },
     de: {
+      health: "Gesundheitsprüfung der Anwendung fehlgeschlagen", loop: "Anwendung startet ständig neu", build: "Build fehlgeschlagen",
       leadHealth: `${name} hat die Gesundheitsprüfung nicht bestanden.`, leadLoop: `${name} beendet sich beim Start und wird wiederholt neu gestartet.`,
       leadRuntime: "Die Anwendung ist möglicherweise gerade nicht erreichbar. Prüfen Sie Startbefehl, Laufzeitumgebung und Container-Logs im Panel.",
       leadBuild: `Der Build von ${name} konnte nicht abgeschlossen werden. Die Fehlerdetails können Sie sicher im Panel einsehen.`,
       btnRuntime: "Anwendungsdetails öffnen", btnBuild: "Build-Details öffnen",
     },
     fr: {
+      health: "Échec du contrôle de santé de l’application", loop: "L’application redémarre en boucle", build: "Échec du build",
+      leadHealth: `${name} a échoué au contrôle de santé.`, leadLoop: `${name} s’arrête au démarrage et redémarre en boucle.`,
       leadRuntime: "L’application peut être inaccessible en ce moment. Vérifiez la commande de démarrage, l’environnement d’exécution et les journaux du conteneur dans le panneau.",
       leadBuild: `Le build de ${name} n’a pas pu aboutir. Vous pouvez consulter les détails de l’erreur en toute sécurité dans le panneau.`,
       btnRuntime: "Ouvrir les détails de l’application", btnBuild: "Ouvrir les détails du build",
@@ -1539,9 +1626,11 @@ export function deploymentFailureTemplate({ deployment, panelUrl, theme, lang })
       health: "应用健康检查失败", loop: "应用陷入重启循环", build: "构建失败",
       leadHealth: `${name} 未通过健康检查。`, leadLoop: `${name} 启动时退出，并被反复重启。`,
       leadRuntime: "应用当前可能无法访问。请在控制面板中检查启动命令、运行环境和容器日志。",
+      leadBuild: `${name} 的构建未能完成。你可以在控制面板中安全地查看错误详情。`,
       btnRuntime: "打开应用详情", btnBuild: "打开构建详情",
     },
   }[lang];
+  const subject = `${runtime ? (health ? C.health : C.loop) : C.build}: ${name}`;
   const lead = runtime ? `${health ? C.leadHealth : C.leadLoop} ${C.leadRuntime}` : C.leadBuild;
   const text = `${subject}\n\n${lead}\n\n${panelUrl}\n`;
   const html = layout({
@@ -1559,7 +1648,11 @@ export function criticalSecurityAdvisoryTemplate({ lang } = {}) {
   lang = normalizeMailLang(lang);
   const panelUrl = `${PANEL}/clientarea`;
   const C = {
+    tr: { subject: "DeployVera güvenlik bildirimi", kicker: "Hizmet bildirimi", h: "Güvenlik güncellemesi", lead: "Hesabınızla ilgili açık bir güvenlik bildirimi var. Etkilenen projeyi ve düzeltme adımını görmek için panelinize giriş yapın.", btn: "Paneli aç" },
+    en: { subject: "DeployVera security notice", kicker: "Service notice", h: "Security update", lead: "You have an open security notice. Sign in to see the affected project and how to fix it.", btn: "Open dashboard" },
     de: { subject: "DeployVera-Sicherheitshinweis", kicker: "Servicehinweis", h: "Sicherheitsupdate", lead: "Für Ihr Konto liegt ein offener Sicherheitshinweis vor. Melden Sie sich im Panel an, um das betroffene Projekt und die Korrektur zu sehen.", btn: "Dashboard öffnen" },
+    fr: { subject: "Avis de sécurité DeployVera", kicker: "Avis de service", h: "Mise à jour de sécurité", lead: "Un avis de sécurité concerne votre compte. Connectez-vous au panneau pour voir le projet concerné et la correction.", btn: "Ouvrir le panneau" },
+    zh: { subject: "DeployVera 安全通知", kicker: "服务通知", h: "安全更新", lead: "你的账户有一条未处理的安全通知。请登录控制面板，查看受影响的项目和修复方法。", btn: "打开控制面板" },
   }[lang];
   const text = `${C.subject}\n\n${C.lead}\n\n${panelUrl}`;
   const html = layout({
@@ -1631,6 +1724,7 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const runtime = deployment.failureKind === "runtime" || deployment.failureKind === "health";
   const failureLabel = deployment.failureKind === "health" ? "Uygulama sağlık kontrolü başarısız" : "Uygulama yeniden başlatma döngüsünde";
   const firstBuild = !runtime && deployment.firstBuild === true;
+  const subject = `[Dağıtım] ${runtime ? failureLabel : firstBuild ? "İlk derleme başarısız" : "Derleme başarısız"}: ${name}`;
   const cause = runtime ? null : failureReasonLabel(deployment.failureReason);
   const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const text = `${subject}\n\nHata kodu: ${errorCode}\n${cause ? `Olası neden: ${cause}\n` : ""}Uygulama: ${name}\nMüşteri: ${customerEmail}\n\nGüvenli build ayrıntıları: ${adminUrl}\n`;
@@ -1693,6 +1787,7 @@ export function adminDeploymentRiskTemplate({ deployment, finding, sha, source =
   const rule = String(finding?.code || "DEPLOYMENT_RISK").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
   const reason = String(finding?.message || "Güvenlik politikası eşleşmesi").replace(/[\r\n<>]/g, " ").slice(0, 500);
   const containmentSummary = describeRiskContainment(containment);
+  const subject = `[Güvenlik] ${rule}: ${name}`;
     <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(mode)}. Kaynak kodu ve günlükler bu e-postaya eklenmedi.</p>
     <table role="presentation" style="width:100%;border-collapse:collapse;">
     </table>
@@ -1712,6 +1807,7 @@ export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, 
   const safeState = String(poolState || "bilinmiyor").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
   const safeAction = String(action || "").replace(/[^a-zA-Z0-9_./: -]/g, "").slice(0, 180);
   const safeError = String(poolError || "").replace(/[\r\n<>]/g, " ").slice(0, 300);
+  const subject = `[DeployVera] ${safeCode}: API hata bildirimi`;
   const text = `${subject}\n\nHata kodu: ${safeCode}\nMüşteri: ${safeEmail}\nHizmet: ${safeId}\nDurum: ${safeState}\nİşlem: ${safeAction}\n${safeError ? `Not: ${safeError}\n` : ""}\n${adminUrl}`;
     <table role="presentation" style="width:100%;border-collapse:collapse;">
     </table>
@@ -1732,6 +1828,7 @@ export function deploymentSupportTemplate({ deployment, subject, message, theme 
     en: { app: "Application", hello: "Hello,", team: "DeployVera Technical Support", btn: "Open deployment details" },
     de: { app: "Anwendung", hello: "Guten Tag,", team: "DeployVera Technischer Support", btn: "Deployment-Details öffnen" },
     fr: { app: "Application", hello: "Bonjour,", team: "Support technique DeployVera", btn: "Ouvrir les détails du déploiement" },
+    zh: { app: "应用", hello: "你好，", team: "DeployVera 技术支持", btn: "打开部署详情" },
   }[lang];
   const safeSubject = String(subject).replace(/[\r\n]+/g, " ").trim().slice(0, 160);
   const safeMessage = String(message).trim().slice(0, 4000);
@@ -1758,6 +1855,7 @@ export async function sendDeploymentSupportMail({ to, deployment, subject, messa
     return { delivered: false };
   }
   const info = await sendTracked("deployment_support", {
+    ...senderHeaders(MANUAL_REPLY_TO_EMAIL, `${FROM_NAME} ${{ tr: "Teknik Destek", en: "Technical Support", de: "Technischer Support", fr: "Support technique", zh: "技术支持" }[normalizeMailLang(lang)]}`),
     to,
     subject: safeSubject,
     text,
@@ -1804,6 +1902,7 @@ const NEWSLETTER_FOOTER = {
   en: { why: "You are receiving this message because you subscribed to DeployVera e-mails or have a DeployVera account.", unsubscribe: "Unsubscribe from these e-mails" },
   de: { why: "Sie erhalten diese Nachricht, weil Sie DeployVera-E-Mails abonniert haben oder ein DeployVera-Konto besitzen.", unsubscribe: "Diese E-Mails abbestellen" },
   fr: { why: "Vous recevez ce message car vous êtes abonné aux e-mails DeployVera ou titulaire d’un compte DeployVera.", unsubscribe: "Se désabonner de ces e-mails" },
+  zh: { why: "你收到此邮件是因为你订阅了 DeployVera 邮件或拥有 DeployVera 账户。", unsubscribe: "取消订阅这些邮件" },
 };
 
 /** Newsletter / announcement. Plain-text paragraphs; HTML is always escaped. */
@@ -1818,6 +1917,7 @@ export function newsletterTemplate({ lang, subject, body, unsubscribeUrl, theme 
       ${paragraphs.map((part) => `<p class="nb-muted" style="margin:0 0 14px;font-size:16px;line-height:1.6;color:${palette.muted};white-space:pre-line;">${escapeHtml(part)}</p>`).join("")}
       <p class="nb-subtle" style="margin:28px 0 0;font-size:13px;line-height:1.6;color:${palette.subtle};">${escapeHtml(footer.why)}<br><a href="${escapeHtml(unsubscribeUrl)}" class="nb-muted" style="color:${palette.muted};text-decoration:underline;">${escapeHtml(footer.unsubscribe)}</a></p>`,
   });
+  const text = `${subject}\n\n${paragraphs.join("\n\n")}\n\n--\n${footer.why}\n${footer.unsubscribe}: ${unsubscribeUrl}\n`;
   return { subject, text, html };
 }
 
@@ -1841,7 +1941,11 @@ export async function sendNewsletterMail({ to, lang, subject, body, unsubscribeU
 }
 
 const CONFIRM_COPY = {
+  tr: { subject: "DeployVera e-postalarına aboneliğinizi onaylayın", title: "Aboneliğinizi onaylayın", lead: "Bu adres için DeployVera duyurularına abonelik isteği aldık. Onaylarsanız duyuruları bu adrese göndereceğiz.", button: "Aboneliği onayla", expiry: "Bağlantı 7 gün geçerlidir.", ignore: "Bu isteği siz yapmadıysanız bu e-postayı yok sayın; onaylamadıkça hiçbir e-posta almazsınız." },
   en: { subject: "Confirm your DeployVera e-mail subscription", title: "Confirm your subscription", lead: "This address was used to subscribe to DeployVera announcements. If you confirm, we will send announcements to it.", button: "Confirm subscription", expiry: "The link is valid for 7 days.", ignore: "If you did not request this, ignore this e-mail; you will not receive anything unless you confirm." },
+  de: { subject: "Bestätigen Sie Ihr DeployVera-E-Mail-Abonnement", title: "Abonnement bestätigen", lead: "Mit dieser Adresse wurden DeployVera-Ankündigungen abonniert. Wenn Sie bestätigen, schicken wir sie Ihnen zu.", button: "Abonnement bestätigen", expiry: "Der Link ist 7 Tage gültig.", ignore: "Wenn Sie dies nicht angefordert haben, ignorieren Sie diese E-Mail; ohne Bestätigung erhalten Sie nichts." },
+  fr: { subject: "Confirmez votre abonnement aux e-mails DeployVera", title: "Confirmez votre abonnement", lead: "Cette adresse a été saisie pour recevoir les annonces DeployVera. Si vous confirmez, nous vous les enverrons.", button: "Confirmer l’abonnement", expiry: "Le lien est valable 7 jours.", ignore: "Si vous n’êtes pas à l’origine de cette demande, ignorez cet e-mail ; sans confirmation, vous ne recevrez rien." },
+  zh: { subject: "请确认你的 DeployVera 邮件订阅", title: "确认你的订阅", lead: "有人使用此邮箱订阅了 DeployVera 公告。确认后，我们会向此邮箱发送公告。", button: "确认订阅", expiry: "链接 7 天内有效。", ignore: "如果这不是你本人的操作，请忽略此邮件；未经确认，你不会收到任何邮件。" },
 };
 
 /** Double opt-in confirmation mail. HTML is escaped; link is shown in plain text too. */
@@ -2002,6 +2106,7 @@ export async function sendUserMilestoneMail({ userId, to, name, lang = "en", mil
 }
 
 export function sendAdminUserMilestoneMail({ milestone, activeUsers, email, delivered }) {
+  const subject = `${milestone}. aktif kullanıcı: ${maskRecipient(email)}`;
   const text = `${milestone}. aktif doğrulanmış kullanıcıya ulaşıldı (aktif sayı: ${activeUsers}).\nHediye: ömür boyu %50 indirim, tüm paketler (users.founder_discount_percent = 50, kurucu kontenjanından düşmez).\nKullanıcıya kutlama e-postası: ${delivered ? "gönderildi" : "GÖNDERİLEMEDİ"}.\n`;
   return sendAdminNotification({ subject, text, html }, "admin_user_milestone");
 }
@@ -2064,6 +2169,7 @@ export async function sendSuspendedPurgeWarningMail({ userId, to, name, lang = "
 
 export function sendAdminSuspendedPurgeMail({ purged = [], failed = [], mode }) {
   const subject = `Askıdaki hesap verisi ${mode === "enforce" ? "silindi" : "silinecekti (deneme)"}: ${purged.length} hesap${failed.length ? `, ${failed.length} hata` : ""}`;
+  const line = (r) => `- ${r.userId}: ${r.services} hizmet${r.error ? `; HATA: ${r.error}` : ""}`;
   const text = `${subject}\n\n${[...purged, ...failed].map(line).join("\n")}\n\nFaturalar ve hesap kayıtları korunur; hesaplar askıda kalır.\n`;
   return sendAdminNotification({ subject, text, html }, "admin_suspended_purge");
 }
@@ -2148,28 +2254,37 @@ export function runtimeProcessSuspicionTemplate({ name, lang = "en", deploymentN
   const normalizedLang = ["tr", "en", "de", "fr", "zh"].includes(String(lang || "").trim().toLowerCase())
     ? String(lang).trim().toLowerCase()
     : "en";
+  const safeApp = String(deploymentName || { tr: "Uygulama", en: "Application", de: "Anwendung", fr: "Application", zh: "应用" }[normalizedLang]).slice(0, 120);
   const safeRule = String(rule || "RUNTIME_POLICY").slice(0, 80);
   const copy = {
     tr: {
       subject: `Güvenlik uyarısı: ${safeApp} geçici olarak durduruldu`,
+      lead: `${safeApp} konteynerinde kullanım politikamıza aykırı, şüpheli bir işlem (${safeRule}) tespit ettik ve yalnızca bu uygulamayı geçici olarak durdurduk. Hesabınız ve verileriniz silinmedi.`,
+      hacked: "Bunu siz yapmadıysanız uygulamanız veya hesabınız ele geçirilmiş olabilir. Parolanızı ve ortam değişkenlerindeki anahtarları değiştirip destek talebi açın, birlikte inceleyelim.",
       button: "Destek talebi aç",
     },
     en: {
       subject: `Security notice: ${safeApp} was temporarily stopped`,
+      lead: `We detected a suspicious process (${safeRule}) in ${safeApp} that violates our Acceptable Use Policy, so we temporarily stopped this app. Your account and files were not deleted.`,
+      hacked: "If you didn't start this, your app or credentials may be compromised. Change your secrets and password, then open a support ticket and we'll review and restore the app with you.",
       button: "Open support ticket",
     },
     de: {
       subject: `Sicherheitshinweis: ${safeApp} wurde vorübergehend gestoppt`,
+      lead: `In ${safeApp} haben wir einen verdächtigen Prozess (${safeRule}) festgestellt und die App vorübergehend gestoppt. Ihr Konto wurde nicht gelöscht.`,
       hacked: "Falls dies nicht von Ihnen stammt, wurden möglicherweise Zugangsdaten kompromittiert. Bitte ändern Sie Ihre Secrets und eröffnen Sie ein Support-Ticket.",
       button: "Support-Ticket öffnen",
     },
     fr: {
       subject: `Alerte sécurité : ${safeApp} a été temporairement arrêté`,
+      lead: `Nous avons détecté dans ${safeApp} un processus suspect (${safeRule}) contraire à nos conditions d'utilisation. L'application est arrêtée temporairement ; votre compte n'a pas été supprimé.`,
       hacked: "Si vous n'êtes pas à l'origine de cette activité, vos accès ont peut-être été compromis. Renouvelez vos secrets et ouvrez un ticket de support.",
       button: "Ouvrir un ticket",
     },
     zh: {
       subject: `安全提醒：${safeApp} 已被临时停止`,
+      lead: `我们在 ${safeApp} 容器内检测到违反使用政策的可疑进程（${safeRule}），因此已临时停止该应用。你的账户和数据未被删除。`,
+      hacked: "如果这不是你的本意，你的应用或凭据可能已泄露。请立即更换密码和环境变量，并提交支持工单以便我们协助排查恢复。",
       button: "提交支持工单",
     },
   }[normalizedLang];
@@ -2202,16 +2317,33 @@ export function firstDeployReviewTemplate({ name, lang = "en", deploymentName = 
   const panelUrl = `${publicAppOrigin()}/clientarea?feedback=1`;
   const copy = {
     tr: {
+      subject: `${safeApp} yayında. DeployVera deneyiminiz nasıl?`,
+      lead: `${safeName ? `Merhaba ${safeName}, ilk` : "İlk"} projeniz (${safeApp}) DeployVera'da canlıya alındı.`,
+      body: "Kurulum, hız ve kullanım kolaylığı için puan verip kısaca yorum yazar mısınız? Yorumunuz, platformda neyi geliştireceğimizi doğrudan etkiliyor.",
+      button: "Deneyiminizi paylaşın",
     },
     en: {
+      subject: `${safeApp} is live. How was your DeployVera experience?`,
+      lead: `${safeName ? `Hi ${safeName}, your` : "Your"} first project (${safeApp}) is now live on DeployVera.`,
+      body: "Would you rate your experience and leave a short review? Your feedback directly shapes what we build next.",
+      button: "Share your review",
     },
     de: {
+      subject: `${safeApp} ist online. Wie lief es mit DeployVera?`,
+      lead: `${safeName ? `Hallo ${safeName}, ` : ""}Ihr erstes Projekt (${safeApp}) läuft jetzt live auf DeployVera.`,
+      body: "Mögen Sie kurz eine Bewertung oder ein paar Zeilen Feedback dalassen? Das hilft uns sehr.",
       button: "Feedback geben",
     },
     fr: {
+      subject: `${safeApp} est en ligne. Comment ça s'est passé ?`,
+      lead: `${safeName ? `Bonjour ${safeName}, votre` : "Votre"} premier projet (${safeApp}) est maintenant en ligne sur DeployVera.`,
+      body: "Pourriez-vous noter votre expérience et laisser un court avis ? Vos retours nous aident directement à améliorer la plateforme.",
       button: "Laisser un avis",
     },
     zh: {
+      subject: `${safeApp} 上线了，DeployVera 用着怎么样？`,
+      lead: `${safeName ? `${safeName} 你好，` : ""}你的第一个项目（${safeApp}）已经在 DeployVera 上线了。`,
+      body: "给这次部署体验打个分、写两句评价吧，你的反馈会直接帮助我们改进产品。",
       button: "分享评价",
     },
   }[normalizedLang];
@@ -2244,18 +2376,33 @@ export function referralInvitePromptTemplate({ name, lang = "en", referralCode =
   const inviteUrl = `${publicAppOrigin()}/register?ref=${encodeURIComponent(referralCode)}`;
   const copy = {
     tr: {
+      subject: "Bir arkadaşınızı davet edin, ikiniz de %20 indirim kazanın",
+      lead: `${safeName ? `Merhaba ${safeName}, ` : ""}DeployVera'yı beğendiyseniz arkadaşlarınıza da önerin.`,
+      body: `Size özel davet bağlantınızla kayıt olan her arkadaşınız %20 indirim kazanır, sizin hesabınıza da %20 davet indirimi tanımlanır. Davet bağlantınız: ${inviteUrl}`,
+      button: "Davet bağlantısını aç",
     },
     en: {
       subject: "Invite a friend and both get 20% off",
+      lead: `${safeName ? `Hi ${safeName}, enjoying` : "Enjoying"} DeployVera? Share your personal invite link.`,
+      body: `Every friend who signs up with your link gets 20% off, and you get a 20% referral discount too. Your invite link: ${inviteUrl}`,
+      button: "Open invite link",
     },
     de: {
+      subject: "Freunde einladen: 20 % Rabatt für beide",
+      lead: `${safeName ? `Hallo ${safeName}, gefällt` : "Gefällt"} Ihnen DeployVera?`,
+      body: `Jeder Freund, der sich über Ihren Link registriert, erhält 20 % Rabatt, und Sie ebenfalls 20 %. Ihr Link: ${inviteUrl}`,
       button: "Einladungslink öffnen",
     },
     fr: {
+      subject: "Parrainez un ami : 20 % de réduction pour vous deux",
+      lead: `${safeName ? `Bonjour ${safeName}, vous` : "Vous"} appréciez DeployVera ?`,
       body: `Chaque ami inscrit via votre lien reçoit 20 % de réduction, et vous aussi. Votre lien : ${inviteUrl}`,
       button: "Voir mon lien",
     },
     zh: {
+      subject: "邀请好友注册，双方都享 8 折优惠",
+      lead: `${safeName ? `${safeName} 你好，` : ""}喜欢 DeployVera 吗？分享你的专属邀请链接吧！`,
+      body: `好友通过你的链接注册即可享 8 折，你也能获得 8 折邀请优惠。专属链接：${inviteUrl}`,
       button: "查看邀请链接",
     },
   }[normalizedLang];
@@ -2286,17 +2433,29 @@ export async function sendReferralJoinedMail({ to, name, lang = "en" }) {
   const panelUrl = `${publicAppOrigin()}/clientarea`;
   const copy = {
     tr: {
+      subject: "Arkadaşınız davetinizle katıldı: %20 indiriminiz hazır",
+      body: `${name ? `Merhaba ${name}, davet` : "Davet"} bağlantınızla yeni bir kullanıcı DeployVera'ya kayıt oldu. Hesabınıza %20 davet indirimi tanımlandı.`,
+      button: "Panele git",
     },
     en: {
+      subject: "A friend joined via your invite (20% discount unlocked)",
+      body: `${name ? `Hi ${name}, someone` : "Someone"} just signed up using your referral link. Your 20% referral discount is now active on your account.`,
       button: "Open Dashboard",
     },
     de: {
+      subject: "Ein Freund hat sich über Ihren Link registriert (20 % Rabatt)",
+      body: `${name ? `Hallo ${name}, jemand` : "Jemand"} hat sich über Ihren Einladungslink angemeldet. Ihre 20 % Rabatt sind jetzt aktiv.`,
       button: "Zum Dashboard",
     },
     fr: {
+      subject: "Un ami a rejoint via votre lien (20 % de réduction)",
+      body: `${name ? `Bonjour ${name}, un` : "Un"} ami vient de s'inscrire avec votre lien. Votre remise de 20 % est désormais active.`,
       button: "Ouvrir le panneau",
     },
     zh: {
+      subject: "好友已通过你的邀请注册，8 折优惠已到账",
+      body: `${name ? `${name} 你好，` : ""}有好友用你的邀请链接注册了，你的 8 折邀请优惠已生效。`,
+      button: "进入控制面板",
     },
   }[normalizedLang];
   if (undelivered("referral_joined", to)) return { delivered: false };
@@ -2316,6 +2475,7 @@ export async function sendReferralJoinedMail({ to, name, lang = "en" }) {
 export async function sendAdminReviewSubmittedMail({ userEmail, userName, deploymentName, rating, comment }) {
   const adminTo = process.env.ADMIN_NOTIFY_EMAIL || process.env.SUPPORT_EMAIL || "admin@example.com";
   if (undelivered("admin_review_notice", adminTo)) return { delivered: false };
+  const subject = `[DeployVera Yorum] ${rating}/5 ★: ${userEmail}`;
   const text = `Kullanıcı: ${userName || "-"} (${userEmail})\nProje: ${deploymentName || "-"}\nPuan: ${rating}/5\n\nYorum:\n${comment}\n`;
   const html = layout({
     severity: "info",
@@ -2356,6 +2516,7 @@ import { weeklyDigestCopy } from "./weekly-digest-copy.js";
 export function weeklyDigestTemplate({ name, lang = "en", rows = [], free = false, monthlyPrice = null, unsubscribeUrl = null, panel = PANEL }) {
   const firstName = String(name || "").trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, "").slice(0, 40);
   const copy = weeklyDigestCopy({ lang: normalizeMailLang(lang), firstName, rows, free, monthlyPrice, panel });
+  const projectsText = copy.projects.map((p) => `${p.name}${p.url ? `: ${p.url}` : ""}\n${p.lines.map((l) => `  - ${l}`).join("\n")}`).join("\n\n");
   const text = `${copy.greeting}\n\n${copy.intro}\n\n${projectsText}\n\n${copy.note}${copy.upsell ? `\n\n${copy.upsell.text}\n${copy.upsell.url}` : ""}\n\n${copy.sign}\n${copy.footer}${unsubscribeUrl ? `\n${copy.unsubscribe}: ${unsubscribeUrl}` : ""}\n`;
   const p = (s, c, extra = "") => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};${extra}">${s}</p>`;
   const html = layout({
@@ -2405,6 +2566,7 @@ export function errorTrackingAlertTemplate({ lang, title, projectName, serviceId
         heading: "Uygulamanızda yeni bir hata kaydedildi",
         lead: `${project} için hata takibi yeni bir hata bildirdi.`,
         label: "Hata", button: "Hatayı panelde aç",
+        note: "Aynı hata için saatte en fazla bir e-posta gönderilir. Hata takibini kapatarak bildirimleri durdurabilirsiniz.",
       }
     : {
         subject: `New error: ${issue.slice(0, 80)}`,
@@ -2450,6 +2612,7 @@ export function featureAnnouncementTemplate({ lang, key, unsubscribeUrl, panel =
   const copy = announcementCopy(key, l, panel);
   if (!copy) throw Object.assign(new Error("unknown announcement"), { code: "ANNOUNCEMENT_UNKNOWN" });
   const footer = NEWSLETTER_FOOTER[l] || NEWSLETTER_FOOTER.en;
+  const text = `${copy.subject}\n\n${announcementText(copy)}\n\n--\n${footer.why}\n${footer.unsubscribe}: ${unsubscribeUrl}\n`;
   const html = layout({
     lang: l,
     body: (c) => `

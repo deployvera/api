@@ -24,6 +24,7 @@ const TRIAGE_TOOL = {
   },
 };
 
+const STYLE_NOTE = `Üslup: sıcak, kısa, samimi ama saygılı; gereksiz özür, abartı, slogan ve kurumsal kalıp yok. Sade ve doğrudan cümle kur. Uzun tire (—) ve "X değil, Y" kalıbını kullanma. "Harika soru", "umarım yardımcı olur", "başka sorunuz olursa" gibi açılış ve kapanış kalıpları yazma. Müşteriden bir şey isteyeceksen tek şey iste. Almanca yanıtta "Sie", Çince yanıtta "你" hitabını kullan. Türk müşteriye Türkçe ("Merhaba," ile başla, "siz" hitabı), diğerlerine kendi dillerinde yaz. 2-5 kısa cümle. Emoji yok. Altına imza/isim yazma; kurucunun adını asla yazma.`;
 
 export function buildSystemPrompt({ examples = [] } = {}) {
   const shots = examples.length

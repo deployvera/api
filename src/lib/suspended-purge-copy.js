@@ -28,6 +28,7 @@ export function purgeWarningCopy({ lang, firstName = "", purgeAfter }) {
       subject: "Die Daten Ihres gesperrten Kontos werden in 7 Tagen gelöscht",
       greeting: hi("Hallo", ","),
       lead: "Ihr DeployVera-Konto ist gesperrt.",
+      body: `${date ? `Am ${date}` : "In 7 Tagen"} werden alle Apps, Datenbanken und Dateien in Ihrem Konto dauerhaft gelöscht. Gelöschte Daten können nicht wiederhergestellt werden. Ihre Rechnungen bewahren wir für die gesetzliche Frist auf.`,
       action: "Wenn Sie glauben, dass es sich um einen Fehler handelt, oder Ihre Daten sichern möchten, antworten Sie vor diesem Datum auf diese E-Mail oder eröffnen Sie ein Support-Ticket. Solange Ihr Einspruch geprüft wird, wird nichts gelöscht.",
       sign: "DeployVera",
     },
@@ -40,6 +41,11 @@ export function purgeWarningCopy({ lang, firstName = "", purgeAfter }) {
       sign: "DeployVera",
     },
     zh: {
+      subject: "账户已暂停：数据将在 7 天后删除",
+      greeting: hi("你好", "，"),
+      lead: "你的 DeployVera 账户已被暂停。",
+      body: `${date ? `${date}` : "7 天后"}，你账户中的所有应用、数据库和文件将被永久删除，删除后无法恢复。你的发票将在法定保存期内保留。`,
+      action: "如果你认为这是误操作，或希望取回数据，请在该日期前回复此邮件或提交工单。在审核你的申诉期间不会删除任何数据。",
       sign: "DeployVera",
     },
   }[L];

@@ -12,8 +12,10 @@ const ERROR_TRACKING = {
   path: "/clientarea/services",
   copy: {
     tr: {
+      subject: "Uygulama hatalarınızı artık DeployVera'da görün",
       greeting: "Merhaba,",
       blocks: [
+        "DeployVera'ya hata takibi eklendi. Deneme sürenizde ve ücretli planlarda servis sayfanızdan tek tıkla açabilirsiniz. Uygulamanızdaki hatalar panelde yığın izi ve tekrar sayısıyla listelenir; yeni bir hata olduğunda size e-posta gelir. Sentry SDK'ları ile uyumludur (Node.js, Python, PHP, tarayıcı JavaScript).",
         "Kullanmak için: Panel → Servis → Hata takibi → Aç.",
       ],
       closing: ["İyi çalışmalar,", "DeployVera"],
@@ -23,14 +25,17 @@ const ERROR_TRACKING = {
       subject: "See your application errors inside DeployVera",
       greeting: "Hello,",
       blocks: [
+        "Error tracking is now part of DeployVera. During your trial and on paid plans you can turn it on from your service page with one click. Errors from your application are listed in the panel with stack traces and counts, and you get an email when a new error appears. It works with Sentry SDKs (Node.js, Python, PHP, browser JavaScript).",
         "To use it: Panel → Service → Error tracking → Turn on.",
       ],
       closing: ["Best regards,", "DeployVera"],
       button: "Open my services",
     },
     de: {
+      subject: "Fehler Ihrer Anwendung sehen Sie jetzt direkt in DeployVera",
       greeting: "Hallo,",
       blocks: [
+        "In DeployVera gibt es jetzt eine Fehlerverfolgung. Während Ihrer Testphase und in bezahlten Tarifen schalten Sie sie auf der Seite Ihres Dienstes mit einem Klick ein. Fehler Ihrer Anwendung erscheinen im Panel mit Stacktrace und Häufigkeit, und bei einem neuen Fehler erhalten Sie eine E-Mail. Kompatibel mit Sentry-SDKs (Node.js, Python, PHP, Browser-JavaScript).",
         "So geht es: Panel → Dienst → Fehlerverfolgung → Einschalten.",
       ],
       closing: ["Viele Grüße", "DeployVera"],
@@ -47,9 +52,13 @@ const ERROR_TRACKING = {
       button: "Ouvrir mes services",
     },
     zh: {
+      subject: "应用报错，现在可以直接在 DeployVera 里看",
+      greeting: "你好，",
       blocks: [
+        "DeployVera 现已提供错误追踪。在试用期内以及付费套餐中，你可以在服务页面一键开启。应用中的错误会连同堆栈信息和次数显示在控制面板中，出现新错误时你会收到电子邮件。兼容 Sentry SDK（Node.js、Python、PHP、浏览器 JavaScript）。",
         "使用方法：控制面板 → 服务 → 错误追踪 → 开启。",
       ],
+      closing: ["祝顺利", "DeployVera"],
       button: "打开我的服务",
     },
   },

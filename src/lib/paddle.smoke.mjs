@@ -164,6 +164,8 @@ const tplWithPdf = paymentTemplate({
   panelUrl: "https://deployvera.com/clientarea/invoices/inv-1",
   hasAttachment: true,
 });
+assert.match(tplWithPdf.text, /Resmi faturanız PDF olarak ektedir/);
+assert.match(tplWithPdf.html, /Resmi faturanız PDF olarak ektedir/);
 
 let pdfAttempt = 0;
 const sentEmails = [];

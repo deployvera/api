@@ -76,6 +76,7 @@ const order = adminServiceOrderTemplate({
   planName: "Docker Başlangıç",
 });
 
+assert.equal(order.subject, "Yeni hizmet siparişi: Docker Başlangıç");
 assert.match(order.text, /customer@example\.com/);
 assert.match(order.text, /DV-2026-0003/);
 assert.match(order.text, /118,80 ₺/);
@@ -135,6 +136,7 @@ const buildFailure = deploymentFailureTemplate({
   theme: "dark",
   lang: "tr",
 });
+assert.equal(buildFailure.subject, "Derleme başarısız: site <unsafe>");
 assert.match(buildFailure.text, /clientarea\/deployments\/deployment-1/);
 assert.match(buildFailure.html, /site &lt;unsafe&gt;/);
 assert.doesNotMatch(buildFailure.html, /site <unsafe>/);
@@ -143,6 +145,7 @@ const adminFirst = adminDeploymentFailureTemplate({
   deployment: { id: "d1", name: "site", firstBuild: true, failureReason: { code: "configuration", confidence: "detected" } },
   customerEmail: "a@example.com",
 });
+assert.match(adminFirst.subject, /İlk derleme başarısız: site/);
 assert.match(adminFirst.text, /Olası neden: Ortam değişkeni \(\.env\) eksik veya geçersiz/);
 assert.match(adminFirst.html, /Olası neden/);
 const adminPossible = adminDeploymentFailureTemplate({
@@ -203,6 +206,7 @@ for (const lang of ["de", "fr"]) {
   assert.match(reset.html, /reset\?a=1&amp;b=2/);
   assert.match(reset.text, /15/);
   const changed = passwordChangedTemplate({ lang });
+  assert.match(changed.text, lang === "de" ? /abgemeldet/ : /sessions ont été fermées/);
   const args = { lang, invoice: { number: "TEST-42", subtotal: 100, tax: 20, total: 120, currency: "EUR" }, panelUrl: "https://example.com/invoice" };
   for (const template of [invoiceTemplate, paymentTemplate, overdueTemplate, suspendedTemplate]) {
     const result = template(args);
