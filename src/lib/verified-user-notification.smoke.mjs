@@ -37,3 +37,15 @@ const sender=mailer.match(/export const sendAdminVerifiedUserMail = ([\s\S]*?\n}
 let deliveries=0;const send=runInNewContext('('+sender.slice(0,-1)+')',{Promise,adminVerifiedUserTemplate:x=>x,sendAdminNotification:async()=>{deliveries++;return{delivered:true}}});
 await send({user:{status:'PENDING_VERIFICATION',email_verified:false}});await send({user:{status:'ACTIVE',email_verified:false}});assert.equal(deliveries,0);await send({user:{status:'ACTIVE',email_verified:true}});assert.equal(deliveries,1);
 console.log('PASS: signup silent, OTP invalid/expired/replay silent, concurrent activation only one notification, SMTP failure does not fail verification, sender rejects unverified accounts');
+
+// Kullanıcının "Bizi nereden duydunuz?" beyanı yönetici mailinde ayrı satırda görünür
+{
+  const { adminVerifiedUserTemplate } = await import("./mailer.js");
+  const base = { email: "a@example.invalid", created_at: "2026-12-21T08:00:00Z" };
+  const declared = adminVerifiedUserTemplate({ user: { ...base, source: "linkedin", medium: "self_reported", campaign: "Ahmet'in gönderisi", referrer_host: "" } });
+  assert.match(declared.text, /Beyanı \(Bizi nereden duydunuz\?\): LinkedIn · “Ahmet'in gönderisi”/);
+  assert.match(declared.text, /Nereden geldi: Doğrudan \(direct\)/);
+  const silent = adminVerifiedUserTemplate({ user: { ...base, source: "google", medium: "organic", referrer_host: "www.google.com" } });
+  assert.match(silent.text, /Beyanı \(Bizi nereden duydunuz\?\): Yanıtlamadı/);
+  assert.match(silent.text, /Nereden geldi: www\.google\.com \(google \/ organic\)/);
+}
