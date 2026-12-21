@@ -53,6 +53,7 @@ export function shapeOwners(rows) {
  * Express ara katmanları: [ön kapı (kapalı/Traefik -> 404), hız sınırı, belirteç (yanlış -> 404), JSON, işleyici].
  * Ön kapı ve belirteç JSON ayrıştırmadan önce çalışır: kapalıyken bozuk gövde bile 400 sızdırmaz.
  */
+export function createEngineOwnerMiddlewares({ query, rateLimiter, json, getToken, log = console }) {
   const handler = async (req, res) => {
     const uuids = parseUuids(req.body);
     if (!uuids) return res.status(400).json({ status: "Invalid uuids", code: "INVALID_UUIDS" });
@@ -64,6 +65,22 @@ export function shapeOwners(rows) {
       log.warn?.(`[engine-owners] sorgu başarısız: ${error.code ?? error.message}`);
       return res.status(500).json({ status: "Lookup failed", code: "LOOKUP_FAILED" });
     }
+  };
+  return engineGate({ rateLimiter, json, getToken }, handler);
+}
+
+/** Ortak kapı: ön kapı, hız sınırı, belirteç, JSON, ardından işleyici. */
+export function engineGate({ rateLimiter, json, getToken = () => process.env.ENGINE_OWNER_LOOKUP_TOKEN }, handler) {
+  const notFound = (res) => res.status(404).json({ status: "Not found" });
+  const token = () => String(getToken() ?? "");
+  const front = (req, res, next) => {
+    if (token().length < MIN_TOKEN_LENGTH) return notFound(res);
+    if (PROXY_HEADERS.some((name) => req.headers?.[name] !== undefined)) return notFound(res);
+    return next();
+  };
+  const auth = (req, res, next) => {
+    const match = /^Bearer (.+)$/.exec(String(req.headers?.authorization ?? ""));
+    return match && tokenMatches(match[1], token()) ? next() : notFound(res);
   };
   return [front, ...(rateLimiter ? [rateLimiter] : []), auth, ...(json ? [json] : []), handler];
 }

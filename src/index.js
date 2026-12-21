@@ -148,6 +148,7 @@ import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as coolifyClient from "./lib/coolify.js";
 import { makeBridgeItemOwners } from "./lib/bridge-item-owners.js";
 import { createEngineOwnerMiddlewares } from "./lib/engine-owner-lookup.js";
+import { createEngineTrafficMiddlewares } from "./lib/engine-traffic.js";
 import { scheduleAccessPoller, sqlAccessStore } from "./lib/access-poller.js";
 import { internalScrubCommercialMiddleware, isInternalBlockedApiPath, signupProfileProblem, suspendedAppealProblem } from "./lib/panel-parity.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
@@ -614,6 +615,13 @@ const errorTrackingAlertLimiter = createAlertLimiter({ redis: redisClient });
 app.post("/internal/engine/owners", ...createEngineOwnerMiddlewares({
   query: (uuids) => sql`SELECT * FROM engine_owner_lookup(${uuids}::text[])`,
   rateLimiter: rateLimit({ name: "engine-owners", max: 60, windowSeconds: 60, keyFrom: () => "engine" }),
+  json: express.json({ limit: "64kb" }),
+}));
+
+// Aynı kapı (ENGINE_OWNER_LOOKUP_TOKEN, Traefik başlığı 404, 60/dk): uuid başına uç trafiği özeti (bkz. lib/engine-traffic.js).
+app.post("/internal/engine/traffic", ...createEngineTrafficMiddlewares({
+  query: (uuids, days) => sql`SELECT * FROM engine_traffic_summary(${uuids}::text[], ${days}::integer)`,
+  rateLimiter: rateLimit({ name: "engine-traffic", max: 60, windowSeconds: 60, keyFrom: () => "engine" }),
   json: express.json({ limit: "64kb" }),
 }));
 
