@@ -22,6 +22,9 @@ const domainUrls = ["https://site-ab12.apps.deployvera.com", "https://example.co
   assert.equal(body.spec.strategy, "railpack");
   assert.deepEqual(body.spec.health, { path: "/healthz" });
   assert.deepEqual(body.spec.limits, { memory_mb: 512, cpus: 0.5 });
+  assert.deepEqual(body.spec.build, { memory_mb: 2048, cpus: 1 });
+  assert.equal(body.spec.edge.noindex, false);
+  assert.equal(body.spec.edge.basic_auth, undefined);
   // PATCH id ve replicas taşımaz (replicas yaşam döngüsü uçlarının işidir).
   assert.deepEqual(Object.keys(patchBodyFrom(body)).sort(), ["hosts", "port", "source", "spec"]);
 }
@@ -45,11 +48,14 @@ const domainUrls = ["https://site-ab12.apps.deployvera.com", "https://example.co
   // Önizleme parolası: yalnız bcrypt özeti kabul edilir; düz metin asla gövdeye girmez.
   const hash = await bcrypt.hash("preview-password-1", 4);
   const withAuth = workloadBody(deployment, { previewAuth: { username: "preview", passwordHash: hash } });
+  assert.deepEqual(withAuth.spec.edge.basic_auth, { username: "preview", password_hash: hash });
   const plain = workloadBody(deployment, { previewAuth: { username: "preview", passwordHash: "preview-password-1" } });
+  assert.equal(plain.spec.edge.basic_auth, undefined);
   assert.ok(!JSON.stringify(plain).includes("preview-password-1"));
   // Ücretsiz planda/limitsiz satırda sınır alanları hiç gönderilmez.
   const bare = workloadBody({ ...deployment, assigned_memory_mb: null, assigned_cpu: null });
   assert.deepEqual(bare.spec.limits, {});
+  assert.equal(bare.spec.build, undefined);
 }
 assert.equal(releaseIdOf(buildIdOf(42)), 42);
 assert.equal(releaseIdOf("engine-0"), null);
@@ -125,3 +131,26 @@ assert.equal(mapEngineStatus({ workload: null, releases: [] }), null);
   assert.equal((await createEngineClient({ env, fetchImpl: async () => ({ ok: false, status: 409 }) }).getWorkload("a").catch((e) => e)).status, 409);
 }
 console.log("PASS: engine runtime spec mapping per build pack/layout/plan, status mapping, build records and client hygiene");
+
+{
+  // Motor sözleşmesi: crates/contract/src/model.rs (Source/Spec/Health/BuildLimits/Edge/BasicAuth, deny_unknown_fields).
+  // edge.noindex_hosts motorda paralel PR ile ekleniyor; model.rs'e inince buradaki kümeyle birlikte doğrulanır.
+  const ALLOWED = {
+    body: ["id", "image", "replicas", "node_id", "port", "hosts", "spec", "source"],
+    source: ["kind", "url", "ref", "base_directory", "dockerfile"],
+    health: ["path", "timeout_seconds", "interval_ms", "retries", "start_period_secs"],
+    limits: ["memory_mb", "cpus"], build: ["memory_mb", "cpus"],
+    edge: ["noindex", "noindex_hosts", "basic_auth"], basic_auth: ["username", "password_hash"],
+  };
+  const unknown = (obj, allowed) => Object.keys(obj).filter((k) => !allowed.includes(k));
+  const hash = await bcrypt.hash("preview-password-1", 4);
+    assert.deepEqual(unknown(b, ALLOWED.body), []);
+    assert.deepEqual(unknown(b.source, ALLOWED.source), []);
+    assert.deepEqual(unknown(b.spec, ALLOWED.spec), []);
+    assert.deepEqual(unknown(b.spec.health, ALLOWED.health), []);
+    assert.deepEqual(unknown(b.spec.limits, ALLOWED.limits), []);
+    assert.deepEqual(unknown(b.spec.build, ALLOWED.build), []);
+    assert.deepEqual(unknown(b.spec.edge, ALLOWED.edge), []);
+    assert.deepEqual(unknown(b.spec.edge.basic_auth, ALLOWED.basic_auth), []);
+  }
+}

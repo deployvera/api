@@ -80,6 +80,7 @@ export function createEngineClient({ env = process.env, fetchImpl = fetch } = {}
     stop: (id) => call("write", "POST", path(id, "/stop"), { body: {} }),
     start: (id) => call("write", "POST", path(id, "/start"), { body: {} }),
     rollback: (id, release) => call("write", "POST", path(id, "/rollback"), { body: release ? { release } : {} }),
+    // engine crates/api/src/lib.rs: POST /v1/workloads/{id}/releases/{release}/cancel
     cancel: (id, release) => call("write", "POST", path(id, `/releases/${release}/cancel`), { body: {} }),
     listReleases: (id, limit = 20) => call("read", "GET", path(id, `/releases?limit=${Math.max(1, Math.min(100, limit))}`)),
     getRelease: (id, release) => call("read", "GET", path(id, `/releases/${release}`)),
@@ -144,7 +145,12 @@ export function workloadBody(deployment, ctx = {}) {
         ...(Number.isFinite(cpus) && cpus > 0 ? { cpus } : {}),
       },
       ...(buildMemory || (Number.isFinite(buildCpus) && buildCpus > 0)
+        ? { build: { ...(buildMemory ? { memory_mb: buildMemory } : {}), ...(Number.isFinite(buildCpus) && buildCpus > 0 ? { cpus: buildCpus } : {}) } }
         : {}),
+      edge: {
+        ...(ctx.previewAuth?.passwordHash && /^\$2[aby]\$/.test(ctx.previewAuth.passwordHash)
+          ? { basic_auth: { username: String(ctx.previewAuth.username), password_hash: ctx.previewAuth.passwordHash } } : {}),
+      },
     },
   };
 }

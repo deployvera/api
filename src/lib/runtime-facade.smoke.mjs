@@ -66,6 +66,7 @@ assert.ok(engineCalls.every((c) => c.side === "engine"), JSON.stringify(engineCa
 ]);
 const patch = engineCalls.find((c) => c.method === "PATCH");
 assert.deepEqual(JSON.parse(patch.body).spec.limits, { memory_mb: 256, cpus: 0.25 });
+assert.deepEqual(JSON.parse(patch.body).spec.build, { memory_mb: 2048, cpus: 1 });
 
 // Hosts boşken alan adı uygulaması motora yazmaz (trafik geçişi ayrı adım); COOLIFY'da alan adı aynen gider.
 await runtime.applyDomains(engineRow, ["https://x.example.com"]);
