@@ -48,7 +48,11 @@ function validateBody(value) {
   return body;
 }
 
+// Tek yönlü okundu bilgisi: müşteri yanıtlarına sütun asla girmez (bkz. db/258).
+export const customerView = ({ customer_last_seen_at, ...ticket }) => ticket;
+
 export async function listTickets(userId) {
+  const rows = await withUser(userId, (tx) => tx`
     SELECT t.*, s.label AS service_label, d.name AS deployment_name,
       (SELECT count(*) FROM ticket_messages tm WHERE tm.ticket_id = t.id) AS message_count
     FROM tickets t
@@ -56,6 +60,14 @@ export async function listTickets(userId) {
     LEFT JOIN deployments d ON d.id = t.deployment_id
     ORDER BY t.updated_at DESC
   `);
+  return rows.map(customerView);
+}
+
+// Yalnız talebin sahibi görüntülediğinde çağrılır; hata sayfayı bozmaz.
+export function markTicketSeen(userId, ticketId) {
+  if (!UUID.test(String(ticketId))) return Promise.resolve();
+  return withUser(userId, (tx) => tx`SELECT ticket_mark_customer_seen(${ticketId})`)
+    .catch((error) => console.error(`[tickets] görüldü kaydı yazılamadı: ${error.message}`));
 }
 
 export async function findTicket(userId, ticketId) {
@@ -84,6 +96,7 @@ export async function findTicket(userId, ticketId) {
       list.push(attachment);
       byMessage.set(attachment.message_id, list);
     }
+    return { ...customerView(ticket), messages: messages.map((message) => ({
       ...message,
       attachments: byMessage.get(message.id) || [],
     })) };

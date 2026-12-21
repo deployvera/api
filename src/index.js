@@ -2179,7 +2179,6 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
 router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mfaChallengeLimiter, reqBody(["challengeToken", "code"]), async (req, res) => {
-  let mfaAccountId = "";
   try {
     }
 
@@ -4730,6 +4729,8 @@ router.get("/tickets/:id", requireAuth, async (req, res) => {
   try {
     const ticket = await findTicket(req.user.id, req.params.id);
     if (!ticket) return res.status(404).json({ status: "Ticket not found", code: "TICKET_NOT_FOUND" });
+    // Yalnız gerçek müşteri oturumu "gördü" sayılır: yönetici hesabı ve PAT/MCP istemcileri sayılmaz.
+    if (req.user.role !== "admin" && !req.pat) void markTicketSeen(req.user.id, req.params.id);
     res.json({ status: "ok", ticket });
   } catch (error) {
     console.error("[tickets] detay okunamadı", error);
