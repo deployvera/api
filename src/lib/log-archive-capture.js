@@ -118,7 +118,6 @@ export function captureTerminalBuilds(deployment, builds, {
   config = logArchiveConfig(),
   scan = RECENT_BUILDS_SCANNED,
 } = {}) {
-  if (!config.enabled || !deployment?.id || deployment.coolify_resource_kind === "SERVICE") return Promise.resolve(0);
   const running = state.running.get(deployment.id);
   if (running) return running;
   const job = archiveTerminalBuildsNow(deployment, builds, deps, config, scan)
@@ -140,7 +139,6 @@ export function captureRuntimeSnapshot(deployment, reason, {
   waitMs = 0,
   now = Date.now(),
 } = {}) {
-  if (!config.enabled || !deployment?.id || !deployment.coolify_app_uuid) return Promise.resolve(false);
   if (now - (state.lastSnapshot.get(deployment.id) ?? 0) < RUNTIME_SNAPSHOT_MIN_GAP_MS) return Promise.resolve(false);
   bounded(state.lastSnapshot, deployment.id, now);
 

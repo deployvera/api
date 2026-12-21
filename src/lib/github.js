@@ -492,3 +492,8 @@ export async function disconnect(userId) {
   await withUser(userId, (tx) => tx`DELETE FROM github_connections`);
   invalidateRepositories(userId);
 }
+
+/** Motor çalışma zamanı için kısa ömürlü okuma belirteci (yenilemeyi validToken yapar); yalnız git klonu için, kalıcı yazılmaz. */
+export async function readToken(userId) {
+  return (await validToken(userId)).token;
+}
