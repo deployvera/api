@@ -280,6 +280,7 @@ import {
   ManagedDatabaseError,
   managedDatabaseBackups,
   enableManagedDatabaseBackup,
+  runManagedDatabaseBackupNow,
   requestManagedDatabaseRestore,
   restoreManagedDatabaseFromBackup,
   managedDatabaseRestoreStatus,
@@ -2167,71 +2168,62 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
     const { userId } = grant;
     mfaAccountId = String(userId);
     await mfa.verify(userId, req.body.code);
-    if (!await credentialIsCurrent(grant)) {
-      throw new mfa.MfaError("CHALLENGE_INVALID", "Doğrulama isteği geçersiz ya da süresi doldu");
     }
 
-    // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
-    // kullanıcıyı kimlik doğrulama yüzeyinden okuyoruz.
-    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
-    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
+
+    }
+
+      });
+    }
+
+    }
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+
+  try {
 
 
   } catch (error) {
-      return res.status(400).json({ status: error.message, code: error.code });
     }
   }
 });
 
   try {
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
 });
 
-}
-
-  }
-}
 
 router.post(
   async (req, res) => {
@@ -3146,6 +3138,13 @@ router.post("/managed-databases/:id/backups", requireAuth, requirePrivilegedAcco
     catch (error) { managedDatabaseErrorResponse(res, error); }
   });
 
+// Elle "şimdi yedekle": saatte en fazla 3 (yedek işi sunucuyu yorar; zamanlanmış günlük yedek zaten var).
+router.post("/managed-databases/:id/backups/run", requireAuth, requirePrivilegedAccountUnlock,
+  rateLimit({ name: "database-backup-run", max: 3, windowSeconds: 3600, keyFrom: (req) => req.user.id }), async (req, res) => {
+    try { res.status(202).json({ status: "ok", backup: await runManagedDatabaseBackupNow(resourceUserId(req), req.params.id) }); }
+    catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+
 // Zamanlanmış herhangi bir yedekten geri yükleme: yeniden kimlik doğrulama + veritabanı adı onayı (başlık) gerekir.
 // Yedek kimliği yalnız bu veritabanının kendi yürütme listesinden çözülür; sunucu dosya yolu istemciden gelmez.
 router.post("/managed-databases/:id/backups/:backupId/restore", requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth,
@@ -3540,6 +3539,7 @@ function managedDatabaseErrorResponse(res, error) {
       ? 413
       : error.code === "DATABASE_NOT_FOUND" || error.code === "SERVICE_NOT_FOUND" || error.code === "BACKUP_NOT_FOUND" || error.code === "RESTORE_NOT_FOUND"
       ? 404
+      : ["DATABASE_QUOTA_EXCEEDED", "DATABASE_NAME_TAKEN", "BACKUP_ALREADY_ENABLED", "RESTORE_IN_PROGRESS", "DATABASE_NOT_RUNNING", "BACKUP_ALREADY_RUNNING",
         ? 409
         : error.code === "SERVICE_INACTIVE"
           ? 402

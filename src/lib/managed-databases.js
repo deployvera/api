@@ -558,6 +558,7 @@ export async function managedDatabaseLogs(userId, id, lines) {
 
 // ── Yedekler (Coolify yerel zamanlanmış yedekleri; her veritabanında varsayılan açık) ──
 import {
+  readDatabaseBackups, enableDatabaseBackup, runDatabaseBackupNow, requestDatabaseRestore, ensureDatabaseBackup,
   restoreFromScheduledBackup, readRestoreStatus,
 } from "./database-backups.js";
 import { reconcileDatabaseBackups } from "./database-backup-reconciler.js";
@@ -565,6 +566,7 @@ import { createTicket } from "./tickets.js";
 
 const BACKUP_CODES = ["DATABASE_NOT_FOUND", "DATABASE_CONNECTION_PENDING", "BACKUP_ENGINE_UNSUPPORTED",
   "BACKUP_FREQUENCY_INVALID", "BACKUP_ALREADY_ENABLED", "BACKUP_ID_INVALID", "BACKUP_NOT_FOUND", "RESTORE_NOT_FOUND", "BACKUP_NOT_RESTORABLE",
+  "RESTORE_CONFIRMATION_REQUIRED", "RESTORE_IN_PROGRESS", "RESTORE_ID_INVALID", "DATABASE_NOT_RUNNING", "BACKUP_ALREADY_RUNNING",
 
     if (BACKUP_CODES.includes(error.code)) throw new ManagedDatabaseError(error.code, error.message);
     console.warn(`[database] backup unavailable (${id}): ${error.message}`);
