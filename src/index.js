@@ -2179,80 +2179,115 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
 router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mfaChallengeLimiter, reqBody(["challengeToken", "code"]), async (req, res) => {
+  let mfaAccountId = "";
   try {
+    const grant = await mfa.consumeChallenge(req.body.challengeToken);
+    const { userId } = grant;
+    mfaAccountId = String(userId);
+    await mfa.verify(userId, req.body.code);
+    if (!await credentialIsCurrent(grant)) {
+      throw new mfa.MfaError("CHALLENGE_INVALID", "Doğrulama isteği geçersiz ya da süresi doldu");
     }
 
+    // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
+    // kullanıcıyı kimlik doğrulama yüzeyinden okuyoruz.
+    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
 
+    // Parola adımı ile kod adımı arasında hesap askıya alınmış olabilir.
+    if (account.status !== "ACTIVE") {
+      return res.status(400).json({ status: "User is not active", code: account.status });
     }
 
-      });
-    }
-
-    }
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-  try {
-
+    const policy = await passwordPolicy(account.id);
 
   } catch (error) {
+      return res.status(400).json({ status: error.message, code: error.code });
     }
   }
 });
 
   try {
   } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+    }
 });
 
-
-router.post(
-  async (req, res) => {
-    try {
-      }
-
-
-      });
-    } catch (error) {
-        return res.status(400).json({ status: error.message, code: error.code });
-      }
     }
-  },
-);
-
 
     }
+
+/**
+ *
+ */
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    }
+  } catch (error) {
+  }
+
+  try {
+    });
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+    });
+  }
+});
+
+  }
+
+});
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+
+  try {
+});
+
+  try {
+});
+
+  try {
+  }
+});
+
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 

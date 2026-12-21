@@ -437,6 +437,17 @@ export const listApplications = () =>
     return Array.isArray(applications) ? applications : [];
   });
 
+/** Yalnız okuma (yönetici kayma raporu): Coolify projeleri, ortamlarıyla birlikte tek proje okuması ve veritabanı listesi. */
+export const listProjects = async () => {
+  const projects = await request("/projects");
+  return Array.isArray(projects) ? projects : [];
+};
+export const getProject = (uuid) => request(`/projects/${uuid}`);
+export const listDatabases = async () => {
+  const databases = await request("/databases");
+  return Array.isArray(databases) ? databases : [];
+};
+
 /** Coolify'daki tüm Compose servisleri (n8n, GlitchTip, Uptime Kuma ...). Yalnız okuma: Internal "mevcut kaynağı bağla" listesi. */
 export const listServices = async () => {
   const services = await request("/services");
