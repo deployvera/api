@@ -33,14 +33,23 @@ export function backupConfig(env = process.env) {
     s3StorageUuid: /^[A-Za-z0-9_-]{8,64}$/.test(storage) ? storage : null,
     // Sunucu dışı kopya Coolify S3'ünde değil, host'un gecelik rclone yedeğinde (deployvera-offsite-backup, 90 gün): "yapılandırılmamış" uyarısı verilmez.
     hostOffsite: env.DB_BACKUP_OFFSITE_MODE === "host-rclone",
+    // Host rclone yedeğinin saklama süresi (deployvera-offsite-backup OFFSITE_RETENTION_DAYS, varsayılan 90).
+    hostOffsiteDays: intFrom(env.DB_BACKUP_HOST_OFFSITE_DAYS, 90, 1, 365),
     // En geç bu kadar saat içinde başarılı yürütme yoksa "gecikmiş" sayılır (günlük zamanlama + pay).
     staleHours: intFrom(env.DB_BACKUP_STALE_HOURS, 36, 26, 168),
   };
 }
 
+/**
+ * Müşteriye gösterilen gerçek saklama süresi. Host rclone modunda gecelik şifreli kopya sunucu dışında tutulur
+ * (panel "kapalı" dememeli); ama o kopyadan self-servis geri yükleme yok, bu yüzden geri yüklenebilir pencere yerel N kalır.
+ */
 export const publicPolicy = (config) => ({
   frequency: "daily",
   onServerCount: config.localKeep,
+  offsite: config.s3StorageUuid
+    ? { enabled: true, retentionDays: config.offsiteDays }
+    : config.hostOffsite ? { enabled: true, retentionDays: config.hostOffsiteDays } : { enabled: false, retentionDays: 0 },
   retentionDays: config.s3StorageUuid ? config.offsiteDays : config.localKeep,
 });
 
