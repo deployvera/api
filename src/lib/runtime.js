@@ -141,5 +141,7 @@ export async function applyResourceLimits(deployment, share) {
   const current = await engine().getWorkload(wid(deployment));
   const buildMemory = memoryMb(share.buildLimits?.memory);
   const buildCpus = Number(share.buildLimits?.cpus);
+  if (buildMemory || buildCpus > 0) spec.build = { ...(buildMemory ? { memory_mb: buildMemory } : {}), ...(buildCpus > 0 ? { cpus: buildCpus } : {}) };
+  else delete spec.build;
   return engine().patchWorkload(wid(deployment), { spec });
 }
