@@ -714,17 +714,26 @@ export function adminVerifiedUserTemplate({ user, customerNumber = null, registe
 
   const langCode = String(user.preferred_language || "").trim().toUpperCase() || "Belirtilmedi";
 
+  const selfReported = String(user.medium || "").trim() === "self_reported";
+  const declaredLabels = { google: "Google", twitter: "X / Twitter", linkedin: "LinkedIn", youtube: "YouTube", reddit: "Reddit", friend: "Arkadaş / tavsiye", direct: "Doğrudan biliyordu", other: "Diğer" };
+  const declaredNote = selfReported ? String(user.campaign || "").trim() : "";
+  const declaredLabel = selfReported
+    ? [declaredLabels[String(user.source || "").trim()] || String(user.source || "").trim() || "Belirtilmedi", declaredNote ? `“${declaredNote}”` : ""].filter(Boolean).join(" · ")
+    : "Yanıtlamadı";
   const src = String(user.source || "direct").trim();
   const med = String(user.medium || "none").trim();
   const refHost = String(user.referrer_host || "").trim();
   const landing = String(user.landing_path || "").trim();
   const campaign = String(user.campaign || "").trim();
+  // Beyan varsa source/medium beyanla değişmiş olur; izlenen köken yalnız referrer'dan okunur.
+  const originMain = selfReported ? (refHost || "Doğrudan (direct)") : refHost
     ? `${refHost} (${src}${med && med !== "none" ? ` / ${med}` : ""})`
     : src === "direct" && (!med || med === "none")
       ? "Doğrudan (direct)"
       : `${src}${med && med !== "none" ? ` / ${med}` : ""}`;
   const originDetails = [
     originMain,
+    !selfReported && campaign && campaign !== "none" ? `kampanya: ${campaign}` : "",
     landing ? `giriş: ${landing}` : "",
   ].filter(Boolean).join(" · ");
 
@@ -732,6 +741,7 @@ export function adminVerifiedUserTemplate({ user, customerNumber = null, registe
     ? `${customerNumber.toLocaleString("tr-TR")}. müşteri` : "";
   const title = "Yeni kullanıcı hesabı doğrulandı";
   const subject = ordinal ? `${title} · ${ordinal}` : title;
+  const text = `${title}\n\n${ordinal ? `Sıra: ${ordinal}\n` : ""}E-posta: ${user.email}\nAd soyad: ${displayName}\nDurum: ${user.status || "ACTIVE"}\nKonum: ${locationLabel}\nIP / İSS: ${ipLabel}\nDil: ${langCode}\nNereden geldi: ${originDetails}\nBeyanı (Bizi nereden duydunuz?): ${declaredLabel}\nKayıt: ${created}\nDoğrulama: ${verified}\n`;
   const html = layout({
     lang: "tr",
     body: (c) => `
