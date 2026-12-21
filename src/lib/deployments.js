@@ -20,6 +20,7 @@ import { internalDefaultAppDomain, internalShortUrlsEnabled } from "./internal-a
 import { withUser } from "./db-context.js";
 import { findService, listDeployments } from "./services.js";
 import { releaseEvidence } from "./release-evidence.js";
+import { createShadowTrigger } from "./engine-shadow.js";
 import {
 } from "./log-archive-capture.js";
 import { commitRelation } from "./commit-relation.js";
@@ -3387,6 +3388,9 @@ async function syncResourceMove(userId, initial) {
   }
 }
 
+// Gölge derleme (faz 1 sınırları lib/engine-shadow.js başında). ENGINE_SHADOW_ENABLED=true değilse hiçbir şey yapmaz.
+const engineShadow = createShadowTrigger({ getEnvs: coolify.listEnvs });
+
 export async function syncStatus(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
@@ -3418,6 +3422,11 @@ export async function syncStatus(userId, deploymentId) {
   const evidence = releaseEvidence(list);
   // Bitmiş denemelerin tam logu hukuki arşive (idempotent; beklenmez, hata fırlatmaz).
   if (!isService) void captureTerminalBuilds(deployment, list);
+  // Coolify'ın kaynak aktarımı/erişimi (altyapı) hatası motorla karşılaştırılamaz; gölge derleme ateşle-unut, hata fırlatmaz.
+  if (!isService) void engineShadow({
+    deployment, app, builds: list,
+    skip: () => ["failed", "error"].includes(build) && ["source_transfer", "source_access"].includes(buildFailureDiagnosis(latest?.logs).code) ? "source_infra" : null,
+  });
   if (!isService && latest) await withUser(userId, tx => tx`
     UPDATE deployments SET latest_build = ${JSON.stringify(evidence.attempt)}::text::jsonb,
       last_deployed_at = COALESCE(${evidence.publishedAt}::timestamptz, last_deployed_at)
