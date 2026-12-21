@@ -3540,6 +3540,12 @@ export async function syncStatus(userId, deploymentId) {
   // Coolify durdurulmuş konteyneri "exited:unhealthy" bildirir; çökme döngüsü yoksa bu bir durdurmadır, sağlık hatası değil.
   if (runtime === "exited" || runtime === "stopped") {
     await releaseBuildSlot(userId, deploymentId);
+    // Tek bir "exited" okuması (Coolify/konteyner yeniden oluşturma anı) çalışan projeyi STOPPED'a çevirmesin:
+    // STOPPED satırları sonraki turlarda izlenmediği için yanlış durum kalıcı olurdu. Bilinçli durdurma
+    // (kullanıcı/yönetici, askı, karantina, zaten STOPPED) hemen yazılır; diğerleri ikinci okumayla doğrulanır.
+    const intentional = deployment.status === "STOPPED" || deployment.stopped_by_user_at || deployment.quarantined_at
+      || deployment.service_status === "SUSPENDED" || CONTAINED_ERROR_RE.test(String(deployment.last_error || ""));
+    if (!intentional && !await confirmRuntimeFailure("runtime_exited")) return deployment;
     await confirmRuntimeFailure(null);
     return updateStatus("STOPPED");
   }
@@ -3650,6 +3656,33 @@ async function syncMonitoredDeployments(userId, statuses = null, monitoredIds = 
 }
 
 /** Panel kapalıyken de derleme sonucunu ve runtime çökmesini izler. */
+/**
+ * Yapışkan STOPPED'ı onarır: bizde STOPPED, Coolify'da çalışıyor (elle durdurma yok, askı/karantina/bağlı kaynak yok).
+ * Yalnız DB durumunu Coolify'ın gösterdiğine düzeltir; hiçbir şey BAŞLATMAZ. Tur başına sınırlı, 10 dk'da bir satır.
+ */
+const STOPPED_HEAL_BATCH = 20;
+async function healStickyStopped(statuses, monitoredIds) {
+  if (!statuses) return 0;
+  const rows = await sql`SELECT user_id, id, coolify_app_uuid FROM stopped_heal_candidates()`;
+  const due = [];
+  for (const row of rows) {
+    monitoredIds.add(row.id);
+    const gateRow = { id: row.id, status: "STOPPED", coolify_app_uuid: row.coolify_app_uuid, coolify_resource_kind: "APPLICATION" };
+    if (coolify.applicationIsRunning({ status: statuses.get(row.coolify_app_uuid) }) && stableSyncGate.shouldSync(gateRow, statuses)) {
+      due.push({ row, gateRow });
+    }
+  }
+  for (const { row, gateRow } of due.slice(0, STOPPED_HEAL_BATCH)) {
+    await syncStatus(row.user_id, row.id)
+      .then(() => stableSyncGate.record(gateRow, statuses))
+      .catch((error) => {
+        stableSyncGate.forget(row.id);
+        console.warn(`[deploy] ${row.id} yapışkan STOPPED onarılamadı: ${error.message}`);
+      });
+  }
+  return Math.min(due.length, STOPPED_HEAL_BATCH);
+}
+
 export async function syncAllDeployments() {
   const owners = await sql`SELECT user_id FROM monitored_deployment_owners()`;
   // Tek liste isteği; alınamazsa her satır eskisi gibi tam eşitlenir (bkz. monitor-sync-gate.js).
@@ -3664,6 +3697,9 @@ export async function syncAllDeployments() {
       console.warn(`[deploy] arka plan senkronizasyonu başarısız (${owner.user_id}): ${error.message}`);
     });
   }
+  await healStickyStopped(statuses, monitoredIds).catch((error) => {
+    console.warn(`[deploy] yapışkan STOPPED taraması başarısız: ${error.message}`);
+  });
   stableSyncGate.retain(monitoredIds);
   return owners.length;
 }
