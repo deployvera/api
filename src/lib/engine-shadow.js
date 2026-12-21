@@ -9,6 +9,7 @@
  *  - Yalnız git kaynaklı uygulama, https, build pack dockerfile/nixpacks/railpack (compose, image, static değil).
  *  - Derleme-zamanı ortam değişkeni olan proje atlanır (`has_build_env`): müşteri sırrı motora kopyalanmaz.
  *  - Motor yalnız kökte derler: base_directory "/" ve Dockerfile "/Dockerfile" dışı atlanır (`unsupported_layout`).
+ *  - Özel depo: kısa ömürlü okuma belirteci üreten yardımcı yok ve yalnız source_provider PUBLIC ya da `git ls-remote` ile herkese açık doğrulanan github.com deposu (`private_no_token`).
  *  - nixpacks projeleri motorda Railpack ile derlenir (motorun tek buildpack'i); karşılaştırma bunu yansıtır.
  *  - Aynı anda en fazla 1 motor isteği (süreç içi); meşgulse bırakılır. ENGINE_SHADOW_SAMPLE ile örnekleme (0..1).
  * Belirteç (ENGINE_SHADOW_TOKEN) ve URL hiçbir log satırına girmez.
@@ -173,3 +174,11 @@ export function createShadowTrigger({
   };
 }
 
+/** Yalnız github.com https deposu; `git ls-remote` tabanlı yoklama (REST kotası harcanmaz). Her hata => herkese açık değil. */
+async function githubPublic(deployment) {
+  if (String(deployment.source_provider).toUpperCase() !== "GITHUB") return false;
+  try {
+    const { publicRepositoryViaGit } = await import("./github-lsremote.js");
+    return (await publicRepositoryViaGit(deployment.repo_url))?.private === false;
+  } catch { return false; }
+}

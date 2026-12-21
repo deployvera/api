@@ -61,6 +61,7 @@ assert.equal(shadowConfig({ ENGINE_SHADOW_ENABLED: "1", ENGINE_SHADOW_URL: "http
 
 // Flow (network and DB faked)
 const env = { ENGINE_SHADOW_ENABLED: "true", ENGINE_SHADOW_URL: "http://10.20.0.1:18080", ENGINE_SHADOW_TOKEN: TOKEN };
+function harness({ statuses = [201, 202], envs = [], claim, envOverride = {}, getEnvs, random, isPublicRepo } = {}) {
   const lines = [], requests = [], records = [];
   const queue = [...statuses];
   let claimed = null;
@@ -72,6 +73,7 @@ const env = { ENGINE_SHADOW_ENABLED: "true", ENGINE_SHADOW_URL: "http://10.20.0.
     requests.push({ url, method: init.method, auth: init.headers.authorization, body: JSON.parse(init.body), timeout: Boolean(init.signal) });
     return { status: queue.shift() ?? 500, headers: new Headers() };
   };
+  const trigger = createShadowTrigger({ env: { ...env, ...envOverride }, fetchImpl, store, log: (l) => lines.push(l), getEnvs: getEnvs ?? (async () => envs), ...(isPublicRepo ? { isPublicRepo } : { isPublicRepo: async () => false }), random });
   return { trigger, lines, requests, records };
 }
 const input = (o = {}) => ({ deployment: deployment(o.d), app: app(), builds: [build()], now: NOW, ...o });
@@ -99,6 +101,21 @@ const input = (o = {}) => ({ deployment: deployment(o.d), app: app(), builds: [b
   const h = harness();
   assert.equal((await h.trigger(input({ d: { source_provider: "GITLAB", repo_url: "https://gitlab.com/a/b" } }))).reason, "private_no_token");
   assert.equal(h.requests.length, 0);
+}
+{ // GITHUB provider: proceeds only when the (mocked) ls-remote probe says public, probe runs after the cheaper rules
+  let probes = 0;
+  const gh = { source_provider: "GITHUB" };
+  const pub = harness({ isPublicRepo: async (d) => { probes++; assert.equal(d.repo_url, "https://github.com/acme/api.git"); return true; } });
+  assert.equal((await pub.trigger(input({ d: gh }))).result, "queued");
+  assert.equal(probes, 1);
+  const buildEnv = harness({ envs: [{ key: "K", is_buildtime: true }], isPublicRepo: async () => { probes++; return true; } });
+  assert.equal((await buildEnv.trigger(input({ d: gh }))).reason, "has_build_env");
+  assert.equal(probes, 1);
+  const priv = harness({ isPublicRepo: async () => false });
+  assert.equal((await priv.trigger(input({ d: gh }))).reason, "private_no_token");
+  // default probe: GITLAB/GITEA never public, no network
+  const def = createShadowTrigger({ env, fetchImpl: async () => { throw new Error("no network"); }, store: { claim: async () => ({ claimed: true }), record: async () => {} }, log: () => {}, getEnvs: async () => [] });
+  assert.equal((await def(input({ d: { source_provider: "GITLAB", repo_url: "https://gitlab.com/a/b" } }))).reason, "private_no_token");
 }
 { // 429 -> engine_busy, 4xx -> dropped
   const busy = harness({ statuses: [201, 429] });
