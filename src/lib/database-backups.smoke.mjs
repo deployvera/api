@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   readDatabaseBackups, enableDatabaseBackup, requestDatabaseRestore, publicExecution, ensureDatabaseBackup,
+  restoreFromScheduledBackup, readRestoreStatus, runDatabaseBackupNow,
 } from "./database-backups.js";
 import { backupConfig, dailyCron, schedulePatch, classifyExecutions, backupPathFor, isDumpAll, publicPolicy } from "./database-backup-policy.js";
 
@@ -107,6 +108,20 @@ created = null;
 assert.equal((await ensureDatabaseBackup(row, makeDeps([good]))).action, "ok"); assert.equal(created, null);
 await assert.rejects(ensureDatabaseBackup({ ...row, coolify_uuid: null }, makeDeps([])), { code: "DATABASE_CONNECTION_PENDING" });
 assert.equal((await ensureDatabaseBackup({ ...row, engine: "REDIS" }, makeDeps([]))).action, "unsupported");
+// ── Elle "şimdi yedekle" ──
+const idle = { listExecutions: async () => ({ executions: [exec("exec-idle0001", 5)] }) };
+created = null;
+assert.deepEqual(await runDatabaseBackupNow("u1", "d1", { ...makeDeps([good]), ...idle }), { started: true, scheduleId: "s1" });
+assert.deepEqual(created, { u: "c1", s: "s1", body: { backup_now: true } }, "tek PATCH, yalnız backup_now");
+created = null;
+assert.deepEqual(await runDatabaseBackupNow("u1", "d1", { ...makeDeps([]), ...idle }), { started: true, scheduleId: "n1" });
+assert.equal(created.body.backup_now, true); assert.equal(created.body.enabled, true, "zamanlama yoksa oluşturulup hemen çalışır");
+created = null;
+await assert.rejects(runDatabaseBackupNow("u1", "d1", { ...makeDeps([good]), ...idle, findOwn: async () => ({ ...row, status: "STOPPED" }) }), { code: "DATABASE_NOT_RUNNING" });
+await assert.rejects(runDatabaseBackupNow("u1", "d1", { ...makeDeps([good]), listExecutions: async () => ({ executions: [exec("exec-run00001", 6, { status: "running" }), exec("exec-old00001", 5)] }) }), { code: "BACKUP_ALREADY_RUNNING" });
+await assert.rejects(runDatabaseBackupNow("u2", "d1", { ...makeDeps([good]), ...idle }), { code: "DATABASE_NOT_FOUND" });
+await assert.rejects(runDatabaseBackupNow("u1", "d1", { ...makeDeps([good]), ...idle, findOwn: async () => ({ ...row, engine: "REDIS" }) }), { code: "BACKUP_ENGINE_UNSUPPORTED" });
+assert.equal(created, null, "reddedilen çağrılar hiçbir şey yazmaz");
 // Eski "yedeği aç" ucu artık yalnız politikayı uygular
 assert.equal((await enableDatabaseBackup("u1", "d1", {}, { ...makeDeps([]) })).action, "created");
 await assert.rejects(enableDatabaseBackup("u2", "d1", {}, makeDeps([])), { code: "DATABASE_NOT_FOUND" });

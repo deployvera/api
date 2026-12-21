@@ -102,6 +102,24 @@ export async function enableDatabaseBackup(userId, id, _input, deps) {
   return { id: result.scheduleId ?? null, frequency: "daily", retentionCount: (deps.config ?? backupConfig()).localKeep, action: result.action };
 }
 
+/** Elle "şimdi yedekle": zamanlama varsa yalnız backup_now tetiklenir (tamamlanması beklenmez); yoksa oluşturulup hemen çalıştırılır. */
+export async function runDatabaseBackupNow(userId, id, deps) {
+  const row = await owned(userId, id, deps.findOwn);
+  if (String(row.status) !== "RUNNING") throw fail("DATABASE_NOT_RUNNING", "Database is not running");
+  const schedules = asList(await deps.listBackups(row.coolify_uuid));
+  if (schedules.length === 0) {
+    const result = await ensureDatabaseBackup(row, deps, { backupNow: true });
+    return { started: true, scheduleId: result.scheduleId ?? null };
+  }
+  const scheduleId = String(schedules[0].uuid);
+  const result = await deps.listExecutions(row.coolify_uuid, scheduleId);
+  const latest = asList(result?.executions ?? result)
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+  if (latest && String(latest.status) === "running") throw fail("BACKUP_ALREADY_RUNNING", "A backup is already running");
+  await deps.updateBackup(row.coolify_uuid, scheduleId, { backup_now: true });
+  return { started: true, scheduleId };
+}
+
 export function restoreRequestTicket(row, backupId, note) {
   const body = [
     `Yedekten geri yükleme isteği`,
