@@ -117,6 +117,8 @@ export function missingPurchaseProfileFields(profile, { currency } = {}) {
     city: present(profile?.city),
     country: present(profile?.country),
     zip: present(profile?.zip),
+    // TC/kimlik no sipariş için zorunlu değil (kurucu kararı 2026-12-21): yalnız faturada görünmesini isteyen girer;
+    // girilirse profil kaydında doğrulanır.
   };
 
   return Object.entries(required)

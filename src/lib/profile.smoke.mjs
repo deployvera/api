@@ -33,9 +33,11 @@ assert.deepEqual(missingPurchaseProfileFields({ ...complete, address: " " }), ["
 assert.deepEqual(missingPurchaseProfileFields({ ...complete, phone: "123" }), ["phone"]);
 assert.deepEqual(
   missingPurchaseProfileFields({ ...complete, social_security_number: "123" }),
+  [],
 );
 assert.deepEqual(
   missingPurchaseProfileFields({ ...complete, social_security_number: "11111111111" }),
+  [],
 );
 
 // Yabancı (Paddle) sipariş: yalnız ad, soyad, ülke ve doğrulanmış e-posta.
@@ -53,6 +55,7 @@ assert.deepEqual(missingPurchaseProfileFields({ ...complete, address: "" }, { cu
 assert.deepEqual(missingPurchaseProfileFields({ ...complete, phone: "" }), ["phone"]);
 assert.deepEqual(
   missingPurchaseProfileFields({ name: "Ali", surname: "Veli", country: "TR", email_verified: true }, { currency: "USD" }),
+  ["phone", "address", "city", "zip"],
 );
 // Ülke bilinmiyor: kayıt ülkesi yabancı + USD ise yalnız ülke eksik; kayıt ülkesi de yoksa katı.
 assert.deepEqual(
@@ -61,9 +64,11 @@ assert.deepEqual(
 );
 assert.deepEqual(
   missingPurchaseProfileFields({ name: "Jane", surname: "Doe", email_verified: true, signup_country_code: "TR" }),
+  ["phone", "address", "city", "country", "zip"],
 );
 assert.deepEqual(
   missingPurchaseProfileFields({ name: "Jane", surname: "Doe", email_verified: true }),
+  ["phone", "address", "city", "country", "zip"],
 );
 
 const encryptedIdentity = encrypt("10000000146", "users.social_security_number");
@@ -120,3 +125,5 @@ const billingResponse = profileForResponse(encryptedContact, {
 assert.equal(billingResponse.social_security_number, "10000000146");
 
 console.log("✓ sipariş öncesi zorunlu profil alanları doğrulandı");
+// TC/kimlik no sipariş için isteğe bağlı: hiç girilmemiş olsa da profil eksik sayılmaz
+assert.deepEqual(missingPurchaseProfileFields({ ...complete, social_security_number: null }), []);
