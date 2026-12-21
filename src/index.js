@@ -147,6 +147,7 @@ import { notifyInvoiceEvent, notifyOwnerPaymentProblem } from "./lib/billing-not
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
 import * as coolifyClient from "./lib/coolify.js";
 import { makeBridgeItemOwners } from "./lib/bridge-item-owners.js";
+import { createEngineOwnerMiddlewares } from "./lib/engine-owner-lookup.js";
 import { scheduleAccessPoller, sqlAccessStore } from "./lib/access-poller.js";
 import { internalScrubCommercialMiddleware, isInternalBlockedApiPath, signupProfileProblem, suspendedAppealProblem } from "./lib/panel-parity.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
@@ -607,6 +608,14 @@ const errorTrackingAlertLimiter = createAlertLimiter({ redis: redisClient });
   app.post("/internal/glitchtip-alerts/:token", ...alertParsers, alertHandler);
   app.post("/api/internal/glitchtip-alerts/:token", ...alertParsers, alertHandler);
 }
+
+// Motor yönetim arayüzü: Coolify uuid -> DeployVera sahibi. Ana makine loopback'inden, Traefik'siz çağrılır;
+// ENGINE_OWNER_LOOKUP_TOKEN (>=32) yoksa, Traefik başlıkları varsa ya da belirteç yanlışsa 404 (bkz. lib/engine-owner-lookup.js).
+app.post("/internal/engine/owners", ...createEngineOwnerMiddlewares({
+  query: (uuids) => sql`SELECT * FROM engine_owner_lookup(${uuids}::text[])`,
+  rateLimiter: rateLimit({ name: "engine-owners", max: 60, windowSeconds: 60, keyFrom: () => "engine" }),
+  json: express.json({ limit: "64kb" }),
+}));
 
 function connectorError(res, error) {
   if (error instanceof ConnectorPilotError) {
