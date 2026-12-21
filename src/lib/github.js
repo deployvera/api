@@ -11,7 +11,18 @@ import {
   runInBackground,
 } from "./github-api.js";
 
+import { publicRepositoryViaGit, publicBranchesViaGit, restOrGit } from "./github-lsremote.js";
+
 export { GitHubError, assertPublicRepository, runInBackground };
+
+/**
+ * Herkese açık depo kontrolü. Belirteç yoksa anonim REST kotası (IP başına 60/saat, herkesle paylaşılır)
+ * yerine git smart HTTP kullanılır; belirteçle REST kota dolarsa yine ona düşer.
+ */
+async function assertPublicRepositoryResilient(userId, repoUrl, token) {
+  if (!token) return publicRepositoryViaGit(repoUrl);
+  return restOrGit(() => assertPublicRepository(repoUrl, token, { scope: userScope(userId) }), () => publicRepositoryViaGit(repoUrl));
+}
 
 dotenv.config();
 // Kendi GitHub bütçemiz Redis'te sayılır; Redis yoksa süreç içi sayaca düşer.
@@ -288,6 +299,7 @@ export async function readPackageManifest(userId, repoUrl, branch, publicReposit
   let token = null;
   if (publicRepository) {
     token = await optionalToken(userId);
+    repository = await assertPublicRepositoryResilient(userId, repoUrl, token);
   } else {
     ({ token } = await validToken(userId));
     repository = await assertRepositoryAccess(userId, repoUrl);
@@ -316,6 +328,7 @@ export async function readRepositoryRoot(userId, repoUrl, branch, publicReposito
   let token = null;
   if (publicRepository) {
     token = await optionalToken(userId);
+    repository = await assertPublicRepositoryResilient(userId, repoUrl, token);
   } else {
     ({ token } = await validToken(userId));
     repository = await assertRepositoryAccess(userId, repoUrl);
@@ -374,11 +387,19 @@ export async function listPublicRepositoryCommits(userId, repoUrl, branch, limit
 /** Bağlı GitHub deposundaki dalları native seçim alanı için listeler. */
 export async function listRepositoryBranches(userId, repoUrl, publicRepository = false) {
   const token = publicRepository ? await optionalToken(userId) : (await validToken(userId)).token;
+  if (publicRepository && !token) return publicBranchesViaGit(repoUrl);
+  const rest = () => listBranchesRest(userId, repoUrl, publicRepository, token);
+  return publicRepository ? restOrGit(rest, () => publicBranchesViaGit(repoUrl)) : rest();
+}
+
+async function listBranchesRest(userId, repoUrl, publicRepository, token) {
   const repo = publicRepository
+    ? await assertPublicRepositoryResilient(userId, repoUrl, token)
     : await assertRepositoryAccess(userId, repoUrl);
   const repoPath = (repo.fullName || repo.full_name).split("/").map(encodeURIComponent).join("/");
   const branches = [];
   for (let page = 1; page <= 10; page += 1) {
+    const payload = await gh(userId, `/repos/${repoPath}/branches?per_page=100&page=${page}`, token);
     const batch = Array.isArray(payload) ? payload : [];
     branches.push(...batch.map((entry) => String(entry?.name || "")).filter(Boolean));
     if (batch.length < 100) break;

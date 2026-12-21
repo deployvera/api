@@ -77,6 +77,13 @@ export async function inspectRepository(userId, { repoUrl, source = "public", br
   const resolved = await providerFor(url, source);
   if (!resolved) return { ...UNAVAILABLE };
   const { provider, publicRepository } = resolved;
+  let manifest;
+  try { manifest = await provider.readPackageManifest(userId, url.toString(), ref, publicRepository); }
+  catch (error) {
+    // Anonim REST kotası doluyken inceleme isteğe bağlıdır; dağıtımı engellemesin.
+    if (publicRepository && error?.code === "GITHUB_RATE_LIMITED") return { ...UNAVAILABLE };
+    throw error;
+  }
   const detection = await detectRepositoryDeployment(provider, userId, url.toString(), ref, publicRepository, manifest);
   return { ...startupAdvice(manifest), detection };
 }
