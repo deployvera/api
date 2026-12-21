@@ -2500,11 +2500,18 @@ function settingsFromProvider(application, envs) {
     nodeVersion: version(versionEnvKey(pack, "node")),
     phpVersion: version("DEPLOYVERA_PHP_VERSION", "NIXPACKS_PHP_VERSION"),
     pythonVersion: version(versionEnvKey(pack, "python")),
+    dependencyPatch: !dependencyPatchOff(envs),
     composeFile: application.build_pack === "dockercompose" ? application.docker_compose_location : undefined,
     installCommand: application.install_command || "",
     buildCommand: application.build_command || "",
     startCommand: application.start_command || "",
   };
+}
+
+// Otomatik güvenlik yaması anahtarı: DEPLOYVERA_DEPENDENCY_PATCH=0 kapalı, yok ya da başka değer açık (os-package-update.py ile aynı).
+// settingsFromProvider ile aynı bölümde: build-settings smoke bu bölümü kesip vm içinde çalıştırıyor.
+function dependencyPatchOff(envs) {
+  return envs.some(env => !env.is_preview && env.key === "DEPLOYVERA_DEPENDENCY_PATCH" && String(env.value).trim() === "0");
 }
 
 function assertBuildSettingsTarget(deployment) {
@@ -2551,6 +2558,21 @@ export async function getDeploymentBuildSettings(userId, deploymentId) {
   const [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
   if (application.build_pack !== "dockercompose" && (!BUILD_PACKS.has(String(application.build_pack)) || application.settings?.is_container_label_readonly_enabled === false)) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel proxy yapılandırması panelden düzenlenemiyor");
   return settingsFromProvider(application, Array.isArray(envs) ? envs : []);
+}
+
+/** Otomatik güvenlik yamasını açar/kapatır; depolama ortam değişkeni (otomatik onarım da aynısını yazar). Yeni derlemede etkili olur. */
+export async function setDependencyPatch(userId, deploymentId, enabled) {
+  if (typeof enabled !== "boolean") throw new DeployError("BUILD_SETTINGS_INVALID", "Ayarlar geçersiz");
+  const deployment = await findDeployment(userId, deploymentId);
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
+  assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
+  const envs = await coolify.listEnvs(deployment.coolify_app_uuid);
+  const current = (Array.isArray(envs) ? envs : []).filter(env => env.key === "DEPLOYVERA_DEPENDENCY_PATCH");
+  if (enabled) for (const env of current) await coolify.deleteEnv(deployment.coolify_app_uuid, env.uuid);
+  // Derleme zamanı: otomatik onarımla aynı kapsam; değişince Coolify aynı commit'i yamalı etiketi yeniden kullanmadan derler.
+  else await coolify.setEnv(deployment.coolify_app_uuid, "DEPLOYVERA_DEPENDENCY_PATCH", "0", { is_buildtime: true, is_runtime: false, is_literal: true });
+  return { dependencyPatch: enabled };
 }
 
 export async function updateDeploymentBuildSettings(userId, deploymentId, input) {

@@ -52,6 +52,7 @@ const RULES = [
   [["POST"], "/domain/verification", "MANAGER"],
   [["PATCH"], "/exposure", "MANAGER"],
   [["PUT"], "/client-ip-mode", "MANAGER"],
+  [["PUT"], "/dependency-patch", "MANAGER"],
   [["PUT"], "/public-port", "MANAGER"],
   [["DELETE"], "/public-port", "MANAGER"],
   [["POST"], "/workspace", "MANAGER"],
