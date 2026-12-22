@@ -317,21 +317,34 @@ const MONO = "ui-monospace,'SF Mono',Menlo,Consolas,monospace";
 // Internal kurulumunda DeployVera simgesi kullanılmaz: MAIL_LOGO_URL verilmediyse logo hiç gösterilmez.
 const EMAIL_LOGO_URL = process.env.MAIL_LOGO_URL || (INTERNAL_MODE ? "" : "https://deployvera.com/brand/misc/deployvera-email-icon-nova-88.png");
 
+/** Ayrıntı tablosunun bir satırı: solda etiket, yanında değer. İkisi de hazır HTML alır (kaçış çağıranda). */
+function detailRow(c, labelHtml, valueHtml, { mono = false } = {}) {
+  const cell = `border-bottom:1px solid ${c.border};vertical-align:top;line-height:1.5;`;
+  return `<tr><td class="nb-subtle" width="34%" style="width:34%;padding:11px 16px 11px 0;${cell}font-size:14px;color:${c.label};">${labelHtml}</td><td class="nb-text" style="padding:11px 0;${cell}font-size:${mono ? 13 : 14}px;${mono ? `font-family:${MONO};` : ""}color:${c.text};word-break:break-word;">${valueHtml}</td></tr>`;
+}
+
 /** Dolgusu #c6f35c olan, koyu metinli "bulletproof" ana düğme (tablo hücresi + bağlantı). */
 function cta(href, labelHtml, c = NOVA) {
+  const bg = c.lime;
+  const fg = c.limeText;
   return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
+        <tr><td bgcolor="${bg}" style="background:${bg};border-radius:8px;"><a href="${escapeHtml(href)}" style="display:block;padding:12px 20px;font-family:${SANS};font-size:15px;font-weight:600;line-height:1.2;color:${fg};text-decoration:none;border-radius:8px;"><span style="color:${fg};">${labelHtml}</span></a></td></tr>
       </table>`;
 }
 
 /** Öne çıkan tarih/değer kutusu (ör. "Silinme tarihi"). Rengi mailin önem rengidir. */
 function dateCallout(c, label, value) {
   const a = c.accent || NOVA.lime;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:20px 0 24px;border-collapse:separate;"><tr>
+        <td bgcolor="${NOVA.page}" style="background:${NOVA.page};border:1px solid ${a};border-radius:8px;padding:14px 18px;">
+          <div style="font-size:13px;color:${NOVA.label};">${escapeHtml(label)}</div>
           <div style="margin-top:4px;font-family:${SANS};font-size:22px;font-weight:700;line-height:1.3;color:${NOVA.text};">${escapeHtml(value)}</div>
         </td></tr></table>`;
 }
 
 /**
  * Gelen kutusu önizlemesi için gizli ön metin (preheader): gövdenin başlıksız düz metni, <body>'nin ilk öğesi.
+ * Böylece önizleme marka adıyla değil asıl cümleyle başlar.
  */
 export function preheaderHtml(bodyHtml) {
   const text = String(bodyHtml)
@@ -346,9 +359,17 @@ export function preheaderHtml(bodyHtml) {
 }
 
 /**
+ * Ortak e-posta iskeleti. `severity` kartın üst şeridini ve rozeti renklendirir
+ * (default'ta şerit yoktur); `admin` üst satırda "Yönetici bildirimi" yazdırır.
  */
+function layout({ theme = "auto", lang, body, serviceOnly = false, severity = "default", badge = "", admin = false }) {
   void theme;
+  const accent = SEVERITY[severity] || SEVERITY.default;
+  const base = { ...NOVA, accent };
   const bodyHtml = body(base);
+  const stripHtml = severity === "default" ? "" : `<tr><td class="nb-strip" height="4" bgcolor="${accent}" style="height:4px;padding:0;font-size:0;line-height:0;background:${accent};">&nbsp;</td></tr>`;
+  const badgeHtml = badge ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 16px;border-collapse:separate;"><tr>
+            <td style="padding:4px 12px;border:1px solid ${accent};border-radius:999px;font-size:13px;font-weight:600;line-height:1.4;color:${accent};">${escapeHtml(badge)}</td>
           </tr></table>` : "";
 
   return `<!doctype html>
@@ -358,11 +379,31 @@ export function preheaderHtml(bodyHtml) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="supported-color-schemes" content="dark">
+<style>@media only screen and (max-width:480px){.nb-outer{padding:16px 8px !important}.nb-pad{padding:24px 20px !important}}</style>
 </head>
 <body class="nb-page" bgcolor="${base.page}" style="margin:0;padding:0;background:${base.page};font-family:${SANS};color:${base.muted};">
+  ${preheaderHtml(bodyHtml)}
   <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="${base.page}" style="border-collapse:collapse;background:${base.page};">
     <tr><td align="center" class="nb-outer" style="padding:32px 16px;">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;max-width:600px;border-collapse:collapse;text-align:left;">
+        <tr><td style="padding:0 4px 20px;">
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse;"><tr>
+            ${serviceOnly || !EMAIL_LOGO_URL ? "" : `<td width="32" style="width:32px;padding:0 10px 0 0;vertical-align:middle;"><img src="${escapeHtml(EMAIL_LOGO_URL)}" width="32" height="32" alt="DeployVera" style="display:block;width:32px;height:32px;border:0;border-radius:8px;background:${base.lime};"></td>`}
+            <td class="nb-text" style="padding:0;vertical-align:middle;font-family:${SANS};font-size:17px;font-weight:600;color:${base.text};">DeployVera</td>
+            ${admin ? `<td class="nb-muted" align="right" style="padding:0 0 0 12px;vertical-align:middle;font-family:${SANS};font-size:13px;line-height:1.4;color:${base.label};text-align:right;">Yönetici bildirimi</td>` : ""}
+          </tr></table>
+        </td></tr>
+        <tr><td style="padding:0;">
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="nb-card" bgcolor="${base.card}" style="width:100%;background:${base.card};border:1px solid ${base.border};border-radius:12px;border-collapse:separate;overflow:hidden;">
+            ${stripHtml}
+            <tr><td class="nb-pad" style="padding:32px;font-family:${SANS};">
+              ${badgeHtml}
+              ${bodyHtml}
+            </td></tr>
           </table>
+        </td></tr>
+        <tr><td class="nb-subtle" style="padding:20px 4px 0;font-family:${SANS};font-size:13px;line-height:1.6;color:${base.subtle};">
+          ${INTERNAL_MODE ? internalBrandName() : serviceOnly ? "DeployVera Teknik Destek / Technical Support" : "DeployVera · Push. Deploy. Done."}${SUPPORT_EMAIL ? `<br><a href="mailto:${SUPPORT_EMAIL}" class="nb-muted" style="color:${base.muted};text-decoration:none;">${SUPPORT_EMAIL}</a>` : ""}
         </td></tr>
       </table>
     </td></tr>
@@ -400,7 +441,9 @@ export function otpTemplate({ otp, minutes, lang, theme }) {
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      <div class="nb-code" style="margin:0 0 24px;padding:20px;background:${c.codeBg};border:1px solid ${c.border};border-radius:8px;text-align:center;">
         <span class="nb-text" style="font-family:${MONO};font-size:28px;font-weight:600;letter-spacing:0.2em;color:${c.text};" x-apple-data-detectors="false">${escapeHtml(otp)}</span>
       </div>
       <p class="nb-muted" style="margin:0 0 8px;font-size:13px;color:${c.muted};">${escapeHtml(expiry)}</p>
@@ -466,6 +509,7 @@ export function resetTemplate({ link, minutes, lang, theme }) {
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${cta(link, `${escapeHtml(button)}`)}
       <p class="nb-subtle" style="margin:0 0 8px;font-size:12px;color:${c.subtle};word-break:break-all;">${escapeHtml(link)}</p>
@@ -533,7 +577,9 @@ export function passwordChangedTemplate({ lang, theme, byAdmin }) {
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      <p class="nb-text" style="margin:0;padding:14px 16px;border-radius:8px;background:${c.codeBg};border:1px solid ${c.border};font-size:14px;line-height:1.6;color:${c.text};">${escapeHtml(warn)}</p>`,
   });
 
   return { subject: title, text, html };
@@ -607,7 +653,9 @@ export function agentAccessGrantedTemplate({ lang, theme, kind, label }) {
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(what)}</p>
+      <p class="nb-text" style="margin:0;padding:14px 16px;border-radius:8px;background:${c.codeBg};border:1px solid ${c.border};font-size:14px;line-height:1.6;color:${c.text};">${escapeHtml(warn)}</p>`,
   });
   return { subject: title, text, html };
 }
@@ -694,8 +742,13 @@ export function loginAlertTemplate({ name, signedInAt, ip, userAgent, lang, them
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.title)}</h1>
       <p class="nb-text" style="margin:0 0 8px;font-size:14px;color:${c.text};">${escapeHtml(copy.hello)}</p>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 20px;border-collapse:collapse;">
+        ${detailRow(c, `${escapeHtml(copy.time)}`, `${escapeHtml(time)}`)}
+        ${detailRow(c, `${escapeHtml(copy.ip)}`, `${escapeHtml(resolvedIp)}`, { mono: true })}
+        ${detailRow(c, `${escapeHtml(copy.device)}`, `${escapeHtml(resolvedDevice)}`)}
       </table>
       <p class="nb-muted" style="margin:0 0 8px;font-size:13px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.safe)}</p>
       <p class="nb-text" style="margin:0 0 20px;font-size:13px;font-weight:600;line-height:1.6;color:${c.text};">${escapeHtml(copy.warn)}</p>
@@ -783,10 +836,22 @@ export function adminVerifiedUserTemplate({ user, customerNumber = null, registe
   const subject = ordinal ? `${title} · ${ordinal}` : title;
   const text = `${title}\n\n${ordinal ? `Sıra: ${ordinal}\n` : ""}E-posta: ${user.email}\nAd soyad: ${displayName}\nDurum: ${user.status || "ACTIVE"}\nKonum: ${locationLabel}\nIP / İSS: ${ipLabel}\nDil: ${langCode}\nNereden geldi: ${originDetails}\nBeyanı (Bizi nereden duydunuz?): ${declaredLabel}\nKayıt: ${created}\nDoğrulama: ${verified}\n`;
   const html = layout({
+    admin: true,
     lang: "tr",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${title}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${ordinal ? `DeployVera'nın <strong>${escapeHtml(ordinal)}si</strong>. ` : ""}Bir kullanıcı e-postasını doğruladı, hesabı etkinleştirildi.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+        ${detailRow(c, `E-posta`, `${escapeHtml(user.email)}`)}
+        ${detailRow(c, `Ad soyad`, `${escapeHtml(displayName)}`)}
+        ${detailRow(c, `Konum / Ülke`, `${escapeHtml(locationLabel)}`)}
+        ${detailRow(c, `IP / İSS`, `${escapeHtml(ipLabel)}`, { mono: true })}
+        ${detailRow(c, `Nereden geldi`, `${escapeHtml(originDetails)}`)}
+        ${detailRow(c, `Beyanı`, `${escapeHtml(declaredLabel)}`)}
+        ${detailRow(c, `Dil`, `${escapeHtml(langCode)}`)}
+        ${detailRow(c, `Durum`, `${escapeHtml(user.status || "ACTIVE")}`)}
+        ${detailRow(c, `Kayıt zamanı`, `${escapeHtml(created)}`)}
+        ${detailRow(c, `Doğrulama zamanı`, `${escapeHtml(verified)}`)}
       </table>`,
   });
   return { subject, text, html };
@@ -799,10 +864,18 @@ export function adminServiceOrderTemplate({ user, service, invoice, planName }) 
   const resolvedPlan = planName || service.plan_id;
   const text = `${title}\n\nMüşteri: ${user.email}\nPaket: ${resolvedPlan}\nDönem: ${cycle}\nFatura: ${invoice.number}\nTutar: ${money(invoice.total, invoice.currency)}\nÖdeme: ${paymentStatus}\n`;
   const html = layout({
+    admin: true,
     lang: "tr",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${title}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">Yeni bir hizmet ve buna bağlı fatura oluşturuldu.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+        ${detailRow(c, `Müşteri`, `${escapeHtml(user.email)}`)}
+        ${detailRow(c, `Paket`, `${escapeHtml(resolvedPlan)}`)}
+        ${detailRow(c, `Dönem`, `${cycle}`)}
+        ${detailRow(c, `Fatura`, `${escapeHtml(invoice.number)}`, { mono: true })}
+        ${detailRow(c, `Tutar`, `${escapeHtml(money(invoice.total, invoice.currency))}`)}
+        ${detailRow(c, `Ödeme`, `${paymentStatus}`)}
       </table>`,
   });
   return { subject: `${title}: ${resolvedPlan}`, text, html };
@@ -851,10 +924,13 @@ export function adminMobilePairingTemplate({ adminEmail, expiresAt, replacedPend
     : "Bu hesap için bekleyen başka bir eşleştirme kodu yoktu.";
   const text = `${title}\n\nHesap: ${adminEmail}\nSon kullanım: ${expiresLabel}\n${replacement}\n\nKod e-postada paylaşılmaz; yalnızca yönetim panelindeki QR ile kullanılır.\n`;
   const html = layout({
+    admin: true,
     lang: "tr",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${title}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(adminEmail)} hesabı için yeni bir telefon eşleştirme QR kodu oluşturuldu.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+        ${detailRow(c, `Son kullanım`, `${escapeHtml(expiresLabel)}`)}
       </table>
       <p class="nb-muted" style="margin:16px 0 0;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(replacement)} Kod bu e-postada yer almaz.</p>`,
   });
@@ -874,10 +950,15 @@ export function adminTrialStartedTemplate({ user, service, planName, trialEndsAt
     : "Bilinmiyor";
   const text = `${title}\n\nMüşteri: ${user.email}\nPaket: ${resolvedPlan}\nDeneme bitiş: ${endsLabel}\n`;
   const html = layout({
+    admin: true,
     lang: "tr",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${title}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">Bir kullanıcı ödeme bilgisi vermeden 14 günlük denemeyi başlattı.</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+        ${detailRow(c, `Müşteri`, `${escapeHtml(user.email)}`)}
+        ${detailRow(c, `Paket`, `${escapeHtml(resolvedPlan)}`)}
+        ${detailRow(c, `Deneme bitiş`, `${escapeHtml(endsLabel)}`)}
       </table>`,
   });
   return { subject: `${title}: ${resolvedPlan}`, text, html };
@@ -952,11 +1033,14 @@ export function adminProjectLiveTemplate({ event, user, project, buildDurationMs
   ];
   const text = `${title}\n\n${rows.map(([label, value]) => `${label}: ${value}`).join("\n")}\n`;
   const html = layout({
+    admin: true,
     lang: "tr",
     severity: "success",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${first ? "Bir kullanıcı ilk projesini başarıyla yayına aldı." : "Bir kullanıcı yeni bir projeyi başarıyla yayına aldı."}</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+        ${rows.map(([label, value]) => `${detailRow(c, `${escapeHtml(label)}`, `${escapeHtml(value)}`)}`).join("\n        ")}
       </table>`,
   });
   return { subject: `${title}: ${projectName}`, text, html };
@@ -998,11 +1082,19 @@ export function adminTicketActivityTemplate({ ticket, customerEmail, activity, m
   const safeMessage = String(message || "").trim().slice(0, 2000);
   const text = `${title}\n\nTalep: ${number}\nKonu: ${subjectLabel}\nMüşteri: ${customerEmail}\nDepartman: ${department}\nÖncelik: ${priority}\n\n${safeMessage}\n\n${adminUrl}\n`;
   const html = layout({
+    admin: true,
     lang: "tr",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(created ? "Bir müşteri yeni destek talebi oluşturdu." : "Müşteri mevcut destek talebine yeni bir yanıt gönderdi.")}</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 20px;border-collapse:collapse;">
+        ${detailRow(c, `Talep`, `${escapeHtml(number)}`, { mono: true })}
+        ${detailRow(c, `Konu`, `${escapeHtml(subjectLabel)}`)}
+        ${detailRow(c, `Müşteri`, `${escapeHtml(customerEmail || "Bilinmiyor")}`)}
+        ${detailRow(c, `Departman`, `${escapeHtml(department)}`)}
+        ${detailRow(c, `Öncelik`, `${escapeHtml(priority)}`)}
       </table>
+      <div class="nb-code nb-text" style="margin:0 0 20px;padding:16px;background:${c.codeBg};border:1px solid ${c.border};border-radius:8px;font-size:15px;line-height:1.6;color:${c.text};white-space:pre-wrap;">${escapeHtml(safeMessage)}</div>
       ${cta(adminUrl, `Talebi yönetim panelinde aç`)}`,
   });
   return { subject: `[Destek] ${title} ${number}: ${subjectLabel}`, text, html };
@@ -1019,9 +1111,13 @@ export function adminTicketEscalationTemplate({ ticket, customerEmail, summary, 
   const step = String(nextStep || "").trim().slice(0, 400) || "Talebi inceleyip müşteriye elle yanıt verin.";
   const text = `Otomatik yanıt talebi size devretti\n\nTalep: ${number}\nKonu: ${subjectLabel}\nMüşteri: ${customerEmail}\n\nSorun:\n${problem}\n\nÖnerilen adım:\n${step}\n\nMüşteriye "teknik ekibe iletildi" yanıtı gitti; talep sizde bekliyor.\n${adminUrl}\n`;
   const html = layout({
+    admin: true,
     lang: "tr",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">Teknik devir: ${escapeHtml(number)}</h1>
       <p class="nb-muted" style="margin:0 0 20px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(subjectLabel)} · ${escapeHtml(customerEmail || "Bilinmiyor")}</p>
+      <div class="nb-code nb-text" style="margin:0 0 16px;padding:16px;background:${c.codeBg};border:1px solid ${c.border};border-radius:8px;font-size:15px;line-height:1.6;color:${c.text};white-space:pre-wrap;"><strong>Sorun</strong>\n${escapeHtml(problem)}</div>
+      <div class="nb-code nb-text" style="margin:0 0 20px;padding:16px;background:${c.codeBg};border:1px solid ${c.border};border-radius:8px;font-size:15px;line-height:1.6;color:${c.text};white-space:pre-wrap;"><strong>Önerilen adım</strong>\n${escapeHtml(step)}</div>
       <p class="nb-muted" style="margin:0 0 20px;font-size:14px;line-height:1.6;color:${c.muted};">Müşteriye “teknik ekibe iletildi” yanıtı gitti; talep sizde bekliyor.</p>
       ${cta(adminUrl, "Talebi yönetim panelinde aç")}`,
   });
@@ -1048,6 +1144,8 @@ const moneyL = (amount, currency = "TRY", lang = "tr") => {
 
 const invoiceRow = (c, label, value, { strong = false, mono = true, muted = false } = {}) => `
         <tr>
+          <td class="nb-${strong ? "text" : "subtle"}" style="padding:${strong ? "14px 12px 14px 0" : "10px 12px 10px 0"};border-bottom:1px solid ${c.border};${strong ? `font-size:16px;font-weight:600;color:${c.text};` : `font-size:13px;color:${c.subtle};`}">${escapeHtml(label)}</td>
+          <td class="nb-text" style="padding:${strong ? "14px 0" : "10px 0"};white-space:nowrap;border-bottom:1px solid ${c.border};${mono ? `font-family:${MONO};` : ""}font-size:${strong ? "16px;font-weight:600" : "14px"};color:${muted ? c.muted : c.text};text-align:right;">${escapeHtml(value)}</td>
         </tr>`;
 
 /**
@@ -1105,6 +1203,7 @@ export function invoiceTemplate({ invoice, lang, theme, panelUrl }) {
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
       ${cta(panelUrl, `${escapeHtml(button)}`)}`,
@@ -1139,6 +1238,7 @@ export function paymentTemplate({ invoice, lang, theme, panelUrl, hasAttachment 
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${attachmentNote ? `<p class="nb-muted" style="margin:0 0 20px;font-size:14px;line-height:1.5;color:${c.muted};">${escapeHtml(attachmentNote)}</p>` : ""}
       ${invoiceRows(c, invoice, lang)}
@@ -1172,6 +1272,7 @@ ${panelUrl}
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
       ${cta(panelUrl, `${escapeHtml(button)}`, c)}`,
@@ -1218,6 +1319,7 @@ ${panelUrl}
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${invoiceRows(c, invoice, lang)}
       ${cta(panelUrl, `${escapeHtml(button)}`, c)}`,
@@ -1320,9 +1422,11 @@ const OWNER_EVENT_LEADS = {
   const subject = `${tag}${title}${hasInvoice ? `: ${ctx.number}` : ""}${amount && Number(ctx.total) > 0 ? ` · ${amount}` : ""}${ctx.email ? ` · ${ctx.email}` : ""}`;
   const text = `${tag}${title}\n\n${OWNER_EVENT_LEADS[kind] ?? ""}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join("\n")}\n\nMüşteri: ${customerUrl}\nFaturalar: ${invoicesUrl}\n`;
   const html = layout({
+    admin: true,
     lang: "tr",
     severity: kind === "OWNER_PAID" ? "success" : kind.startsWith("OWNER_FAILED") || kind === "PAYMENT_FAILED" ? "warning" : "default",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(tag + title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(OWNER_EVENT_LEADS[kind] ?? "")}</p>
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 24px;border-collapse:collapse;">${rows.map(([k, v, mono]) => invoiceRow(c, k, v, { mono })).join("")}
       </table>
@@ -1356,6 +1460,7 @@ export function billingRecoveryTemplate({ name, lang, notice, invoice, cardEnabl
   const html = layout({
     lang: copy.lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
       <p class="nb-muted" style="margin:0 0 ${copy.facts.length ? 8 : 16}px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       ${copy.facts.length ? `<ul class="nb-muted" style="margin:0 0 16px;padding-left:20px;font-size:15px;line-height:1.6;color:${c.muted};">${copy.facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>` : ""}
@@ -1416,6 +1521,7 @@ export function complimentaryExpiryTemplate({ service, daysRemaining, lang, them
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       ${cta(panelUrl, `${escapeHtml(copy.button)}`)}`,
   });
@@ -1460,6 +1566,7 @@ export function complimentaryRevokedTemplate({ service, endsAt, lang, theme, pan
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       ${cta(panelUrl, `${escapeHtml(copy.button)}`)}`,
   });
@@ -1522,7 +1629,9 @@ export function ticketReplyTemplate({ ticket, reply, lang, theme, panelUrl, auto
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
+      <div class="nb-code nb-text" style="margin:0 0 20px;padding:16px;background:${c.codeBg};border:1px solid ${c.border};border-radius:8px;font-size:15px;line-height:1.6;color:${c.text};white-space:pre-wrap;">${escapeHtml(reply)}</div>
       ${cta(panelUrl, `${escapeHtml(button)}`)}`,
   });
   return { subject: (lang === "zh" ? `支持回复：${number}` : lang === "de" ? `Support-Antwort: ${number}` : lang === "fr" ? `Réponse de l’assistance : ${number}` : tr ? `Destek yanıtı: ${number}` : `Support reply: ${number}`), text, html };
@@ -1638,6 +1747,7 @@ export function deploymentFailureTemplate({ deployment, panelUrl, theme, lang })
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(subject)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(lead)}</p>
       ${cta(panelUrl, `${escapeHtml(runtime ? C.btnRuntime : C.btnBuild)}`)}`,
   });
@@ -1660,6 +1770,8 @@ export function criticalSecurityAdvisoryTemplate({ lang } = {}) {
     lang,
     serviceOnly: true,
     body: (c) => `
+      <p style="margin:0 0 12px;font-size:13px;color:${c.label};">${escapeHtml(C.kicker)}</p>
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(C.h)}</h1>
       <p class="nb-muted" style="margin:0 0 20px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(C.lead)}</p>
       ${cta(panelUrl, escapeHtml(C.btn))}`,
   });
@@ -1729,11 +1841,16 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
   const text = `${subject}\n\nHata kodu: ${errorCode}\n${cause ? `Olası neden: ${cause}\n` : ""}Uygulama: ${name}\nMüşteri: ${customerEmail}\n\nGüvenli build ayrıntıları: ${adminUrl}\n`;
   const html = layout({
+    admin: true,
     severity: "danger",
     lang: "tr",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(subject)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(name)} uygulaması ${runtime ? (deployment.failureKind === "health" ? "sağlık kontrolünü geçemedi" : "başlarken kapanıyor ve tekrar tekrar yeniden başlatılıyor") : "derlenemedi"}. Hata günlüğü e-postaya eklenmemiştir.</p>
       <table role="presentation" style="width:100%;margin:0 0 20px;border-collapse:collapse;">
+        ${detailRow(c, `Hata kodu`, `${escapeHtml(errorCode)}`, { mono: true })}
+        ${cause ? `${detailRow(c, `Olası neden`, `${escapeHtml(cause)}`)}` : ""}
+        ${detailRow(c, `Müşteri`, `${escapeHtml(customerEmail)}`)}
       </table>
       ${cta(adminUrl, `Yönetim panelinde incele`)}`,
   });
@@ -1786,10 +1903,19 @@ export function adminDeploymentRiskTemplate({ deployment, finding, sha, source =
   const id = String(deployment?.id || "").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 80);
   const rule = String(finding?.code || "DEPLOYMENT_RISK").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
   const reason = String(finding?.message || "Güvenlik politikası eşleşmesi").replace(/[\r\n<>]/g, " ").slice(0, 500);
+  const commit = /^[a-f0-9]{7,64}$/i.test(String(sha || "")) ? String(sha) : "";
+  const mode = { deploy: "Yayın isteği engellendi", runtime: "Çalışan uygulamada saptandı" }[source] || "Periyodik taramada saptandı";
   const containmentSummary = describeRiskContainment(containment);
   const subject = `[Güvenlik] ${rule}: ${name}`;
+  const text = `${subject}\n\n${mode}.\nUygulama: ${name}\nDağıtım: ${id}\nKural: ${rule}\n${commit ? `Commit: ${commit}\n` : ""}${containmentSummary ? `Otomatik müdahale: ${containmentSummary}\n` : ""}Açıklama: ${reason}\n\n${adminUrl}\n`;
+  const html = layout({ admin: true, severity: "danger", badge: "Güvenlik uyarısı", lang: "tr", body: (c) => `
+    <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">Dağıtım güvenlik kuralı eşleşti</h1>
     <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(mode)}. Kaynak kodu ve günlükler bu e-postaya eklenmedi.</p>
     <table role="presentation" style="width:100%;border-collapse:collapse;">
+      ${detailRow(c, `Kural`, `${escapeHtml(rule)}`, { mono: true })}
+      ${detailRow(c, `Uygulama`, `${escapeHtml(name)}`)}
+      ${commit ? detailRow(c, `Commit`, escapeHtml(commit), { mono: true }) : ""}
+      ${containmentSummary ? `${detailRow(c, `Otomatik müdahale`, `${escapeHtml(containmentSummary)}`)}` : ""}
     </table>
     <p class="nb-muted" style="margin:18px 0;color:${c.muted};font-size:14px;line-height:1.6;">${escapeHtml(reason)}</p>
     ${cta(adminUrl, "Yönetim panelinde incele")}` });
@@ -1809,7 +1935,13 @@ export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, 
   const safeError = String(poolError || "").replace(/[\r\n<>]/g, " ").slice(0, 300);
   const subject = `[DeployVera] ${safeCode}: API hata bildirimi`;
   const text = `${subject}\n\nHata kodu: ${safeCode}\nMüşteri: ${safeEmail}\nHizmet: ${safeId}\nDurum: ${safeState}\nİşlem: ${safeAction}\n${safeError ? `Not: ${safeError}\n` : ""}\n${adminUrl}`;
+  const html = layout({ admin: true, severity: "danger", lang: "tr", body: (c) => `
+    <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">API hata kodu oluştu</h1>
     <table role="presentation" style="width:100%;border-collapse:collapse;">
+      ${detailRow(c, `Hata kodu`, `${escapeHtml(safeCode)}`, { mono: true })}
+      ${detailRow(c, `Müşteri`, `${escapeHtml(safeEmail)}`)}
+      ${detailRow(c, `Hizmet`, `${escapeHtml(safeId)}`, { mono: true })}
+      ${detailRow(c, `Durum / işlem`, `${escapeHtml(`${safeState} · ${safeAction}`)}`)}
     </table>
     ${safeError ? `<p class="nb-muted" style="margin:14px 0;color:${c.muted};font-size:13px;">${escapeHtml(safeError)}</p>` : ""}
     ${cta(adminUrl, `Hizmetleri yönet`)}`,
@@ -1839,7 +1971,10 @@ export function deploymentSupportTemplate({ deployment, subject, message, theme 
     theme,
     lang,
     body: (c) => `
+      <p class="nb-muted" style="margin:0 0 12px;font-size:13px;color:${c.label};">${escapeHtml(C.team)}</p>
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(safeSubject)}</h1>
       <p class="nb-text" style="margin:0 0 8px;font-size:14px;color:${c.text};">${escapeHtml(C.hello)}</p>
+      <div class="nb-code nb-text" style="margin:0 0 20px;padding:16px;background:${c.codeBg};border:1px solid ${c.border};border-radius:8px;font-size:15px;line-height:1.6;color:${c.text};white-space:pre-wrap;">${escapeHtml(safeMessage)}</div>
       <p class="nb-muted" style="margin:0 0 20px;font-size:13px;color:${c.muted};"><strong>${escapeHtml(C.app)}:</strong> ${escapeHtml(appName)}</p>
       ${cta(panelUrl, escapeHtml(C.btn))}`,
   });
@@ -1874,8 +2009,10 @@ export function publicContactTemplate({ name, email, subject, message, lang }) {
     theme: "auto",
     lang: "tr",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">Yeni iletişim mesajı</h1>
       <p class="nb-muted" style="margin:0 0 6px;font-size:15px;color:${c.muted};"><strong>Gönderen:</strong> ${escapeHtml(name)} &lt;${escapeHtml(email)}&gt;</p>
       <p class="nb-muted" style="margin:0 0 20px;font-size:15px;color:${c.muted};"><strong>Dil:</strong> ${escapeHtml(lang)}</p>
+      <div class="nb-code nb-text" style="padding:16px;background:${c.codeBg};border:1px solid ${c.border};border-radius:8px;font-size:15px;line-height:1.6;color:${c.text};white-space:pre-wrap;">${escapeHtml(message)}</div>`,
   });
   return { subject: safeSubject, text, html };
 }
@@ -1914,6 +2051,7 @@ export function newsletterTemplate({ lang, subject, body, unsubscribeUrl, theme 
     theme,
     lang,
     body: (palette) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${palette.text};">${escapeHtml(subject)}</h1>
       ${paragraphs.map((part) => `<p class="nb-muted" style="margin:0 0 14px;font-size:16px;line-height:1.6;color:${palette.muted};white-space:pre-line;">${escapeHtml(part)}</p>`).join("")}
       <p class="nb-subtle" style="margin:28px 0 0;font-size:13px;line-height:1.6;color:${palette.subtle};">${escapeHtml(footer.why)}<br><a href="${escapeHtml(unsubscribeUrl)}" class="nb-muted" style="color:${palette.muted};text-decoration:underline;">${escapeHtml(footer.unsubscribe)}</a></p>`,
   });
@@ -1957,6 +2095,7 @@ export function newsletterConfirmTemplate({ lang, link, theme }) {
     theme,
     lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.title)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       ${cta(link, escapeHtml(copy.button))}
       <p class="nb-subtle" style="margin:0 0 8px;font-size:12px;color:${c.subtle};word-break:break-all;">${escapeHtml(link)}</p>
@@ -1994,6 +2133,7 @@ export function freemiumUpsellTemplate({ name, lang = "en", stage = "day7_custom
   const html = layout({
     lang: normalizedLang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
       ${parts.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
       ${cta(orderUrl, escapeHtml(copy.cta))}
@@ -2029,6 +2169,7 @@ export function trialEndValueTemplate({ name, lang = "en", stage = "days4", apps
   const html = layout({
     lang: copy.lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
       <p class="nb-muted" style="margin:0 0 8px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       <ul class="nb-muted" style="margin:0 0 16px;padding-left:20px;font-size:15px;line-height:1.6;color:${c.muted};">${facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>
@@ -2060,6 +2201,7 @@ export function resourceLimitTemplate({ name, lang = "en", project = "", reason 
   const html = layout({
     lang: copy.lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
       ${parts.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
       ${cta(href, escapeHtml(copy.cta))}
@@ -2088,6 +2230,7 @@ export function userMilestoneTemplate({ name, lang = "en", milestone = 100, pane
   const html = layout({
     lang: copy.lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
       ${parts.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
       ${cta(href, escapeHtml(copy.cta))}
@@ -2108,6 +2251,7 @@ export async function sendUserMilestoneMail({ userId, to, name, lang = "en", mil
 export function sendAdminUserMilestoneMail({ milestone, activeUsers, email, delivered }) {
   const subject = `${milestone}. aktif kullanıcı: ${maskRecipient(email)}`;
   const text = `${milestone}. aktif doğrulanmış kullanıcıya ulaşıldı (aktif sayı: ${activeUsers}).\nHediye: ömür boyu %50 indirim, tüm paketler (users.founder_discount_percent = 50, kurucu kontenjanından düşmez).\nKullanıcıya kutlama e-postası: ${delivered ? "gönderildi" : "GÖNDERİLEMEDİ"}.\n`;
+  const html = layout({ admin: true, lang: "tr", body: (c) => `<h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(subject)}</h1><p class="nb-muted" style="white-space:pre-line;color:${c.muted};">${escapeHtml(text)}</p>` });
   return sendAdminNotification({ subject, text, html }, "admin_user_milestone");
 }
 
@@ -2122,6 +2266,7 @@ export function firstLiveTemplate({ name, lang = "en", project = "", domain = nu
   const html = layout({
     lang: copy.lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.where)}${url ? `<br><a href="${escapeHtml(url)}" style="color:${c.text};">${escapeHtml(url)}</a>` : ""}</p>
@@ -2151,6 +2296,7 @@ export function suspendedPurgeWarningTemplate({ name, lang = "en", purgeAfter })
     severity: "danger",
     badge: badgeFor("purge", copy.lang),
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       ${copy.date ? dateCallout(c, PURGE_DATE_LABEL[copy.lang] || PURGE_DATE_LABEL.en, copy.date) : ""}
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
       ${parts.map((p) => `<p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
@@ -2171,6 +2317,7 @@ export function sendAdminSuspendedPurgeMail({ purged = [], failed = [], mode }) 
   const subject = `Askıdaki hesap verisi ${mode === "enforce" ? "silindi" : "silinecekti (deneme)"}: ${purged.length} hesap${failed.length ? `, ${failed.length} hata` : ""}`;
   const line = (r) => `- ${r.userId}: ${r.services} hizmet${r.error ? `; HATA: ${r.error}` : ""}`;
   const text = `${subject}\n\n${[...purged, ...failed].map(line).join("\n")}\n\nFaturalar ve hesap kayıtları korunur; hesaplar askıda kalır.\n`;
+  const html = layout({ admin: true, lang: "tr", body: (c) => `<h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(subject)}</h1><p class="nb-muted" style="white-space:pre-line;color:${c.muted};">${escapeHtml(text)}</p>` });
   return sendAdminNotification({ subject, text, html }, "admin_suspended_purge");
 }
 
@@ -2295,6 +2442,7 @@ export function runtimeProcessSuspicionTemplate({ name, lang = "en", deploymentN
     severity: "warning",
     lang: normalizedLang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       <p class="nb-muted" style="margin:0 0 24px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.hacked)}</p>
       ${cta(supportUrl, escapeHtml(copy.button))}`,
@@ -2354,6 +2502,7 @@ export function firstDeployReviewTemplate({ name, lang = "en", deploymentName = 
     severity: "info",
     lang: normalizedLang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 14px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       <p class="nb-muted" style="margin:0 0 24px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.body)}</p>
       ${cta(panelUrl, escapeHtml(copy.button))}`,
@@ -2413,6 +2562,7 @@ export function referralInvitePromptTemplate({ name, lang = "en", referralCode =
     severity: "info",
     lang: normalizedLang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 14px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
       <p class="nb-muted" style="margin:0 0 24px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.body)}</p>
       ${cta(inviteUrl, escapeHtml(copy.button))}`,
@@ -2465,6 +2615,7 @@ export async function sendReferralJoinedMail({ to, name, lang = "en" }) {
     severity: "info",
     lang: normalizedLang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 24px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.body)}</p>
       ${cta(panelUrl, escapeHtml(copy.button))}`,
   });
@@ -2479,9 +2630,11 @@ export async function sendAdminReviewSubmittedMail({ userEmail, userName, deploy
   const subject = `[DeployVera Yorum] ${rating}/5 ★: ${userEmail}`;
   const text = `Kullanıcı: ${userName || "-"} (${userEmail})\nProje: ${deploymentName || "-"}\nPuan: ${rating}/5\n\nYorum:\n${comment}\n`;
   const html = layout({
+    admin: true,
     severity: "info",
     lang: "tr",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(subject)}</h1>
       <p class="nb-muted" style="margin:0 0 12px;font-size:14px;color:${c.muted};">Proje: <strong>${escapeHtml(deploymentName || "-")}</strong></p>
       <p class="nb-text" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.text};">${escapeHtml(comment)}</p>`,
   });
@@ -2499,6 +2652,7 @@ export async function sendOwnerSecurityNoticeMail({ to, content }) {
     severity: "warning",
     lang: content.lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(content.subject)}</h1>
       <p class="nb-text" style="margin:0 0 12px;font-size:15px;line-height:1.6;color:${c.text};">${escapeHtml(content.greeting)}</p>
       ${content.paragraphs.map((p) => `<p class="nb-muted" style="margin:0 0 12px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(p)}</p>`).join("")}
       <p class="nb-text" style="margin:16px 0 8px;font-size:15px;font-weight:600;color:${c.text};">${escapeHtml(content.stepsTitle)}</p>
@@ -2523,6 +2677,7 @@ export function weeklyDigestTemplate({ name, lang = "en", rows = [], free = fals
   const html = layout({
     lang: copy.lang,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       ${p(escapeHtml(copy.greeting), c)}
       ${p(escapeHtml(copy.intro), c)}
       ${copy.projects.map((pr) => `
@@ -2581,7 +2736,10 @@ export function errorTrackingAlertTemplate({ lang, title, projectName, serviceId
     lang: l,
     severity: "danger",
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.heading)}</h1>
       <p class="nb-muted" style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.lead)}</p>
+      <div class="nb-code" style="margin:0 0 24px;padding:16px;background:${c.codeBg};border:1px solid ${c.border};border-radius:8px;">
+        <span class="nb-subtle" style="font-size:13px;color:${c.subtle};">${escapeHtml(copy.label)}</span><br>
         <span class="nb-text" style="font-family:${MONO};font-size:14px;line-height:1.5;color:${c.text};">${escapeHtml(issue)}</span>
       </div>
       ${cta(href, escapeHtml(copy.button))}
@@ -2617,6 +2775,7 @@ export function featureAnnouncementTemplate({ lang, key, unsubscribeUrl, panel =
   const html = layout({
     lang: l,
     body: (c) => `
+      <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">${escapeHtml(copy.subject)}</h1>
       <p class="nb-muted" style="margin:0 0 14px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(copy.greeting)}</p>
       ${copy.blocks.map((part) => `<p class="nb-muted" style="margin:0 0 14px;font-size:16px;line-height:1.6;color:${c.muted};">${escapeHtml(part)}</p>`).join("")}
       <div style="margin:22px 0;">${cta(copy.url, escapeHtml(copy.button))}</div>

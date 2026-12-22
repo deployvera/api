@@ -285,6 +285,8 @@ console.log("German/French customer mail templates: ok");
       assert.ok(mail.subject && mail.text, `${kind}/${l}: boş çıktı`);
       if (kind !== "onboarding") {
         assert.ok(html.includes(`<html lang="${l}">`), `${kind}/${l}: html lang`);
+        // Veyra yayında değil: müşteri mailinde adı geçmemeli (DeployVera hariç).
+        assert.doesNotMatch(all.replace(/deployvera/gi, ""), /veyra/i, `${kind}/${l}: Veyra geçiyor`);
       }
       if (l === "zh") assert.ok(HAN.test(mail.text), `${kind}/zh: gövde Çince olmalı`);
       else assert.ok(!HAN.test(all), `${kind}/${l}: Çince karakter bulunmamalı`);
@@ -296,6 +298,7 @@ console.log("German/French customer mail templates: ok");
   for (const l of [undefined, null, "", "xx", "ja"]) {
     assert.equal(normalizeMailLang(l), "en");
     const otp = m.otpTemplate({ otp: "1", minutes: 5, lang: l });
+    assert.ok(otp.html.includes(`<html lang="en">`) && !HAN.test(otp.html), `lang=${l}: en bekleniyordu`);
     assert.match(otp.subject, /verification code/);
   }
   assert.equal(normalizeMailLang("ZH-cn"), "zh");
@@ -306,6 +309,7 @@ console.log("mailer language consistency ok (23 kinds x 5 languages)");
 {
   const { suspendedPurgeWarningTemplate, suspendedTemplate, overdueTemplate } = await import("./mailer.js");
   const purge = suspendedPurgeWarningTemplate({ name: "Ada", lang: "tr", purgeAfter: "2026-12-23T10:00:00Z" });
+  assert.match(purge.html, /class="nb-strip"[^>]*bgcolor="#ef5b5b"/);
   assert.match(purge.html, /Silme uyarısı · 7 gün/);
   assert.match(purge.html, /Silinme tarihi[\s\S]*23 Aralık 2026/);
   const invoice = { number: "DV-1", total: 10, amount: 10, currency: "USD", due_date: "2026-12-20", issued_at: "2026-12-10", status: "OVERDUE" };
@@ -313,5 +317,6 @@ console.log("mailer language consistency ok (23 kinds x 5 languages)");
   const overdue = overdueTemplate({ invoice, lang: "en", panelUrl: "https://x.test" });
   assert.match(suspended.html, /Service suspended/);
   assert.match(overdue.html, /Payment overdue/);
+  assert.notEqual(suspended.html.match(/class="nb-strip"[^>]*bgcolor="(#\w+)"/)[1], overdue.html.match(/class="nb-strip"[^>]*bgcolor="(#\w+)"/)[1]);
   console.log("mail severity/badge/date callout: ok");
 }
