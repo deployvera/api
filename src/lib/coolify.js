@@ -1647,6 +1647,9 @@ export function deleteApplicationStorage(uuid, storageUuid) {
   return request(`/applications/${uuid}/storages/${encodeURIComponent(storageUuid)}`, { method: "DELETE" });
 }
 
+/** Uygulamanın Coolify zamanlanmış görevleri (salt okunur; `command` yalnız hassas okuma yetkisiyle döner). */
+export const listApplicationScheduledTasks = (uuid) => request(`/applications/${uuid}/scheduled-tasks`);
+
 /** Read-only: Coolify version string for the operator health check. */
 export const getCoolifyVersion = () => request("/version", { timeoutMs: 5_000 });
 
