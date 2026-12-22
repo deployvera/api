@@ -17,6 +17,7 @@ const normalizers=source.slice(source.indexOf('export function normalizePublishD
 const section=source.slice(source.indexOf('function settingsFromProvider'),source.indexOf('/** Stop the old public container')).replaceAll('export ','');
 const sourceEnv={SOURCE_LOCATION_ENABLED:'true'};
 const packHelpers=runInNewContext('const STATIC_BUILD_PACKS=new Set(["nixpacks","railpack"]);'+packConsts+';({AUTO_BUILD_PACKS,VERSION_ENV_KEYS,versionEnvKey})');
+const baseContext={isEngine:()=>false,...packHelpers,DeployError,normalizeSourceLocation,SourceLocationError,DEFAULT_BASE_DIRECTORY,DEFAULT_DOCKERFILE_LOCATION,process:{env:sourceEnv},BUILD_PACKS:new Set(['nixpacks','railpack','static','dockerfile']),STATIC_BUILD_PACKS:new Set(['nixpacks','railpack'])};
 const normalize=runInNewContext(normalizers+'\n'+section+'\nnormalizeBuildSettings',baseContext);
 const input={isStatic:false,port:3000,nodeVersion:'22',phpVersion:'auto',pythonVersion:'3.12',installCommand:'npm ci',buildCommand:'npm run build',startCommand:'npm run start'};
 assert.equal(normalize(input,'railpack').nodeVersion,'22');

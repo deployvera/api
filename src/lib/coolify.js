@@ -1246,6 +1246,7 @@ export async function composeGate(uuid, application) {
 }
 
 /** Platform altyapısı (müşteri bağlamı olmayan uygulama) ve Compose ön kontrol dışındadır. */
+export async function buildPreflightGate(uuid, application, source = "MANUAL", currentSha = null, { loadDeps = null } = {}) {
   if (!composeContextResolver || application?.build_pack === "dockercompose") return null;
   let deployment = null;
   try { deployment = await composeContextResolver(uuid); }
@@ -1253,6 +1254,7 @@ export async function composeGate(uuid, application) {
   if (!deployment) return null;
   const { runBuildPreflight, BuildPreflightBlockedError } = await import("./build-preflight-gate.js");
   try {
+    return await runBuildPreflight({ uuid, application, deployment, source, currentSha, deps: loadDeps ? await loadDeps() : null });
   } catch (error) {
     if (!(error instanceof BuildPreflightBlockedError)) throw error;
     const blocked = new CoolifyError(422, error.message);

@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import sql from "../config/db.js";
 import * as coolify from "./coolify.js";
+import { applyResourceLimits } from "./runtime.js";
 import {
   deploymentResourceShare,
   serviceResourcePoolMutationsBlocked,
@@ -483,12 +484,14 @@ export async function attachDeployment({ serviceId, coolifyAppUuid, name, port =
       FROM services WHERE id = ${serviceId}
     `;
     const rows = await tx`
+      SELECT id, coolify_app_uuid, runtime, engine_workload_id FROM deployments
       WHERE service_id = ${serviceId}
         AND COALESCE(coolify_resource_kind, 'APPLICATION') = 'APPLICATION'
       ORDER BY created_at
     `;
     const share = deploymentResourceShare(service, rows.length);
     for (const row of rows) {
+      await applyResourceLimits(row, share);
       await tx`
         UPDATE deployments
         SET assigned_cpu = ${share.cpus}, assigned_memory_mb = ${share.memoryMb},

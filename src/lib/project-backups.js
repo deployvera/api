@@ -74,6 +74,8 @@ export function makeProjectBackups(deps) {
 
   async function snapshot(userId, deployment, kind) {
     const envs = await deps.listEnv(userId, deployment.id);
+    // Motor değer okutmaz: boş değerlerle alınan yedek geri yüklenince müşterinin sırlarını silerdi.
+    if (envs.some((env) => env.value_hidden)) throw new ProjectBackupError("BACKUP_UNSUPPORTED", "Bu projenin değişken değerleri okunamadığı için ayar yedeği alınamıyor", 409);
     let buildSettings = null;
     try { buildSettings = await deps.getBuildSettings(userId, deployment.id); }
     catch { buildSettings = null; } // Compose/servis gibi ayarı panelden düzenlenemeyen kaynaklar: yalnız değişkenler.
@@ -156,6 +158,8 @@ export function makeProjectBackups(deps) {
   async function requestVolumeRestore(userId, deploymentId, { volume, stamp, confirmation } = {}) {
     const deployment = await owned(userId, deploymentId);
     requireConfirmation(deployment, confirmation);
+    // Yedek Coolify volume'unundur; motor kendi volume'unu bağlar, geri yükleme müşterinin görmediği yere yazardı.
+    if (deployment.runtime === "ENGINE") throw new ProjectBackupError("BACKUP_UNSUPPORTED", "Yeni altyapıda çalışan projede dosya yedeği henüz geri yüklenemiyor", 409);
     if (!VOLUME.test(String(volume)) || !STAMP.test(String(stamp))) throw new ProjectBackupError("VOLUME_BACKUP_NOT_FOUND", "Dosya yedeği bulunamadı", 404);
     // Volume ve tarih yalnız bu dağıtımın kendi yedek listesinden kabul edilir.
     const rows = deployment.coolify_app_uuid ? await deps.volumes.list(deployment.coolify_app_uuid) : [];

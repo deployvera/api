@@ -106,6 +106,7 @@ export function loopbackConnectionKeys(envs) {
   return [...new Set(keys)];
 }
 
+export async function defaultDeps() {
   const coolify = await import("./coolify.js");
   const { collectPreflightInputs } = await import("./repository-inspection.js");
   const { runInBackground } = await import("./github-budget.js");

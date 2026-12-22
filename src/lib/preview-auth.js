@@ -14,6 +14,7 @@ export function makePreviewAuth({findDeployment,getApplication,setAuth,restartAp
  const context=async(userId,id)=>{
   const d=await findDeployment(userId,id);if(!d)throw new PreviewAuthError('DEPLOYMENT_NOT_FOUND',404);
   if(!d.coolify_app_uuid)throw new PreviewAuthError('PREVIEW_AUTH_UNAVAILABLE',409);
+  const app=await getApplication(d.coolify_app_uuid,d);
   return {d,app};
  };
  const support=({d,app})=>{
@@ -37,6 +38,9 @@ export function makePreviewAuth({findDeployment,getApplication,setAuth,restartAp
   if(ctx.d.service_status&&ctx.d.service_status!=='ACTIVE')throw new PreviewAuthError('PREVIEW_AUTH_UNAVAILABLE',409);
   if(['QUEUED','BUILDING','STARTING'].includes(ctx.d.status))throw new PreviewAuthError('BUILD_BUSY',409);
   const settings=previewCredentials(input);
+  try{await setAuth(ctx.d.coolify_app_uuid,settings,ctx.d);}
+  catch(error){throw error?.code==='ENGINE_NO_TRAFFIC_YET'?new PreviewAuthError('PREVIEW_AUTH_UNAVAILABLE',409):error}
+  await restartApplication(ctx.d.coolify_app_uuid,ctx.d);
   return {configured:input.enabled,applying:true};
  };
  return {get,set};

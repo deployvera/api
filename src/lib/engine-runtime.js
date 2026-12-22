@@ -105,9 +105,47 @@ const hostOf = (value) => {
 export const hostsFromUrls = (urls) => [...new Set((urls || []).map(hostOf).filter(Boolean))];
 
 /** Coolify kök/Dockerfile yolu ("/" ya da "/api") -> motor göreli yolu; kök için undefined. */
+export const relPath = (value) => {
   const clean = String(value || "").trim().replace(/^\/+|\/+$/g, "");
   return clean || undefined;
 };
+
+/** Yazılacak hosts için spec.edge: yalnız *.apps adları noindex (workloadBody ile aynı kural), parola ve diğer alanlar korunur. */
+export const edgeForHosts = (hosts, edge = {}) => {
+  const noindexHosts = hostsFromUrls(appsNoindexDomains(hosts));
+  return { ...edge, noindex: hosts.length > 0 && noindexHosts.length === hosts.length, noindex_hosts: noindexHosts };
+};
+
+/** Motor iş yükü -> panelin okuduğu Coolify uygulama alanları. Saf. */
+export function coolifyShapeOf(workload, deployment) {
+  const { spec = {}, source = {}, hosts = [], port } = workload ?? {};
+  const auth = spec.edge?.basic_auth;
+  return {
+    name: deployment.name,
+    git_branch: deployment.branch,
+    build_pack: spec.strategy === "compose" ? "dockercompose" : (spec.strategy || deployment.build_pack),
+    fqdn: hosts.map((host) => `https://${host}`).join(","),
+    ports_exposes: port ? String(port) : "",
+    base_directory: `/${source?.base_directory ?? ""}`,
+    dockerfile_location: `/${source?.dockerfile ?? "Dockerfile"}`,
+    is_static: Boolean(spec.publish_directory),
+    is_spa: spec.spa === true,
+    publish_directory: spec.publish_directory,
+    is_http_basic_auth_enabled: Boolean(auth),
+    http_basic_auth_username: auth?.username,
+    settings: {},
+  };
+}
+
+/**
+ * Motorun kabul edeceği tek değişken: { value, scope } ya da { refused: neden }. PORT'u motor yazar; derleme aracını etkileyen adlar
+ */
+export const MAX_ENV_VALUE_BYTES = 16 * 1024;
+export function engineEnvValue(key, value, buildTime) {
+  if (key.toUpperCase() === "PORT") return { refused: "RESERVED_KEY" };
+  if (Buffer.byteLength(value) > MAX_ENV_VALUE_BYTES) return { refused: "VALUE_TOO_LONG" };
+  return { value, scope: buildTime && !RESERVED_BUILD_KEY.test(key) ? "both" : "runtime" };
+}
 
 /** "2g"/"512m" -> MB (derleme sınırı değişkeni biçimi). */
 export const memoryMb = (value) => {
@@ -228,6 +266,7 @@ export function releaseToRawBuild(release, { withLog = false } = {}) {
     finished_at: release?.finished_at ?? null,
     is_webhook: false,
     force_rebuild: false,
+    ...(release?.image_purged_at ? { image_purged: true } : {}),
     logs: JSON.stringify(withLog && release?.log
       ? String(release.log).split("\n").map((output) => ({ output, type: "stdout", hidden: false }))
       : []),

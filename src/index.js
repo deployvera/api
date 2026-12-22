@@ -42,6 +42,7 @@ import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} fr
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
 import {makePublicPorts} from "./lib/public-ports.js";
 import {makeClientIpMode} from "./lib/client-ip-mode.js";
+import { applicationView, applyClientIpMode, applyPreviewAuth, isEngine } from "./lib/runtime.js";
 import {makeDeploymentStorage} from "./lib/deployment-storage.js";
 import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
@@ -3549,7 +3550,6 @@ function deployErrorResponse(res, error) {
     else if (["GITLAB_NOT_CONFIGURED", "GITHUB_NOT_CONFIGURED", "GITEA_NOT_CONFIGURED"].includes(error.code)) status = 503;
     else if (["GITLAB_UNAVAILABLE", "GITLAB_SETUP_FAILED", "GITHUB_UNAVAILABLE", "GITHUB_RESULT_LIMIT", "GITEA_UNAVAILABLE", "GITEA_RESULT_LIMIT", "GITEA_SETUP_FAILED", "PUBLIC_GIT_UNREACHABLE", "PUBLIC_GIT_TIMEOUT"].includes(error.code)) status = 502;
     else if (["GITLAB_REPO_FORBIDDEN", "GITLAB_RECONNECT_REQUIRED", "GITHUB_REPO_FORBIDDEN", "GITHUB_REAUTH_REQUIRED", "GITHUB_NOT_CONNECTED", "GITHUB_RECONNECT_REQUIRED", "GITEA_REPO_FORBIDDEN", "GITEA_WEBHOOK_FORBIDDEN", "GITEA_NOT_CONNECTED", "GITEA_RECONNECT_REQUIRED", "REPO_HOST_FORBIDDEN", "PUBLIC_GIT_HOST_FORBIDDEN", "PUBLIC_GIT_AUTH_REQUIRED", "CUSTOM_DOMAIN_TRIAL_FORBIDDEN", "CUSTOM_DOMAIN_FREE_FORBIDDEN", "AUTO_DEPLOY_FREE_FORBIDDEN", "PREVIEW_AUTH_FREE_FORBIDDEN", "PUBLIC_PORT_FREE_FORBIDDEN", "CLIENT_IP_MODE_FREE_FORBIDDEN", "CLIENT_IP_MODE_UNAVAILABLE", "DEPLOYMENT_QUARANTINED"].includes(error.code)) status = 403;
-    else if (["BUILD_IN_PROGRESS", "BUILD_NOT_RUNNING", "CUSTOM_DOMAIN_IN_USE", "SOURCE_MUTATION_BLOCKED", "REPOSITORY_CHANGE_UNSUPPORTED", "DEPLOYMENT_MOVE_BLOCKED", "DEPLOYMENT_MOVE_UNSUPPORTED", "ROLLBACK_BUILD_INVALID", "ROLLBACK_IMAGE_UNAVAILABLE", "COMMIT_DEPLOY_UNSUPPORTED", "QUOTA_EXCEEDED", "GITEA_AUTODEPLOY_UNSUPPORTED", "PUBLIC_PORT_QUOTA", "PUBLIC_PORT_UNAVAILABLE", "ADOPTED_RESOURCE_PROTECTED"].includes(error.code)) status = 409;
     else if (error.code === "PUBLIC_PORT_POOL_EXHAUSTED" || error.code === "ZIP_UPLOAD_NOT_CONFIGURED") status = 503;
     else if (["ZIP_UPLOAD_NOT_FOUND", "ZIP_UPLOAD_DISABLED"].includes(error.code)) status = 404;
     else if (["ZIP_UPLOAD_USED", "MOVE_TO_FREE_PAID_FEATURES"].includes(error.code)) status = 409;
@@ -4130,6 +4130,7 @@ router.patch("/deployments/:id/build-settings", requireAuth, requirePrivilegedAc
   catch (error) { deployErrorResponse(res, error); }
 });
 
+const previewAuth=makePreviewAuth({findDeployment,getApplication:(_uuid,d)=>applicationView(d),setAuth:(_uuid,settings,d)=>applyPreviewAuth(d,settings),restartApplication:(uuid,d)=>isEngine(d)?null:coolifyRestartApplication(uuid),baseDomain:coolifyBaseDomain});
 const previewAuthFailure=(res,error)=>res.status(error instanceof PreviewAuthError?error.status:503).json({code:error instanceof PreviewAuthError?error.code:"PREVIEW_AUTH_UNAVAILABLE"});
 router.get("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccountUnlock,deploymentProviderReadLimiter,async(req,res)=>{
  try{res.json({previewAuth:await previewAuth.get(resourceUserId(req),req.params.id)})}catch(error){previewAuthFailure(res,error)}

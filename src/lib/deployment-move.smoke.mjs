@@ -104,6 +104,7 @@ for(const [allowed,shape,serviceServer='srv-1',toFree=false] of [[true,'nested']
  const dep={id:'project',service_id:'source',status:'LIVE',coolify_app_uuid:'app'};let storedSource=null;
  const service=id=>({id,coolify_project_uuid:'source-project',user_id:id===target?'company':'owner',plan_kind:'CONTAINER',plan_id:id===target&&toFree?'container-free':'container-starter',status:'ACTIVE'});
  class E extends Error{constructor(code){super(code);this.code=code}}
+ const move=runInNewContext(`(${moveSource})`,{isEngine:()=>false,UUID:/^[a-f0-9-]{36}$/,DeployError:E,console,FREE_PLAN_ID:'container-free',
  assertNoPaidFeaturesForFreeMove:async()=>{assert.ok(toFree);throw new E('MOVE_TO_FREE_PAID_FEATURES')},
  managedLifecycleResources:async()=>[],snapshotLinkedResourceMoves:async()=>[],moveLinkedResources:async()=>{},
  authenticatedResourceActor:()=> 'actor',findDeployment:async()=>({...dep,service_id:moved?target:'source'}),

@@ -3,6 +3,7 @@ import sql from "../config/db.js";
 import { withUser } from "./db-context.js";
 import { encrypt, decrypt } from "../config/crypto.js";
 import * as coolify from "./coolify.js";
+import { engineRowByCoolifyUuid, listBuilds as listRuntimeBuilds } from "./runtime.js";
 import {
   findDeployment, listEnv, setEnvBulk, removeEnvVar, getDeploymentBuildSettings, updateDeploymentBuildSettings,
   deployRepositoryCommit, applyRuntimeEnvironment,
@@ -41,6 +42,10 @@ export const projectBackups = makeProjectBackups({
   updateBuildSettings: updateDeploymentBuildSettings,
   deployCommit: deployRepositoryCommit,
   applyRuntimeEnvironment,
+  listBuilds: async (uuid) => {
+    const row = await engineRowByCoolifyUuid(uuid);
+    return row ? listRuntimeBuilds(row) : coolify.listApplicationDeployments(uuid);
+  },
   encrypt, decrypt,
   snapshots: snapshotStore,
   volumes: volumeStore,
