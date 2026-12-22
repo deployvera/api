@@ -11,8 +11,10 @@
 export const PAID_GRACE_HOURS = Math.min(168, Math.max(1, Number(process.env.PAID_RISK_GRACE_HOURS) || 24));
 
 async function defaultDeps() {
+  const [{ default: sql }, { withUser }, coolify, mailer, risk, notice, policy, runtime] = await Promise.all([
     import("../config/db.js"), import("./db-context.js"), import("./coolify.js"), import("./mailer.js"),
     import("./deployment-risk-notification.js"), import("./abuse-signals/notice.js"), import("./repository-risk-policy.js"),
+    import("./runtime.js"),
   ]);
   return {
     isPaying: async (deploymentId) => {
@@ -23,6 +25,7 @@ async function defaultDeps() {
     listDue: () => sql`SELECT * FROM risk_warnings_due()`,
     closeWarning: (deploymentId, resolution) => sql`SELECT risk_warning_close(${deploymentId}::uuid, ${resolution})`,
     inspect: policy.inspectRepositoryRisk,
+    stopResource: runtime.stopResource,
     setAutoDeploy: coolify.setApplicationAutoDeploy,
     setAccess: coolify.setApplicationAccess,
     markQuarantined: (userId, deploymentId, reason) => withUser(userId, (tx) => tx`

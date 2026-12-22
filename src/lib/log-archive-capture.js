@@ -1,3 +1,5 @@
+import { archiveLog, formatBuildLog, getArchiveEntry, listArchive, logArchiveConfig } from "./log-archive.js";
+import { isEngineBuildId } from "./engine-runtime.js";
 import * as coolify from "./coolify.js";
 
 /**
@@ -60,6 +62,13 @@ const dateOr = (...values) => {
 
 // ------------------------------------------------------------------ derleme ---
 
+const ENGINE_SOURCE = "engine-runtime";
+// runtime.js git sağlayıcılarını da yükler; bu modülü admin.js/activity.js içe aldığı için yalnız gerekince yüklenir.
+const engine = () => import("./runtime.js");
+const fetchAnyBuild = async (ref, deployment) => (isEngineBuildId(ref)
+  ? (await engine()).engineBuildLog(deployment, ref)
+  : coolify.getDeployment(ref));
+
 function buildHeader(deployment, ref, raw) {
   const field = (value) => String(value ?? "").replace(/[\r\n]+/g, " ").slice(0, 200);
   return [
@@ -94,9 +103,11 @@ async function archiveTerminalBuildsNow(deployment, builds, deps, config, scan =
     const failureKey = `${deployment.id}:${ref}`;
     if (refs.has(ref) || (state.failedUntil.get(failureKey) ?? 0) > Date.now()) continue;
     try {
+      const raw = await deps.fetchBuild(ref, deployment);
       const text = `${buildHeader(deployment, ref, raw)}${formatBuildLog(raw?.logs)}`;
       const result = await deps.archive({
         deploymentId: deployment.id, userId: deployment.user_id ?? null, kind: "BUILD",
+        source: isEngineBuildId(ref) ? ENGINE_SOURCE : "coolify", buildRef: ref,
         occurredAt: dateOr(raw?.finished_at, raw?.updated_at, entry.finished_at, raw?.started_at, entry.created_at),
         text, retentionDays: config.retentionDays,
       });
@@ -117,7 +128,9 @@ async function archiveTerminalBuildsNow(deployment, builds, deps, config, scan =
 export function captureTerminalBuilds(deployment, builds, {
   config = logArchiveConfig(),
   scan = RECENT_BUILDS_SCANNED,
+  deps = { list: listArchive, archive: archiveLog, fetchBuild: fetchAnyBuild },
 } = {}) {
+  if (!config.enabled || !deployment?.id || deployment.coolify_resource_kind === "SERVICE") return Promise.resolve(0);
   const running = state.running.get(deployment.id);
   if (running) return running;
   const job = archiveTerminalBuildsNow(deployment, builds, deps, config, scan)
@@ -125,6 +138,41 @@ export function captureTerminalBuilds(deployment, builds, {
     .finally(() => state.running.delete(deployment.id));
   state.running.set(deployment.id, job);
   return job;
+}
+
+// ------------------------------------------------- arşivden okuma (motor) ---
+
+const ARCHIVE_HEADER = /^# DeployVera derleme arsivi\n# .* status=(\S*)\n# commit=(\S*) .*\n# created=(\S*) started=(\S*) finished=(\S*)\n/;
+
+/** Arşiv metni -> Coolify biçimli ham derleme (deployments.js toBuild bunu okur). */
+function rawFromArchive(ref, text) {
+  const header = ARCHIVE_HEADER.exec(text);
+  const [, status, commit, created, started, finished] = header ?? [];
+  const body = header ? text.slice(header[0].length).replace(/^\n/, "") : text;
+  return {
+    deployment_uuid: ref, status: status || "failed", commit: commit || null, commit_message: null,
+    created_at: created || null, started_at: started || null, finished_at: finished || null,
+    is_webhook: false, force_rebuild: false,
+    logs: JSON.stringify(body ? body.split("\n").map((output) => ({ output })) : []),
+  };
+}
+
+/**
+ * Motor derlemelerinin arşivdeki kopyaları (yeniden eskiye). Sahiplik denetimi ÇAĞIRANDADIR (findDeployment).
+ * `skip` içindeki kimlikler atlanır. Arşiv okunamazsa boş döner: derleme sayfası bozulmaz.
+ * shortcut: liste üst verisinde durum olmadığından her kayıt ayrıca okunur; en fazla `take` kadar.
+ */
+export async function archivedEngineBuilds(deploymentId, { buildId = null, skip = [], take = 20 } = {}, deps = { list: listArchive, get: getArchiveEntry }) {
+  try {
+    const entries = (await deps.list({ deploymentId, kind: "BUILD", limit: 500 }))
+      .filter((row) => row.source === ENGINE_SOURCE && !skip.includes(row.buildRef) && (!buildId || row.buildRef === buildId))
+      .sort((a, b) => new Date(b.occurredAt) - new Date(a.occurredAt))
+      .slice(0, Math.max(0, take));
+    return await Promise.all(entries.map(async (row) => rawFromArchive(row.buildRef, (await deps.get(row.id)).content)));
+  } catch (error) {
+    warn(`arşivden derleme okunamadı (${deploymentId})`, error);
+    return [];
+  }
 }
 
 // ---------------------------------------------------------------- çalışma anı ---
@@ -172,6 +220,7 @@ export function captureBeforeRemoval(deployment, {
   config = logArchiveConfig(),
   deps = {
     listBuilds: (uuid) => coolify.listApplicationDeployments(uuid, { skip: 0, take: REMOVAL_BUILDS_SCANNED }),
+    listEngineBuilds: async (deployment) => (await engine()).engineBuilds(deployment, REMOVAL_BUILDS_SCANNED),
   },
   capture = { snapshot: captureRuntimeSnapshot, builds: captureTerminalBuilds },
   waitMs = REMOVAL_WAIT_MS,
@@ -180,6 +229,13 @@ export function captureBeforeRemoval(deployment, {
   const job = (async () => {
     await capture.snapshot(deployment, "pre-delete", { config, waitMs: STOP_SNAPSHOT_WAIT_MS });
     if (deployment.coolify_resource_kind === "SERVICE") return true;
+    const archive = async (list) => capture.builds(deployment, Array.isArray(list) ? list : (list?.deployments ?? []), { config, scan: REMOVAL_BUILDS_SCANNED });
+    // İki kaynak birbirinden bağımsız: biri okunamazsa öteki yine arşivlenir.
+    const results = await Promise.allSettled([
+      ...(deployment.engine_workload_id ? [deps.listEngineBuilds(deployment).then(archive)] : []),
+    ]);
+    await archive(await deps.listBuilds(deployment.coolify_app_uuid));
+    for (const result of results) if (result.status === "rejected") warn(`silme öncesi motor arşivi başarısız (${deployment.id})`, result.reason);
     return true;
   })().catch((error) => { warn(`silme öncesi arşiv başarısız (${deployment.id})`, error); return false; });
   return withDeadline(job, waitMs);

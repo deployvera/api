@@ -15,11 +15,14 @@ export function isRunningStatus(status) {
 }
 
 async function defaultDeps() {
+  const [{ default: sql }, { withUser }, coolify, runtime] = await Promise.all([
+    import("../config/db.js"), import("./db-context.js"), import("./coolify.js"), import("./runtime.js"),
   ]);
   return {
     list: (userId) => sql`SELECT * FROM suspended_account_resources(${userId ?? null}::uuid)`,
     getResource: coolify.getResource,
     stopResource: coolify.stopResource,
+    stopEngine: runtime.stopWorkloadByCoolifyUuid,
     markStopped: async (row) => {
       if (row.resource_kind === "DATABASE") {
         await withUser(row.owner_id, (tx) => tx`UPDATE managed_databases SET status = 'STOPPED', updated_at = NOW() WHERE id = ${row.resource_id} AND status <> 'STOPPED'`);
@@ -43,6 +46,7 @@ export async function sweepSuspendedAccountResources({ userId = null } = {}, inj
   for (const row of rows) {
     if (!row?.coolify_uuid) continue;
     result.checked += 1;
+    // Motordaki iş yükü Coolify durumundan bağımsız çalışır; ayrıca denetlenir.
     let status;
     try {
       const resource = await deps.getResource(row.resource_kind, row.coolify_uuid);

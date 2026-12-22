@@ -22,6 +22,7 @@ import { findService, listDeployments } from "./services.js";
 import { releaseEvidence } from "./release-evidence.js";
 import { createShadowTrigger } from "./engine-shadow.js";
 import {
+  STOP_SNAPSHOT_WAIT, captureBeforeRemoval, captureDeploymentEvent, captureRuntimeSnapshot, captureTerminalBuilds, archivedEngineBuilds,
 } from "./log-archive-capture.js";
 import { commitRelation } from "./commit-relation.js";
 import { commitSourceError } from "./commit-status-error.js";
@@ -3189,6 +3190,10 @@ export async function control(userId, deploymentId, action, { byUser = false } =
       await captureRuntimeSnapshot(deployment, `pre-${action}`, { waitMs: STOP_SNAPSHOT_WAIT });
     }
     await runLifecycleAction(deployment, dependencies, action);
+    // COOLIFY'a dönmüş satırın motorda kalan iş yükü de dursun; erişilemezse askı taraması yeniden dener.
+    if (action === "stop" && deployment.engine_workload_id && !isEngine(deployment)) {
+      await runtime.stopWorkload(deployment).catch((error) => console.warn(`[runtime] iş yükü durdurulamadı (${deploymentId}): ${error?.code || error?.name}`));
+    }
     await recordEvent(
       userId,
       deploymentId,
@@ -3268,6 +3273,10 @@ export async function stopAllForAccount(accountId) {
   });
   return results;
 }
+
+/** Askıdaki hizmetin ya da güvenlik karantinasındaki dağıtımın çalışmasına izin verilmez. */
+const mustNotRun = (deployment) => deployment.service_status === "SUSPENDED"
+  || /^(?:OPEN_PROXY_TUNNEL|REMOTE_AGENT_COMMAND_EXECUTION|CRYPTO_MINING_WORKLOAD|NETWORK_ATTACK_TOOL|OBFUSCATED_MALICIOUS_PAYLOAD|DEPLOYMENT_POLICY_BLOCKED):/.test(String(deployment.last_error || ""));
 
 /**
  * Coolify'daki gerçek durumu okuyup bizim kaydı günceller.
@@ -3636,7 +3645,9 @@ export async function syncStatus(userId, deploymentId) {
   }
   await confirmRuntimeFailure(null);
   if (coolify.applicationIsRunning(app)) {
+    if (mustNotRun(deployment)) {
       await releaseBuildSlot(userId, deploymentId);
+      await runtime.stopResource(deployment.coolify_resource_kind, deployment.coolify_app_uuid).catch((error) => {
         console.warn(`[deploy] askıdaki/karantinadaki çalışan kaynak durdurulamadı (${deploymentId}): ${error.message}`);
       });
       return updateStatus("STOPPED", { lastError: deployment.last_error });
@@ -3808,6 +3819,15 @@ export async function removeDeployment(userId, deploymentId, { detachAdopted = f
           "Kaynaklar kaldırılamadı. Dağıtımları kontrol edip tekrar deneyin.",
         );
       }
+    });
+
+    // Motordaki iş yükü (satır COOLIFY'a dönmüş olsa da). Silinemezse satır kalır; yeniden deneme 404'ü "silindi" sayar.
+    await runtime.removeWorkload(deployment).catch((error) => {
+      console.warn(`[runtime] iş yükü silinemedi (${deployment.id}): ${error?.code || error?.name}`);
+      throw new DeployError(
+        "RESOURCE_DELETE_FAILED",
+        "Kaynaklar kaldırılamadı. Dağıtımları kontrol edip tekrar deneyin.",
+      );
     });
 
     if (deployment.source_provider === "GITLAB") {
@@ -3984,8 +4004,14 @@ export async function listBuilds(userId, deploymentId, page = {}) {
     }));
   }
   const raw = deployment.runtime === "ENGINE" && isEngine(deployment)
+    // İş yükü motorda artık yoksa geçmiş arşivden gelir.
+    ? await runtime.listBuilds(deployment, { skip, take }).catch((error) => { if (error?.status !== 404) throw error; return []; })
     : await coolify.listApplicationDeployments(deployment.coolify_app_uuid, { skip, take });
   const list = Array.isArray(raw) ? raw : (raw?.deployments ?? []);
+  // shortcut: yalnız arşivde kalan motor derlemeleri ilk sayfanın sonuna eklenir; sayfalanmaları gerekirse burası birleştirilmiş sayfalamaya döner.
+  if (skip === 0 && deployment.engine_workload_id && list.length < take) {
+    list.push(...await archivedEngineBuilds(deployment.id, { skip: list.map((entry) => entry.deployment_uuid), take: take - list.length }));
+  }
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, list.map((entry) => entry.deployment_uuid));
   const builds = list.map((entry) => toBuild(entry, { source: sources.get(entry.deployment_uuid) }));
   if (skip !== 0) return builds;
@@ -4397,6 +4423,10 @@ export async function getBuild(userId, deploymentId, buildId) {
     throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   }
 
+  // Motor derlemesi: sürüm numarası iş yüküne özeldir, sahiplik satırdan gelir. Motor kaydı ya da günlüğü
+  // attıysa (ya da satır COOLIFY'a döndüyse) arşivdeki kopya okunur.
+  if (deployment.engine_workload_id && releaseIdOf(buildId)) return engineBuild(deployment, buildId);
+
   // Kimliği bilinen başka bir müşterinin build kaydı doğrudan Coolify'dan
   // okunamasın. Önce build'in gerçekten bu uygulamanın listesinde olduğunu
   // kanıtlıyoruz; uygulama adı kullanıcı tarafından değiştirilebildiği için
@@ -4409,6 +4439,24 @@ export async function getBuild(userId, deploymentId, buildId) {
   }
 
   const raw = await runtime.buildLog(deployment, buildId);
+  const sources = await buildTriggerSources(deployment.coolify_app_uuid, [buildId]);
+  return toBuild(raw, { withLog: true, source: sources.get(buildId) });
+}
+
+async function engineBuild(deployment, buildId) {
+  let raw = null;
+  let failure = null;
+  if (isEngine(deployment)) {
+    raw = await runtime.buildLog(deployment, buildId).catch((error) => {
+      if (error?.status !== 404) failure = error;
+      return null;
+    });
+  }
+  if (!raw || raw.logs === "[]") {
+    const [archived] = await archivedEngineBuilds(deployment.id, { buildId });
+    raw = archived ?? raw;
+  }
+  if (!raw) throw failure ?? new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   const sources = await buildTriggerSources(deployment.coolify_app_uuid, [buildId]);
   return toBuild(raw, { withLog: true, source: sources.get(buildId) });
 }
@@ -4593,6 +4641,13 @@ export function serviceEventBuild(event, buildId) {
 /** ENGINE satırı: durum motorun iş yükü + son sürümlerinden gelir; Coolify'a HİÇ dokunulmaz (bkz. mapEngineStatus). */
 async function syncEngineStatus(userId, deployment) {
   const { workload, releases } = await runtime.status(deployment);
+  // Bitmiş derlemeler motor kendi kopyasını atmadan önce arşive (beklenmez, hata fırlatmaz).
+  void captureTerminalBuilds(deployment, rawBuildsFrom(releases));
+  if (mustNotRun(deployment) && Number(workload?.replicas) > 0) {
+    await releaseBuildSlot(userId, deployment.id);
+    await runtime.stopWorkload(deployment);
+    return setStatus(userId, deployment.id, "STOPPED", { preserveAttempt: true, lastError: deployment.last_error });
+  }
   const mapped = mapEngineStatus({ workload, releases });
   if (!mapped) return findDeployment(userId, deployment.id);
   if (!["QUEUED", "BUILDING", "STARTING"].includes(mapped.status)) await releaseBuildSlot(userId, deployment.id);

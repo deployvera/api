@@ -75,6 +75,8 @@ export function createEngineClient({ env = process.env, fetchImpl = fetch } = {}
     getWorkload: (id) => call("status", "GET", path(id)),
     createWorkload: (body) => call("write", "POST", "/v1/workloads", { body }),
     patchWorkload: (id, body) => call("write", "PATCH", path(id), { body }),
+    // purge: compose projesinin adlı volume'ları da gider (Coolify'daki delete_volumes karşılığı).
+    remove: (id) => call("write", "DELETE", path(id, "?purge=true")),
     deploy: (id, body) => call("write", "POST", path(id, "/deploy"), { body: body ?? {} }),
     restart: (id) => call("write", "POST", path(id, "/restart"), { body: {} }),
     stop: (id) => call("write", "POST", path(id, "/stop"), { body: {} }),

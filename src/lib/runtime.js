@@ -78,6 +78,56 @@ export async function cancelBuild(deployment, buildId) {
   return engine().cancel(wid(deployment), release);
 }
 
+// ------------------------------------------- silme / askı / arşiv ---
+// Satır COOLIFY'a dönmüş ya da bayrak kapatılmış olsa da motordaki iş yükü durdurulabilmeli ve silinebilmeli,
+// bu yüzden bu yol ENGINE_RUNTIME_ENABLED'a bakmaz (adres ve belirteç yine şarttır).
+/** 404 = zaten yok = iş tamam. */
+const gone = (error) => { if (error?.status !== 404) throw error; return null; };
+
+export async function removeWorkload(deployment) {
+  if (deployment?.engine_workload_id) await holder().remove(deployment.engine_workload_id).catch(gone);
+}
+
+/** Motorda çalışan iş yükü varsa durdurur; durdurduysa true. */
+export async function stopWorkload(deployment) {
+  const id = deployment?.engine_workload_id;
+  if (!id) return false;
+  const workload = await holder().getWorkload(id).catch(gone);
+  if (!(Number(workload?.replicas) > 0)) return false;
+  await holder().stop(id).catch(gone);
+  return true;
+}
+
+export const engineBuilds = async (deployment, take) =>
+  rawBuildsFrom(await holder().listReleases(deployment.engine_workload_id, take));
+
+export async function engineBuildLog(deployment, buildId) {
+  return releaseToRawBuild(await holder().getRelease(wid(deployment), releaseIdOf(buildId)), { withLog: true });
+}
+
+const lookupByCoolifyUuid = async (uuid) => {
+  const { default: sql } = await import("../config/db.js");
+  const [row] = await sql`SELECT * FROM deployment_runtime_lookup(${uuid})`;
+  return row;
+};
+
+/** Yalnız Coolify kimliğini bilen yaptırım yolları (askı taraması, güvenlik karantinası) için. */
+export async function stopWorkloadByCoolifyUuid(uuid, { lookup = lookupByCoolifyUuid } = {}) {
+  if (!process.env.ENGINE_RUNTIME_URL) return false; // motorsuz kurulum: ek sorgu yok
+  return stopWorkload(await lookup(uuid));
+}
+
+/** coolify.stopResource + aynı kaynağın motordaki iş yükü. Biri başarısızsa öteki yine denenir. */
+export async function stopResource(kind, uuid) {
+  const results = await Promise.allSettled([
+    String(kind).toUpperCase() === "DATABASE" ? false : stopWorkloadByCoolifyUuid(uuid),
+    coolify.stopResource(kind, uuid),
+  ]);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+  return results[1].value;
+}
+
 // ---------------------------------------------------------------- okuma ---
 
 /** ENGINE: { workload, releases }; COOLIFY: Coolify kaynak kaydı (syncStatus COOLIFY yolu eski kodla çalışır, bunu kullanmaz). */

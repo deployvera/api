@@ -28,6 +28,7 @@ async function loadDefaultDeps() {
     { revokeAllAccessTokensForUser },
     mfa,
     { revokeAllAgentCredentials },
+    runtime,
   ] = await Promise.all([
     import("../config/db.js"),
     import("./db-context.js"),
@@ -40,6 +41,7 @@ async function loadDefaultDeps() {
     import("./access-token-revocation.js"),
     import("./mfa.js"),
     import("./agent-credentials-revocation.js"),
+    import("./runtime.js"),
   ]);
 
   return {
@@ -100,6 +102,7 @@ async function loadDefaultDeps() {
     cancelDeployment: coolify.cancelDeployment,
     setApplicationAutoDeploy: coolify.setApplicationAutoDeploy,
     setApplicationAccess: coolify.setApplicationAccess,
+    stopResource: runtime.stopResource,
     revokeAllSessions,
     revokeAllAccessTokensForUser,
     revokeUnlock: mfa.revokeUnlock,
