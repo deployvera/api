@@ -24,6 +24,7 @@ const domainUrls = ["https://site-ab12.apps.deployvera.com", "https://example.co
   assert.deepEqual(body.spec.limits, { memory_mb: 512, cpus: 0.5 });
   assert.deepEqual(body.spec.build, { memory_mb: 2048, cpus: 1 });
   assert.equal(body.spec.edge.noindex, false);
+  assert.equal(body.spec.client_ip_mode, "header");
   assert.equal(body.spec.edge.basic_auth, undefined);
   // PATCH id ve replicas taşımaz (replicas yaşam döngüsü uçlarının işidir).
   assert.deepEqual(Object.keys(patchBodyFrom(body)).sort(), ["hosts", "port", "source", "spec"]);

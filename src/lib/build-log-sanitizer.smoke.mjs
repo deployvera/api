@@ -40,6 +40,9 @@ for (const line of ["password=hunter2", "token = hunter2", '{"password":"hunter2
   assert.equal(redactRuntimeLogs(line).includes("hunter2"), false, `ön eki olmayan anahtar da maskelenir: ${line}`);
 }
 assert.equal(redactRuntimeLogs("next=token=hunter2 url=/a?token=hunter2").includes("hunter2"), false, "iç içe atama");
+assert.equal(redactRuntimeLogs("GET /cb?token=hunter2&page=2"), "GET /cb?token=[REDACTED]&page=2", "sorgudaki gizli olmayan parametre kalır");
+assert.equal(redactRuntimeLogs("GET /cb?page=2&token=hunter2&password=\"hunter2\"").includes("hunter2"), false);
+assert.equal(redactRuntimeLogs("password=a&hunter2").includes("hunter2"), false, "sorgu dışında & parolanın parçasıdır");
 const started = Date.now();
 assert.ok(Date.now() - started < 5_000, "düşmanca uzun satır olay döngüsünü kilitlemez");
 assert.equal(redactRuntimeLogs("level=info msg=ready port=3000"), "level=info msg=ready port=3000");

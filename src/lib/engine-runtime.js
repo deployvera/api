@@ -113,6 +113,7 @@ export const memoryMb = (value) => {
   return match ? Number(match[1]) * (match[2].toLowerCase() === "g" ? 1024 : 1) : null;
 };
 
+
 /**
  * Dağıtım satırı + bağlam -> POST /v1/workloads gövdesi (id dahil). Saf; ağ/DB yok.
  * Trafik ayrı adımdır: withHosts=false ise hosts boş ve replicas 0 gider (geçiş trafik taşımaz).
@@ -140,6 +141,7 @@ export function workloadBody(deployment, ctx = {}) {
     source: git,
     spec: {
       strategy,
+      client_ip_mode: engineClientIpMode(deployment.client_ip_mode),
       limits: {
         ...(Number.isFinite(memory) && memory > 0 ? { memory_mb: memory } : {}),
         ...(Number.isFinite(cpus) && cpus > 0 ? { cpus } : {}),

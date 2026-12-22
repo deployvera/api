@@ -136,6 +136,13 @@ export async function applyDomains(deployment, urls) {
   if (!Array.isArray(workload?.hosts) || workload.hosts.length === 0) return { skipped: "no_traffic_yet" };
 }
 
+/** İstemci IP kipi değişince: COOLIFY'da host uzlaştırıcısı DB'den okur (burada iş yok); ENGINE spec'i eşitlenir. */
+export async function applyClientIpMode(deployment, mode) {
+  if (!isEngine(deployment)) return null;
+  const current = await engine().getWorkload(wid(deployment));
+  return engine().patchWorkload(wid(deployment), { spec: { ...(current?.spec ?? {}), client_ip_mode: engineClientIpMode(mode) } });
+}
+
 export async function applyResourceLimits(deployment, share) {
   if (!isEngine(deployment)) return coolify.setApplicationResourceLimits(deployment.coolify_app_uuid, share);
   const current = await engine().getWorkload(wid(deployment));

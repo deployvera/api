@@ -2182,8 +2182,6 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mfaChallengeLimiter, reqBody(["challengeToken", "code"]), async (req, res) => {
   let mfaAccountId = "";
   try {
-    const grant = await mfa.consumeChallenge(req.body.challengeToken);
-    const { userId } = grant;
     }
 
 
@@ -2219,7 +2217,6 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
   try {
   } catch (error) {
   }
-
 });
 
   try {
@@ -2229,10 +2226,10 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
 
 
   try {
-    }
 
 
   } catch (error) {
+    }
   }
 });
 
@@ -4171,6 +4168,7 @@ router.delete("/deployments/:id/storage", requireAuth, requirePrivilegedAccountU
 });
 
 // Şeffaf web istemci IP'si: TRANSPARENT'ta konteyner istemci IP'sini kaynak adreste görür (migration 128).
+const clientIpMode = makeClientIpMode({ findDeployment, assertOperable: assertServiceOperable, withUser, applyMode: applyClientIpMode, DeployError });
 router.get("/deployments/:id/client-ip-mode", requireAuth, requirePrivilegedAccountUnlock, deploymentProviderReadLimiter, async (req, res) => {
   try { res.json({ clientIpMode: await clientIpMode.get(resourceUserId(req), req.params.id) }); }
   catch (error) { deployErrorResponse(res, error); }
