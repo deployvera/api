@@ -7,12 +7,14 @@ import {WorkspaceError} from './broker-client.js';
 import {shareRoleAllows,deploymentSubpath} from './deployment-share-policy.js';
 
 const id='11111111-1111-1111-1111-111111111111';
+const calls=[];let failure;let row={coolify_app_uuid:'appuuid1234'};
 const app=express();const router=express.Router();
 const auth=(req,res,next)=>{if(!req.headers['x-user'])return res.status(401).end();req.user={id:req.headers['x-user']};next();};
 const reauth=(req,res,next)=>req.headers['x-account-reauth']?next():res.status(401).json({code:'ACCOUNT_REAUTH_REQUIRED'});
 registerLogArchiveRoutes(router,{
   guards:[auth,reauth],
   resourceUserId:req=>req.user.id,
+  findDeployment:async(userId,deploymentId)=>userId==='owner'&&deploymentId===id?{...row,created_at:'2026-12-01T12:00:00Z'}:undefined,
   request:async(path,body)=>{
     calls.push({path,...body});
     if(failure)throw failure;
@@ -43,6 +45,15 @@ assert.equal(first.body.cursor,'appuuid1234-1:0:120');
 assert.equal(first.body.lines[0].text,'API_TOKEN=[REDACTED]');
 const second=await get(`/${id}/log-archive/2026-12-21?cursor=${encodeURIComponent(first.body.cursor)}`);
 assert.equal(calls.at(-1).cursor,first.body.cursor);assert.equal(second.body.cursor,null);
+
+// Motor: geçiş yapmış projede iki anahtar, yalnız motorda doğmuş projede iş yükü adı gider.
+assert.equal('engine' in calls.at(-1),false);
+row={coolify_app_uuid:'appuuid1234',engine_workload_id:'dv-0123456789ab'};
+await get(`/${id}/log-archive?engine=dv-ffffffffffff`);
+assert.deepEqual([calls.at(-1).app,calls.at(-1).engine],['appuuid1234','dv-0123456789ab']);
+row={coolify_app_uuid:null,engine_workload_id:'dv-0123456789ab'};
+await get(`/${id}/log-archive/2026-12-21`);
+assert.deepEqual([calls.at(-1).app,calls.at(-1).engine],['dv-0123456789ab',undefined]);
 
 const before=calls.length;
 for(const path of [`/${id}/log-archive/2026-13-01`,`/${id}/log-archive/..%2F..`,`/${id}/log-archive/2026-12-21?cursor=../x:0:0`,`/${id}/log-archive?before=x`,`/${id}/log-archive/2026-12-21?cursor=a:0:0&cursor=b:0:0`]){
