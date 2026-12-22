@@ -630,6 +630,7 @@ app.post("/internal/engine/traffic", ...createEngineTrafficMiddlewares({
 // Motor yönetim arayüzünün yazma uçları (bkz. lib/engine-admin-actions.js): ayrı belirteç ENGINE_ADMIN_ACTION_TOKEN + yönetici TOTP onayı.
 const engineAdmin = createEngineAdminActionMiddlewares({
   getToken: createAdminActionToken(),
+  noUnlockUserId: String(process.env.ENGINE_ADMIN_NO_UNLOCK_USER_ID ?? "").trim(),
   json: express.json({ limit: "64kb" }),
   rateLimit,
   redis: redisClient,
