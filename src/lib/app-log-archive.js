@@ -1,4 +1,5 @@
 // Kalıcı uygulama logları: gün listesi ve gün içeriği (docs/ops/app-logs.md).
+// Uygulama uuid'si ve motor iş yükü adı YALNIZ dağıtım satırından gelir; satırın oluşturulmasından önceki loglar verilmez.
 // shortcut: uuid değiştiren (kaynak göçü) projede eski uuid'nin logları listelenmez; satır geçmişi tutmuyor.
 import {brokerRequest,WorkspaceError} from './broker-client.js';
 import {redactLogLineKeepingColors} from './build-log-sanitizer.js';
@@ -13,6 +14,8 @@ export function registerLogArchiveRoutes(router,{guards,findDeployment,resourceU
     try {
       const deployment=await findDeployment(resourceUserId(req),req.params.id);
       if(!deployment)return res.status(404).json({status:'Deployment not found',code:'DEPLOYMENT_NOT_FOUND'});
+      const keys=[deployment.coolify_app_uuid,deployment.engine_workload_id].filter(Boolean);
+      const target=keys.length>0&&{app:keys[0],...(keys[1]&&{engine:keys[1]}),since:new Date(deployment.created_at).toISOString()};
       await run(req,res,target);
     } catch(error) {
       if(error instanceof WorkspaceError)return res.status(error.status).json({status:'Log archive unavailable',code:error.code});
