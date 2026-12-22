@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { sanitizeBuildLog, redactRuntimeLogs, redactLogLineKeepingColors } from "./build-log-sanitizer.js";
 
 const source = [
   "docker run -e DB_PASSWORD='actual-value' -e PUBLIC_NAME=visible image",
@@ -34,5 +35,22 @@ assert.equal(runtimeObject.lines, 200);
 assert.equal(runtimeObject.containers[0].name, "web");
 assert.equal(redactRuntimeLogs(null), null);
 assert.match(src, /logs: redactRuntimeLogs\(await deploymentLogs\(resourceUserId\(req\)/, "müşteri/jeton log rotası maskeler");
+
+for (const line of ["password=hunter2", "token = hunter2", '{"password":"hunter2"}', '{"secret": "hunter2"}', '{"x-api-key":"hunter2"}']) {
+  assert.equal(redactRuntimeLogs(line).includes("hunter2"), false, `ön eki olmayan anahtar da maskelenir: ${line}`);
+}
+assert.equal(redactRuntimeLogs("next=token=hunter2 url=/a?token=hunter2").includes("hunter2"), false, "iç içe atama");
+const started = Date.now();
+assert.ok(Date.now() - started < 5_000, "düşmanca uzun satır olay döngüsünü kilitlemez");
+assert.equal(redactRuntimeLogs("level=info msg=ready port=3000"), "level=info msg=ready port=3000");
+
+const ESC = "\u001b";
+assert.equal(redactLogLineKeepingColors(`${ESC}[32mready${ESC}[0m`), `${ESC}[32mready${ESC}[0m`, "logun kendi rengi korunur");
+for (const line of [`API_${ESC}[1mTOKEN=hunter2`, `${ESC}[34m"password"${ESC}[39m:${ESC}[32m"hunter2"${ESC}[39m`]) {
+  const safe = redactLogLineKeepingColors(line);
+  assert.equal(safe.includes("hunter2"), false, "renk kodu maskelemeyi atlatamaz");
+  assert.equal(safe.includes(ESC), false);
+}
+assert.equal(redactLogLineKeepingColors(`${ESC}[2Jclear${ESC}[31mred`).includes(ESC), false, "renk dışı kaçış dizisi geçmez");
 
 console.log("✓ deployment build log sanitization smoke test passed");

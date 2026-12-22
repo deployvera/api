@@ -8,6 +8,20 @@ function redactEnvironmentAssignment(whole, prefix, key) {
 }
 
 /**
+ * Anahtarı tek geçişte bulur, hassassa ardından gelen değeri kapatır. Tek düzenli ifadeye gömülü
+ * `ad*SIR ad*` biçimi uzun bir satırda karesel sürüyordu (500 KB için 70 sn üstü) ve log müşteriden gelir.
+ */
+function maskSensitiveValues(text, keyPattern, valuePattern, mask) {
+  let out = "";
+  let from = 0;
+  for (let key = keyPattern.exec(text); key; key = keyPattern.exec(text)) {
+    if (!SENSITIVE_KEY.test(key[0])) continue;
+    out += text.slice(from, keyPattern.lastIndex) + mask;
+  }
+  return out + text.slice(from);
+}
+
+/**
  * Sır maskeleme çekirdeği. Kısaltma yapmaz: arşiv (lib/log-archive.js) logun
  * başını da kanıt olarak saklar; panel yanıtları ise sanitizeBuildLog() ile
  * kısaltılır.
@@ -40,6 +54,8 @@ export function redactBuildLog(value) {
   text = text.replace(/(authorization:\s*(?:bearer|basic)\s+)[^\s"']+/gi, "$1[REDACTED]");
 
   // Shell/JSON env dökümlerindeki hassas anahtarların değerlerini de kapat.
+  text = maskSensitiveValues(text, /\b[A-Za-z0-9_-]+\s*=\s*/g, /'[^']*'|"[^"]*"|[^\s,}]+/y, "[REDACTED]");
+  text = maskSensitiveValues(text, /"[A-Za-z0-9_-]+"\s*:\s*/g, /"[^"]*"/y, '"[REDACTED]"');
 
   return text;
 }
@@ -61,4 +77,18 @@ export function redactRuntimeLogs(value, depth = 0) {
   if (depth > 6 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((item) => redactRuntimeLogs(item, depth + 1));
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactRuntimeLogs(item, depth + 1)]));
+}
+
+const SGR = /\u001b\[[0-9;:]*m/g;
+
+/**
+ * Tek satır, logun kendi renkleri (SGR) korunarak. Renk kodları maskeleme desenlerini bölebildiği için
+ * sır denetimi renksiz metinde yapılır; bir şey maskelendiyse satır renksiz döner.
+ */
+export function redactLogLineKeepingColors(value) {
+  const raw = String(value ?? "");
+  const plain = raw.replace(SGR, "");
+  const redacted = redactBuildLog(plain);
+  if (plain === raw || redacted !== plain) return redacted;
+  return raw;
 }
