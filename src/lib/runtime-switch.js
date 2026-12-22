@@ -55,6 +55,8 @@ export class RuntimeSwitchError extends Error {
     return { runtime, workloadId: deployment.engine_workload_id ?? null, changed: true, envSkipped: [] };
   }
   await deps.setRuntime(ownerId, deploymentId, "ENGINE", workloadId);
+  // Şeffaf IP isteyen proje motorda header kipine düştüyse yönetici yanıtta görür.
+  const clientIpHeaderOnly = deployment.client_ip_mode === "TRANSPARENT" && engineClientIpMode(deployment.client_ip_mode) === "header";
 }
 
 /** Üretim bağımlılıkları (index.js ve deployments.js tarafından kullanılır). */

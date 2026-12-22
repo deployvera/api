@@ -113,6 +113,12 @@ export const memoryMb = (value) => {
   return match ? Number(match[1]) * (match[2].toLowerCase() === "g" ? 1024 : 1) : null;
 };
 
+/**
+ * deployments.client_ip_mode -> motor spec.client_ip_mode. Motor "transparent"ı sunucu adımı yoksa 503 ile kapalı tutar ve önde Traefik varken
+ * gerçek IP'yi zaten göremez; bu yüzden ENGINE_TRANSPARENT_IP_ENABLED=true olana dek "header" gider.
+ */
+export const engineClientIpMode = (mode, env = process.env) =>
+  (env.ENGINE_TRANSPARENT_IP_ENABLED === "true" && String(mode || "").toUpperCase() === "TRANSPARENT" ? "transparent" : "header");
 
 /**
  * Dağıtım satırı + bağlam -> POST /v1/workloads gövdesi (id dahil). Saf; ağ/DB yok.

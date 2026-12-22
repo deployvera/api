@@ -79,6 +79,7 @@ await runtime.applyClientIpMode(engineRow, "TRANSPARENT");
 {
   const written = take();
   assert.deepEqual(written.map((c) => `${c.side} ${c.method}`), ["engine GET", "engine PATCH"]);
+  assert.equal(JSON.parse(written[1].body).spec.client_ip_mode, "header", "ayar kapalıyken motora şeffaf kip yazılmaz");
 }
 await runtime.applyClientIpMode(coolifyRow, "TRANSPARENT");
 assert.deepEqual(take(), []);

@@ -25,6 +25,12 @@ const domainUrls = ["https://site-ab12.apps.deployvera.com", "https://example.co
   assert.deepEqual(body.spec.build, { memory_mb: 2048, cpus: 1 });
   assert.equal(body.spec.edge.noindex, false);
   assert.equal(body.spec.client_ip_mode, "header");
+  const transparent = () => workloadBody({ ...deployment, client_ip_mode: "TRANSPARENT" }).spec.client_ip_mode;
+  delete process.env.ENGINE_TRANSPARENT_IP_ENABLED;
+  assert.equal(transparent(), "header", "sunucu adımı doğrulanmadan şeffaf kip 503 demektir");
+  process.env.ENGINE_TRANSPARENT_IP_ENABLED = "true";
+  assert.equal(transparent(), "transparent");
+  delete process.env.ENGINE_TRANSPARENT_IP_ENABLED;
   assert.equal(body.spec.edge.basic_auth, undefined);
   // PATCH id ve replicas taşımaz (replicas yaşam döngüsü uçlarının işidir).
   assert.deepEqual(Object.keys(patchBodyFrom(body)).sort(), ["hosts", "port", "source", "spec"]);
