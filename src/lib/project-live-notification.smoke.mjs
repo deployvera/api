@@ -51,6 +51,7 @@ const run = (fake, id, extra = {}) => notifyProjectLive(id, { db: fake.db, send,
   assert.match(mail.text, /Nixpacks/);
   assert.match(mail.text, /1 dk 35 sn/, "derleme süresi");
   assert.match(mail.text, /2 sa 14 dk/, "kayıttan yayına");
+  assert.match(mail.html, /Yönetici bildirimi/);
   // Sır sızıntısı yok: depo adresindeki kullanıcı bilgisi ve sorgu atılır.
   assert.ok(!/ghp_SECRET|token=abc|user:/.test(mail.text + mail.html));
   assert.match(mail.text, /https:\/\/github\.com\/acme\/site\.git/);
