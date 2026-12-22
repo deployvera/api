@@ -52,6 +52,7 @@ const domainUrls = ["https://site-ab12.apps.deployvera.com", "https://example.co
   // Railpack Dockerfile yolu taşımaz.
   assert.equal(workloadBody(deployment, { dockerfileLocation: "/x/Dockerfile" }).source.dockerfile, undefined);
 }
+for (const pack of ["dockercompose", "dockerimage", ""]) {
   assert.throws(() => workloadBody({ ...deployment, build_pack: pack }), { code: "UNSUPPORTED_BUILD_PACK" }, pack);
   assert.equal(strategyFor(pack), null);
 }
@@ -72,6 +73,17 @@ assert.equal(releaseIdOf(buildIdOf(42)), 42);
 assert.equal(releaseIdOf("engine-0"), null);
 assert.equal(releaseIdOf("abc123"), null);
 assert.ok(workloadIdFor("11111111-2222-3333-4444-555555555555").length <= 40);
+
+// Statik site: Railpack + yayın klasörü; `static` paketinde kök. Taşınacak ek yoksa alanlar hiç gönderilmez.
+{
+  const site = workloadBody(deployment, { publishDirectory: "/dist", isSpa: true, dockerfileLocation: "/Dockerfile" });
+  assert.deepEqual([site.spec.strategy, site.spec.publish_directory, site.spec.spa, site.source.dockerfile], ["railpack", "/dist", true, undefined]);
+  assert.equal(workloadBody({ ...deployment, build_pack: "static" }).spec.publish_directory, "/");
+  const plain = workloadBody(deployment, { isSpa: true, volumes: [], postDeploy: "" }).spec;
+  for (const key of ["publish_directory", "spa", "volumes", "post_deploy"]) assert.equal(key in plain, false, key);
+  const full = workloadBody(deployment, { volumes: [{ name: "data", path: "/app/data" }], postDeploy: "npm run migrate", healthTimeoutSeconds: 120 }).spec;
+  assert.deepEqual([full.volumes, full.post_deploy, full.health], [[{ name: "data", path: "/app/data" }], { command: "npm run migrate" }, { path: "/", timeout_seconds: 120 }]);
+}
 
 // Durum eşleme (Coolify'a dokunmaz): motor sürümü + iş yükü -> panel durumu.
 const live = { id: 7, status: "live", created_at: "2026-12-21T10:00:00Z", finished_at: "2026-12-21T10:01:00Z" };
@@ -149,12 +161,15 @@ console.log("PASS: engine runtime spec mapping per build pack/layout/plan, statu
   const ALLOWED = {
     body: ["id", "image", "replicas", "node_id", "port", "hosts", "spec", "source"],
     source: ["kind", "url", "ref", "base_directory", "dockerfile"],
+    spec: ["client_ip_mode", "health", "limits", "drain_seconds", "strategy", "read_only", "user", "build", "edge", "publish_directory", "spa", "volumes", "post_deploy"],
     health: ["path", "timeout_seconds", "interval_ms", "retries", "start_period_secs"],
     limits: ["memory_mb", "cpus"], build: ["memory_mb", "cpus"],
     edge: ["noindex", "noindex_hosts", "basic_auth"], basic_auth: ["username", "password_hash"],
   };
   const unknown = (obj, allowed) => Object.keys(obj).filter((k) => !allowed.includes(k));
   const hash = await bcrypt.hash("preview-password-1", 4);
+  for (const pack of ["dockerfile", "nixpacks", "static"]) {
+    const b = workloadBody({ ...deployment, build_pack: pack }, { volumes: [{ name: "data", path: "/data" }], postDeploy: "true", healthTimeoutSeconds: 90, isSpa: true, baseDirectory: "/a", dockerfileLocation: "/d/X.Dockerfile", domainUrls, withHosts: true, buildLimits: { memory: "2g", cpus: "1" }, previewAuth: { username: "u", passwordHash: hash } });
     assert.deepEqual(unknown(b, ALLOWED.body), []);
     assert.deepEqual(unknown(b.source, ALLOWED.source), []);
     assert.deepEqual(unknown(b.spec, ALLOWED.spec), []);

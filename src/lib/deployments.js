@@ -30,6 +30,7 @@ import * as coolify from "./coolify.js";
 import * as runtime from "./runtime.js";
 import { isEngine, runtimeOf } from "./runtime.js";
 import { switchRuntime, defaultDeps as runtimeSwitchDeps } from "./runtime-switch.js";
+import { makeReadinessReport } from "./runtime-readiness.js";
 import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from "./source-location.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
@@ -4636,7 +4637,23 @@ export function serviceEventBuild(event, buildId) {
   };
 }
 
+const runtimeDeps = runtimeSwitchDeps({
+  findDeployment,
+  getApplication: coolify.getApplication,
+  listStorages: coolify.listApplicationStorages,
+  listEnvs: coolify.listEnvs,
+  countManaged: async (userId, id) => (await managedLifecycleResources(userId, id)).length,
+  setRuntime: (userId, id, value, workloadId) => withUser(userId, (tx) => tx`
+    UPDATE deployments
+    SET runtime = ${value}, engine_workload_id = COALESCE(${workloadId}, engine_workload_id), updated_at = NOW()
+    WHERE id = ${id}
+  `),
+});
 /** Yönetici elle geçişi (POST /admin/deployments/:id/runtime): hazırlık denetimi + iş yükü kurulumu + bayrak; trafik TAŞINMAZ (runtime-switch.js). */
+export const switchDeploymentRuntime = (ownerId, deploymentId, { runtime: target, confirm, volumesCopied }) =>
+  switchRuntime({ ownerId, deploymentId, runtime: target, confirm, volumesCopied }, runtimeDeps);
+/** Tüm projelerin motora geçiş hazırlığı (GET /admin/runtime-readiness); `list` {id, name, user_id} satırlarını verir. */
+export const deploymentReadinessReport = (list) => makeReadinessReport({ list, deps: runtimeDeps });
 
 /** ENGINE satırı: durum motorun iş yükü + son sürümlerinden gelir; Coolify'a HİÇ dokunulmaz (bkz. mapEngineStatus). */
 async function syncEngineStatus(userId, deployment) {
