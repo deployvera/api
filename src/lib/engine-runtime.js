@@ -127,6 +127,7 @@ export const engineClientIpMode = (mode, env = process.env) =>
 export function workloadBody(deployment, ctx = {}) {
   if (!strategy) throw new EngineRuntimeError("UNSUPPORTED_BUILD_PACK");
   const intended = hostsFromUrls(ctx.domainUrls ?? [deployment.domain]);
+  const noindexHosts = hostsFromUrls(appsNoindexDomains(intended));
   const buildMemory = memoryMb(ctx.buildLimits?.memory);
   const buildCpus = Number(ctx.buildLimits?.cpus);
   const git = {
@@ -156,6 +157,10 @@ export function workloadBody(deployment, ctx = {}) {
         ? { build: { ...(buildMemory ? { memory_mb: buildMemory } : {}), ...(Number.isFinite(buildCpus) && buildCpus > 0 ? { cpus: buildCpus } : {}) } }
         : {}),
       edge: {
+        // Yalnız *.apps alt alanları noindex; müşterinin kendi alan adı asla (apps-noindex.js). Motor, hosts'ta olmayan adı
+        // noindex_hosts'ta 400 ile reddeder: hosts'suz taslakta tek yol, bütün adlar *.apps ise genel bayraktır.
+        noindex: intended.length > 0 && noindexHosts.length === intended.length,
+        noindex_hosts: ctx.withHosts ? noindexHosts : [],
         ...(ctx.previewAuth?.passwordHash && /^\$2[aby]\$/.test(ctx.previewAuth.passwordHash)
           ? { basic_auth: { username: String(ctx.previewAuth.username), password_hash: ctx.previewAuth.passwordHash } } : {}),
       },

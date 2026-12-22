@@ -31,6 +31,10 @@ const domainUrls = ["https://site-ab12.apps.deployvera.com", "https://example.co
   process.env.ENGINE_TRANSPARENT_IP_ENABLED = "true";
   assert.equal(transparent(), "transparent");
   delete process.env.ENGINE_TRANSPARENT_IP_ENABLED;
+  assert.deepEqual(body.spec.edge.noindex_hosts, [], "motor hosts'ta olmayan noindex adını 400 ile reddeder");
+  const live = workloadBody(deployment, { domainUrls, withHosts: true }).spec.edge;
+  assert.deepEqual([live.noindex, live.noindex_hosts], [false, ["site-ab12.apps.deployvera.com"]], "yalnız varsayılan apps alan adı noindex; müşteri alan adı asla");
+  assert.equal(workloadBody(deployment, { domainUrls: ["https://site-ab12.apps.deployvera.com"] }).spec.edge.noindex, true, "yalnız apps adı olan taslak bütünüyle noindex");
   assert.equal(body.spec.edge.basic_auth, undefined);
   // PATCH id ve replicas taşımaz (replicas yaşam döngüsü uçlarının işidir).
   assert.deepEqual(Object.keys(patchBodyFrom(body)).sort(), ["hosts", "port", "source", "spec"]);
