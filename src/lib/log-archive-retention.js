@@ -5,6 +5,7 @@ const FIRST_RUN_DELAY_MS = 5 * 60 * 1000;
 
 /**
  * Günlük saklama işi: yalnız süresi (expires_at, ekleme anında +365 gün) dolmuş
+ * arşiv satırlarını siler. Varsayılan kapalıdır, LOG_ARCHIVE_PURGE_ENABLED=true açar. Hata sunucuyu düşürmez.
  */
 export async function runLogArchivePurge({ config = logArchiveConfig(), purge = purgeExpired } = {}) {
   if (!config.purgeEnabled) return { skipped: true, deleted: 0 };
@@ -15,6 +16,7 @@ export async function runLogArchivePurge({ config = logArchiveConfig(), purge = 
 
 export function scheduleLogArchivePurge({ config = logArchiveConfig() } = {}) {
   if (!config.purgeEnabled) {
+    console.log("[log-archive] saklama temizliği kapalı (LOG_ARCHIVE_PURGE_ENABLED=true değil)");
     return;
   }
   const run = () => runLogArchivePurge({ config }).catch((error) =>

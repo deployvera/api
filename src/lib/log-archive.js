@@ -28,6 +28,8 @@ export function logArchiveConfig(env = process.env) {
   return {
     // Yakalama: varsayılan AÇIK. Kapatmak yeni kanıt üretimini durdurur.
     enabled: env.LOG_ARCHIVE_ENABLED !== "false",
+    // Günlük saklama temizliği: varsayılan KAPALI; platform kayıtları süresiz durur.
+    purgeEnabled: env.LOG_ARCHIVE_PURGE_ENABLED === "true",
     // Yasal olarak 1 yılın altına inilmez; uzatılabilir.
     retentionDays: Number.isInteger(days) && days >= DEFAULT_RETENTION_DAYS && days <= MAX_RETENTION_DAYS
       ? days
