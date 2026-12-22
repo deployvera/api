@@ -3,6 +3,8 @@
 // ham build kaydı müşteriye veya panele asla aktarılmamalı.
 const SENSITIVE_KEY = /(?:pass(?:word)?|secret|token|api[_-]?key|private[_-]?key|credential|encryption|authorization|cookie)/i;
 
+const QUERY_VALUE = /'[^']*'|"[^"]*"|[^\s,}&]+(?:&(?![\w.%[\]-]+=)[^\s,}&]*)*/y;
+
 function redactEnvironmentAssignment(whole, prefix, key) {
   return SENSITIVE_KEY.test(key) ? `${prefix}${key}=[REDACTED]` : whole;
 }
@@ -16,7 +18,12 @@ function maskSensitiveValues(text, keyPattern, valuePattern, mask) {
   let from = 0;
   for (let key = keyPattern.exec(text); key; key = keyPattern.exec(text)) {
     if (!SENSITIVE_KEY.test(key[0])) continue;
+    // URL sorgusunda (`?token=x&page=2`) değer sonraki `&ad=`da biter; başka yerde `&` parolanın parçası olabilir.
+    const pattern = /[?&]/.test(text[key.index - 1] ?? "") ? QUERY_VALUE : valuePattern;
+    pattern.lastIndex = keyPattern.lastIndex;
+    if (!pattern.test(text)) continue;
     out += text.slice(from, keyPattern.lastIndex) + mask;
+    from = keyPattern.lastIndex = pattern.lastIndex;
   }
   return out + text.slice(from);
 }

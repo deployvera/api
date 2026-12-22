@@ -28,6 +28,7 @@ export function parseClientIpModeInput(body) {
   return { mode: body.mode };
 }
 
+export function makeClientIpMode({ findDeployment, assertOperable, withUser, applyMode, DeployError, enabled = transparentClientIpEnabled }) {
   const fail = code => {
     const [mapped, message] = ERRORS[code] || [code, "İstemci IP modu isteği geçersiz"];
     return new DeployError(mapped, message);
@@ -64,6 +65,13 @@ export function parseClientIpModeInput(body) {
         assertOperable(deployment);
       }
       try {
+        // applyMode işlem içinde: motor reddederse veritabanı kaydı da geri alınır.
+        const rows = await withUser(userId, async tx => {
+          const updated = await tx`
+          SELECT deployment_client_ip_mode_set(${deploymentId}::uuid, ${input.mode}::text) AS mode`;
+          await applyMode(deployment, input.mode);
+          return updated;
+        });
         return view(deployment, rows[0]?.mode || input.mode);
       } catch (error) { throw sqlFailure(error); }
     },

@@ -26,11 +26,13 @@ const calls = [];
 let sqlError = null;
 let flag = true;
 const tx = (strings, ...values) => { calls.push({ sql: strings.join("?"), values }); if (sqlError) throw sqlError; return [{ mode: values[1] }]; };
+const applied = []; let applyError = null;
 const service = makeClientIpMode({
   DeployError,
   enabled: () => flag,
   findDeployment: async (user, id) => (user === "owner" ? deployments[id] : null),
   assertOperable: deployment => { if (deployment.service_status !== "ACTIVE") throw new DeployError("SERVICE_SUSPENDED", "askıda"); },
+  applyMode: async (deployment, mode) => { applied.push([deployment.id, mode]); if (applyError) throw applyError; },
   withUser: async (user, fn) => { assert.equal(user, "owner"); return fn(tx); },
 });
 
@@ -47,6 +49,10 @@ assert.equal(calls.length, 0, "reddedilen istekler veritabanına yazmamalı");
 assert.deepEqual(await service.set("owner", "own", { mode: "TRANSPARENT" }), { mode: "TRANSPARENT", available: true });
 assert.match(calls.at(-1).sql, /deployment_client_ip_mode_set/);
 assert.deepEqual(calls.at(-1).values, ["own", "TRANSPARENT"]);
+assert.deepEqual(applied, [["own", "TRANSPARENT"]], "yalnız kabul edilen istek çalışma zamanına gider");
+applyError = new Error("engine down");
+await assert.rejects(service.set("owner", "own", { mode: "HEADER" }), { message: "engine down" });
+applyError = null;
 
 // Askıdaki hizmet HEADER'a dönebilir (geri dönüş her zaman serbest).
 assert.equal((await service.set("owner", "suspended", { mode: "HEADER" })).mode, "HEADER");

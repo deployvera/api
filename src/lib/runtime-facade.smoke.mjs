@@ -74,6 +74,15 @@ assert.deepEqual(take().map((c) => `${c.side} ${c.method}`), ["engine GET"], "ya
 await runtime.applyDomains(coolifyRow, ["https://x.example.com"]);
 assert.deepEqual(take().map((c) => `${c.side} ${c.method} ${c.path}`), ["coolify PATCH /api/v1/applications/app-1"]);
 
+// İstemci IP kipi: ENGINE'de spec'in gerisi korunarak yazılır; COOLIFY'da çağrı yok (host uzlaştırıcısı DB'den okur).
+await runtime.applyClientIpMode(engineRow, "TRANSPARENT");
+{
+  const written = take();
+  assert.deepEqual(written.map((c) => `${c.side} ${c.method}`), ["engine GET", "engine PATCH"]);
+}
+await runtime.applyClientIpMode(coolifyRow, "TRANSPARENT");
+assert.deepEqual(take(), []);
+
 // Özel depo: kısa ömürlü belirteç deploy gövdesine konur, hiçbir yere kalıcı yazılmaz.
 {
   const { engineGitSource } = await import("./git-read-token.js");
