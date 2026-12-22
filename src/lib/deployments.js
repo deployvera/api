@@ -80,6 +80,7 @@ import { createStableSyncGate } from "./monitor-sync-gate.js";
 import { abuseFlaggedForAdminMail, CONTAINED_ERROR_RE } from "./abuse-signals/process-signatures.js";
 import { createCommitStatusCache } from "./commit-status-cache.js";
 import { commitMatches, selectRollbackOptions, ROLLBACK_PREVIOUS, previousKnownGoodBuild } from "./rollback-target.js";
+import { autoDeployToggleBlock, creationPlanFeatures, FREE_PLAN_ID, isValidPort, legacyAutoDeployRestorable, paidFeaturesInUse, ParityError } from "./panel-parity.js";
 import { domainRestartAction, shouldRunPendingDomainRestart } from "./domain-restart.js";
 import { holdPushIfStopped } from "./user-stop.js";
 import { composeDeploymentsEnabled, composeFileFromLocation, composeLocationFor, validateComposeSource, ComposeRejectedError } from "./compose-guard.js";
@@ -1525,6 +1526,25 @@ export async function completeAdminSourceMigration(userId, deploymentId) {
   return findDeployment(userId, deploymentId);
 }
 
+/** Ücretli özellikler açıkken proje ücretsiz pakete taşınmaz; hiçbir ayar sessizce silinmez, müşteri önce kendisi kapatır. */
+async function assertNoPaidFeaturesForFreeMove(userId, deployment) {
+  const [application, ports] = await Promise.all([
+    coolify.getApplication(deployment.coolify_app_uuid),
+    withUser(userId, (tx) => tx`SELECT 1 FROM public_port_allocations WHERE deployment_id = ${deployment.id}`),
+  ]);
+  const features = paidFeaturesInUse({
+    deployment,
+    previewAuth: application?.is_http_basic_auth_enabled === true,
+    publicPort: ports.length > 0,
+  });
+  if (features.length) {
+    throw new DeployError(
+      "MOVE_TO_FREE_PAID_FEATURES",
+      `Ücretsiz pakete taşımadan önce şunları kapatın: ${features.join(", ")}.`,
+    );
+  }
+}
+
 /**
  * Dağıtımı aynı müşterinin başka bir etkin konteyner hizmetine taşır.
  *
@@ -1570,6 +1590,9 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   }
   if (targetService.status !== "ACTIVE" || targetService.payment_overdue) {
     throw new DeployError("SERVICE_INACTIVE", "Hedef hizmet etkin değil");
+  }
+  if (targetService.plan_id === FREE_PLAN_ID && sourceService.plan_id !== FREE_PLAN_ID) {
+    await assertNoPaidFeaturesForFreeMove(userId, deployment);
   }
   const sourcePoolState = String(sourceService.resource_pool_state || "");
   const sourceDiskPoolState = String(sourceService.disk_pool_state || "");
@@ -2414,8 +2437,14 @@ export async function disableNativeManagedAutoDeploy() {
  */
 export async function reauthorizeLegacyGitHubDeployments() {
   const targets = await sql`SELECT * FROM legacy_github_authorization_targets()`;
+  const result = { checked: targets.length, enabled: 0, skipped: 0, denied: 0, failed: 0 };
   for (const target of targets) {
     try {
+      // SQL işlevi auto_deploy'u kapalı her GitHub kaydını döndürür. Yalnız 061'in kapattığı (kurulum
+      // kimliği boş) kayıtlar açılır; kullanıcının, karantinanın ya da ücretsiz paketin kapattığı ayar kalır.
+        result.skipped += 1;
+        continue;
+      }
       // Kaynağı bağlamadan önce Coolify'ın doğrudan webhook yolunu kesin olarak
       // kapat. Bu çağrı başarısız olursa kayıt legacy listesinde kalır ve bir
       // sonraki açılışta güvenli biçimde yeniden denenebilir.
