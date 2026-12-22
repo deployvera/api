@@ -14,6 +14,7 @@ export function windowSeconds(raw = process.env.ACCOUNT_REAUTH_WINDOW_SECONDS) {
 
 // shortcut: kapsam sabit liste; yeni niyet eklemek için kodda bilinçli satır gerekir.
 const WINDOW_INTENTS = [
+  ["GET", /^\/deployments\/[^/?#]+\/(?:logs|sensitive-logs|builds\/[^/?#]+|log-archive(?:\/\d{4}-\d\d-\d\d)?)$/], // derleme/çalışma günlüğü
   ["GET", /^\/managed-databases\/[^/?#]+\/logs$/], // veritabanı günlüğü (yalnız okuma)
   ["GET", /^\/deployments\/[^/?#]+\/envs$/], // ortam değişkenlerini görüntüleme
   ["POST", /^\/deployments\/[^/?#]+\/envs(?:\/bulk)?$/], // ekleme/toplu güncelleme

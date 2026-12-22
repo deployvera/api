@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import redis from '../config/redis.js';
 import {findDeployment} from './deployments.js';
+import {brokerRequest,WorkspaceError} from './broker-client.js';
 
+export {WorkspaceError};
 const digest=value=>crypto.createHash('sha256').update(value).digest('hex');
 export function workspaceBody(action,payload={}) {
   const allowed=new Set(['authorize','terminalOpen','terminalRead','terminalWrite','terminalResize','terminalClose','list','download','upload','mkdir','delete']);
@@ -32,4 +34,5 @@ export async function checkWorkspaceTicket(actorId,item,token) {
   if(!grant||grant.actorId!==actorId||grant.id!==item.id||grant.owner!==item.user_id||grant.resource!==item.coolify_app_uuid)throw new WorkspaceError('WORKSPACE_SESSION_EXPIRED',401);
 }
 export async function workspaceAction(actorId,item,input) {
+  return brokerRequest('/workspace',{...workspaceBody(input.action,input),actor:actorId,deployment:item.id,owner:item.user_id,resource:item.coolify_app_uuid});
 }

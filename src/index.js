@@ -25,6 +25,7 @@ import * as userIpAudit from "./lib/user-ip-audit.js";
 import {withUser} from "./lib/db-context.js";
 import { checkDbRoleSubjectToRls } from "./lib/db-role-check.js";
 import { redactRuntimeLogs } from "./lib/build-log-sanitizer.js";
+import { registerLogArchiveRoutes } from "./lib/app-log-archive.js";
 import { revokeAllAgentCredentials } from "./lib/agent-credentials-revocation.js";
 import { stripInternalDeploymentFields, ownDeploymentsOnly } from "./lib/customer-deployment-view.js";
 import { makeAssistantTokenStore, makeRequireAssistantToken } from "./lib/assistant-tokens.js";
@@ -2183,10 +2184,6 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
   try {
     const grant = await mfa.consumeChallenge(req.body.challengeToken);
     const { userId } = grant;
-    mfaAccountId = String(userId);
-    await mfa.verify(userId, req.body.code);
-    if (!await credentialIsCurrent(grant)) {
-      throw new mfa.MfaError("CHALLENGE_INVALID", "Doğrulama isteği geçersiz ya da süresi doldu");
     }
 
 
@@ -2222,6 +2219,7 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
   try {
   } catch (error) {
   }
+
 });
 
   try {
@@ -2231,10 +2229,10 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
 
 
   try {
+    }
 
 
   } catch (error) {
-    }
   }
 });
 
@@ -4406,6 +4404,11 @@ router.get("/deployments/:id/logs", requireAuth, requirePrivilegedAccountUnlock,
   } catch (error) {
     deployErrorResponse(res, error);
   }
+});
+
+registerLogArchiveRoutes(router, {
+  guards: [requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentProviderReadLimiter],
+  findDeployment, resourceUserId,
 });
 
 router.get("/deployments/:id/traffic", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {

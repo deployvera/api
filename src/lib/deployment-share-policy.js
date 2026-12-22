@@ -14,6 +14,8 @@ const RULES = [
   [["GET", "HEAD"], `/builds/${SEG}/resource-usage`, "VIEWER"],
   [["GET", "HEAD"], "/commit-status", "VIEWER"],
   [["GET", "HEAD"], "/logs", "VIEWER"],
+  [["GET", "HEAD"], "/log-archive", "VIEWER"],
+  [["GET", "HEAD"], `/log-archive/${SEG}`, "VIEWER"],
   [["GET", "HEAD"], "/runtime-diagnosis", "VIEWER"],
   [["GET", "HEAD"], "/traffic", "VIEWER"],
   [["GET", "HEAD"], "/security", "VIEWER"],
