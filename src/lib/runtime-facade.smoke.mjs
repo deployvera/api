@@ -125,6 +125,7 @@ assert.deepEqual(take(), []);
     const written = []; const slots = [];
     const fn = runInNewContext(`(${sync})`, {
       runtime: { status: async () => ({ workload, releases }) }, mapEngineStatus: (await import("./engine-runtime.js")).mapEngineStatus,
+      findDeployment: async () => ({}), mustNotRun: () => false, captureTerminalBuilds: async () => 0, rawBuildsFrom: () => [], releaseBuildSlot: async (...a) => slots.push(a),
       setStatus: async (user, id, status, extra) => { written.push({ status, extra }); return { status }; },
       coolify: new Proxy({}, { get() { throw new Error("ENGINE satırı Coolify'a dokunmamalı"); } }),
     });

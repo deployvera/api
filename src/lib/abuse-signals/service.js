@@ -10,7 +10,9 @@ import { buildCompromiseNotice } from "./notice.js";
 const safeCode = (v) => String(v || "").replace(/[^A-Z0-9_]/g, "").slice(0, 80);
 
 async function defaultDeps() {
+  const [{ default: sql }, { withUser }, coolify, mailer, risk, runtime] = await Promise.all([
     import("../../config/db.js"), import("../db-context.js"), import("../coolify.js"),
+    import("../mailer.js"), import("../deployment-risk-notification.js"), import("../runtime.js"),
   ]);
   return {
     allowedRules: async (userId, deploymentId) => {
@@ -27,6 +29,7 @@ async function defaultDeps() {
       if (uuid) {
         await coolify.setApplicationAutoDeploy(uuid, false).catch(() => {});
         await coolify.setApplicationAccess(uuid, [], "PRIVATE").catch(() => {});
+        await runtime.stopResource(String(deployment.coolify_resource_kind || "APPLICATION").toUpperCase(), uuid).catch(() => {});
       }
       if (deployment?.id) {
         await withUser(userId, (tx) => tx`

@@ -54,6 +54,8 @@ export class RuntimeSwitchError extends Error {
     await deps.setRuntime(ownerId, deploymentId, "COOLIFY", null);
     return { runtime, workloadId: deployment.engine_workload_id ?? null, changed: true, envSkipped: [] };
   }
+  // Kimlik iş yükü kurulmadan ÖNCE yazılır: kurulum yarıda kalırsa da silme yolu motordaki iş yükünü bulur.
+  await deps.setRuntime(ownerId, deploymentId, "COOLIFY", workloadIdFor(deployment.id));
   await deps.setRuntime(ownerId, deploymentId, "ENGINE", workloadId);
   // Şeffaf IP isteyen proje motorda header kipine düştüyse yönetici yanıtta görür.
   const clientIpHeaderOnly = deployment.client_ip_mode === "TRANSPARENT" && engineClientIpMode(deployment.client_ip_mode) === "header";
