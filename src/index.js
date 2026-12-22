@@ -150,6 +150,7 @@ import * as coolifyClient from "./lib/coolify.js";
 import { makeBridgeItemOwners } from "./lib/bridge-item-owners.js";
 import { createEngineOwnerMiddlewares } from "./lib/engine-owner-lookup.js";
 import { createEngineTrafficMiddlewares } from "./lib/engine-traffic.js";
+import { createAdminActionToken, createEngineAdminActionMiddlewares, createResourceResolver } from "./lib/engine-admin-actions.js";
 import { scheduleAccessPoller, sqlAccessStore } from "./lib/access-poller.js";
 import { internalScrubCommercialMiddleware, isInternalBlockedApiPath, signupProfileProblem, suspendedAppealProblem } from "./lib/panel-parity.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
@@ -625,6 +626,27 @@ app.post("/internal/engine/traffic", ...createEngineTrafficMiddlewares({
   rateLimiter: rateLimit({ name: "engine-traffic", max: 60, windowSeconds: 60, keyFrom: () => "engine" }),
   json: express.json({ limit: "64kb" }),
 }));
+
+// Motor yönetim arayüzünün yazma uçları (bkz. lib/engine-admin-actions.js): ayrı belirteç ENGINE_ADMIN_ACTION_TOKEN + yönetici TOTP onayı.
+const engineAdmin = createEngineAdminActionMiddlewares({
+  getToken: createAdminActionToken(),
+  json: express.json({ limit: "64kb" }),
+  rateLimit,
+  redis: redisClient,
+  accounts: {
+    findByEmail: async (email) => (await sql`SELECT id FROM auth_find_by_email(${email})`)[0],
+    role: async (userId) => (await sql`SELECT auth_user_role(${userId}) AS role`)[0]?.role,
+  },
+  mfa,
+  resolveResource: createResourceResolver({ lookupOwners: (uuids) => sql`SELECT * FROM engine_owner_lookup(${uuids}::text[])`, withUser }),
+  audit: (req, action, meta) => admin.logAdmin(req, action, meta),
+  ops: {
+    deploy: runDeploy, control: controlDeployment, setAutoDeploy, findDeployment, updateDeployment,
+    listEnv, setEnvVar, removeEnvVar, applyRuntimeEnvironment, rollbackBuild, listRollbackOptions,
+  },
+});
+app.post("/internal/engine/admin/unlock", ...engineAdmin.unlock);
+app.post("/internal/engine/admin/actions", ...engineAdmin.actions);
 
 function connectorError(res, error) {
   if (error instanceof ConnectorPilotError) {

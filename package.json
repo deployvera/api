@@ -17,6 +17,7 @@
     "test:freemium-upsell": "node src/lib/freemium-upsell.integration.mjs",
     "test:weekly-digest": "node src/lib/weekly-digest.smoke.mjs && node src/lib/weekly-digest.integration.mjs",
     "test:active-customers": "node src/lib/active-customers.integration.mjs",
+    "test:admin-scope": "node src/lib/admin-unlock-scope.integration.mjs && node src/lib/engine-admin-actions.integration.mjs",
     "test:admin-mcp": "node src/lib/admin-mcp-approvals.integration.mjs",
     "test:domains": "node src/lib/domain-registrations.smoke.mjs && node src/lib/domain-registrations.integration.mjs",
     "test:account-domains": "node src/lib/account-domains.smoke.mjs && node src/lib/account-domains.integration.mjs",
