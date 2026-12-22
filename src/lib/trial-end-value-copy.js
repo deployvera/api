@@ -53,6 +53,7 @@ export function trialEndValueCopy({
       private: "özel erişim",
       moreApps: `ve ${more} uygulama daha`,
       deploys: `Deneme boyunca başarılı dağıtım: ${n}`,
+      price: price ? `Studio aylık ${price}. Ödeme ekranında gösterilen tutar geçerlidir.` : "",
       invoice: hasInvoice
         ? "Yenileme faturanız hazır; aşağıdaki bağlantıdan ödeyip aynı hizmetle devam edebilirsiniz."
         : "Yenileme faturası, bitişten önce Faturalar sayfanıza düşer; ödeyerek aynı hizmetle devam edebilirsiniz.",
@@ -73,6 +74,7 @@ export function trialEndValueCopy({
       private: "private access",
       moreApps: `and ${more} more`,
       deploys: `Successful deploys during the trial: ${n}`,
+      price: price ? `Studio per month: ${price}. The amount shown at checkout applies.` : "",
       invoice: hasInvoice
         ? "Your renewal invoice is ready. Pay it from the link below and your service carries on as it is."
         : "The renewal invoice appears on your Invoices page before the trial ends. Pay it and your service carries on.",
@@ -93,6 +95,7 @@ export function trialEndValueCopy({
       private: "privater Zugriff",
       moreApps: `und ${more} weitere`,
       deploys: `Erfolgreiche Deployments im Test: ${n}`,
+      price: price ? `Studio pro Monat: ${price}. Maßgeblich ist der Betrag im Bezahlfenster.` : "",
       invoice: hasInvoice
         ? "Ihre Verlängerungsrechnung liegt bereit. Bezahlen Sie sie über den Link unten, dann läuft Ihr Dienst einfach weiter."
         : "Die Verlängerungsrechnung erscheint vor Testende auf Ihrer Rechnungsseite. Wenn Sie sie bezahlen, läuft Ihr Dienst weiter.",
@@ -113,6 +116,7 @@ export function trialEndValueCopy({
       private: "accès privé",
       moreApps: `et ${more} autre(s)`,
       deploys: `Déploiements réussis pendant l'essai : ${n}`,
+      price: price ? `Studio par mois : ${price}. Le montant affiché au paiement fait foi.` : "",
       invoice: hasInvoice
         ? "Votre facture de renouvellement est prête ; réglez-la depuis le lien ci-dessous pour garder votre service tel quel."
         : "La facture de renouvellement apparaît sur votre page Factures avant la fin de l'essai ; il suffit de la régler pour garder votre service.",
@@ -133,6 +137,7 @@ export function trialEndValueCopy({
       private: "私有访问",
       moreApps: `以及另外 ${more} 个`,
       deploys: `试用期间成功部署次数：${n}`,
+      price: price ? `Studio 每月：${price}。以结账页面显示的金额为准。` : "",
       invoice: hasInvoice
         ? "你的续费账单已生成；通过下方链接支付即可继续使用同一服务。"
         : "续费账单会在试用结束前出现在你的账单页面；支付后可继续使用同一服务。",

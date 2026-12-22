@@ -2192,10 +2192,6 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
     // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
     // kullanıcıyı kimlik doğrulama yüzeyinden okuyoruz.
     const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
-    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
-
-    // Parola adımı ile kod adımı arasında hesap askıya alınmış olabilir.
-    if (account.status !== "ACTIVE") {
 
   } catch (error) {
       return res.status(400).json({ status: error.message, code: error.code });
@@ -2209,81 +2205,63 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
   }
 });
 
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+
+
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+});
+
+
+router.post(
+  async (req, res) => {
+    try {
+      }
+
+
+      });
+    } catch (error) {
+        return res.status(400).json({ status: error.message, code: error.code });
+      }
     }
-});
+  },
+);
+
 
     }
-
-    }
-
-/**
- *
- */
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-    }
-  } catch (error) {
-  }
-
-  try {
-    });
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-    });
-  }
-});
-
-  }
-
-});
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-
-  try {
-});
-
-  try {
-});
-
-  try {
-  }
-});
-
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -4149,6 +4127,7 @@ async function requirePaidDeploymentFeature(req, res, code, message) {
 
 router.patch("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccountUnlock,requireAccountReauth,deploymentMutationLimiter,async(req,res)=>{
  try{
+   if (req.body?.enabled !== false && !(await requirePaidDeploymentFeature(req, res, "PREVIEW_AUTH_FREE_FORBIDDEN", "Önizleme şifre koruması Studio ve üzeri paketlerde açılır."))) return;
    res.json({previewAuth:await previewAuth.set(resourceUserId(req),req.params.id,req.body)})
  }catch(error){previewAuthFailure(res,error)}
 });
@@ -4167,6 +4146,7 @@ router.get("/deployments/:id/public-port", requireAuth, requirePrivilegedAccount
 });
 router.put("/deployments/:id/public-port", requireAuth, publicExposureAdminOnly, requirePrivilegedAccountUnlock, deploymentMutationLimiter, reqBody(["targetPort"]), async (req, res) => {
   try {
+    if (!(await requirePaidDeploymentFeature(req, res, "PUBLIC_PORT_FREE_FORBIDDEN", "Özel TCP/UDP port yönlendirmesi Studio ve üzeri paketlerde açılır."))) return;
     res.json({ status: "Public port assigned", publicPort: await publicPorts.assign(resourceUserId(req), req.params.id, req.body) });
   }
   catch (error) { deployErrorResponse(res, error); }

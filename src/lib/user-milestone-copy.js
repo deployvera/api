@@ -19,6 +19,7 @@ export function milestoneCopy({ lang, firstName = "", milestone = 100 }) {
       subject: `You are DeployVera's user #${n}`,
       greeting: hi("Hi", ","),
       lead: `You just verified your account and became DeployVera's ${n}th active user. We have a thank-you gift for you.`,
+      gift: "Your account now has a lifetime 50% discount. Whichever plan you choose (Studio, Standard or Pro), you pay half on every renewal. No code needed; the discount is applied automatically when you order.",
       help: "If you want a hand with the setup, just reply to this email and we will do your first deployment together.",
       cta: "See the plans",
       sign: "Alex, founder of DeployVera",

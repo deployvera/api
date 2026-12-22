@@ -1,6 +1,7 @@
 /**
  * Haftalık "uygulaman bu hafta" e-postası metinleri (5 dil). Kullanıcının KENDİ başarısı hakkındadır.
  * İlkeler (upgrade-upsell-copy.js ile aynı): sahte kıtlık/geri sayım/kullanıcı sayısı yok; yalnız ölçülmüş sayılar;
+ * ücretsiz plan için sonda TEK sakin satır (özel alan adı Studio'da), fiyat yalnız plans tablosundan gelirse yazılır.
  * Ziyaretçi = uç trafiğinde başarılı (2xx/3xx) yanıt alan benzersiz IP (bot ayrımı yoktur: sayılar kabaca okunmalıdır).
  * Çalışma süresi/olay ölçümü olmadığı için e-postada yer almaz (yer tutucu: VISITOR/UPTIME hook'ları için weekly-digest.js).
  */
@@ -60,6 +61,7 @@ const T = {
     visitors: (n, prev, f) => `${f(n)} ziyaretçi${prev > 0 ? ` (geçen hafta ${f(prev)})` : ""}`,
     deploys: (n, f) => `${f(n)} başarılı dağıtım`,
     note: "Ziyaretçi sayısı, adrese başarılı yanıt alan benzersiz IP adreslerinden hesaplanır.",
+    upsell: (price) => `Not: Studio planında kendi alan adınızı bağlayabilirsiniz${price ? ` (aylık ${price}, ödeme ekranındaki tutar geçerlidir)` : ""}.`,
     sign: "Alex, DeployVera",
     footer: "Canlı bir projeniz olduğu için haftada en fazla bir kez bu özeti alırsınız. Etkinlik yoksa e-posta gönderilmez.",
     unsubscribe: "Bu tür e-postaları almak istemiyorum",
@@ -75,6 +77,7 @@ const T = {
     visitors: (n, prev, f) => `${f(n)} ${n === 1 ? "visitor" : "visitors"}${prev > 0 ? ` (last week ${f(prev)})` : ""}`,
     deploys: (n, f) => `${f(n)} successful ${n === 1 ? "deploy" : "deploys"}`,
     note: "Visitors are counted as unique IP addresses that received a successful response.",
+    upsell: (price) => `By the way, you can use your own domain on Studio${price ? ` (${price} per month; the amount shown at checkout applies)` : ""}.`,
     sign: "Alex, DeployVera",
     footer: "You get this at most once a week because you have a live project. In quiet weeks we don't send it.",
     unsubscribe: "Unsubscribe from these e-mails",
@@ -90,6 +93,7 @@ const T = {
     visitors: (n, prev, f) => `${f(n)} Besucher${prev > 0 ? ` (letzte Woche ${f(prev)})` : ""}`,
     deploys: (n, f) => `${f(n)} erfolgreiche${n === 1 ? "s Deployment" : " Deployments"}`,
     note: "Besucher sind eindeutige IP-Adressen, die eine erfolgreiche Antwort erhalten haben.",
+    upsell: (price) => `Mit Studio können Sie übrigens Ihre eigene Domain verbinden${price ? ` (${price} pro Monat; maßgeblich ist der Betrag im Bezahlfenster)` : ""}.`,
     sign: "Alex, DeployVera",
     footer: "Sie erhalten das höchstens einmal pro Woche, weil Sie ein Live-Projekt haben. Ohne Aktivität wird nichts gesendet.",
     unsubscribe: "Diese E-Mails abbestellen",
@@ -105,6 +109,7 @@ const T = {
     visitors: (n, prev, f) => `${f(n)} ${n > 1 ? "visiteurs" : "visiteur"}${prev > 0 ? ` (semaine dernière : ${f(prev)})` : ""}`,
     deploys: (n, f) => `${f(n)} ${n > 1 ? "déploiements réussis" : "déploiement réussi"}`,
     note: "Les visiteurs correspondent aux adresses IP uniques ayant reçu une réponse réussie.",
+    upsell: (price) => `Au passage, Studio permet d'utiliser votre propre domaine${price ? ` (${price} par mois ; le montant affiché au paiement fait foi)` : ""}.`,
     sign: "Alex, DeployVera",
     footer: "Vous recevez ce récapitulatif au plus une fois par semaine, car vous avez un projet en ligne. Sans activité, aucun e-mail n'est envoyé.",
     unsubscribe: "Se désabonner de ces e-mails",
@@ -120,6 +125,7 @@ const T = {
     visitors: (n, prev, f) => `${f(n)} 位访客${prev > 0 ? `（上周 ${f(prev)}）` : ""}`,
     deploys: (n, f) => `${f(n)} 次成功部署`,
     note: "访客按收到成功响应的独立 IP 地址统计。",
+    upsell: (price) => `另外，升级到 Studio 就可以绑定自己的域名${price ? `（每月 ${price}，以结算页面显示金额为准）` : ""}。`,
     sign: "Alex, DeployVera",
     footer: "你有正在运行的项目，所以每周最多收到一次这份小结；没有动静的时候不发。",
     unsubscribe: "取消订阅这些邮件",

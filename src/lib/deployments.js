@@ -820,6 +820,7 @@ export async function createDeployment(userId, serviceId, input, { publicOnly = 
   const githubSource = source === "github";
   const gitlabSource = source === "gitlab";
   const giteaSource = source === "gitea";
+  // Panel-API eşdeğerliği: PATCH uçlarındaki Studio+ kuralları oluşturma ucunda da geçerli.
   let planFeatures;
   try {
     planFeatures = creationPlanFeatures({
@@ -1641,6 +1642,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
             resource_move_verified_at = NULL, resource_move_job_uuid = NULL,
             resource_move_requires_host_proof = ${targetShare.resourcePool},
             resource_move_rolling_back = FALSE, status = 'STARTING',
+            -- Ücretsiz pakete taşınan projede otomatik dağıtım kapanır (Studio+ özelliği).
             auto_deploy = CASE WHEN ${targetService.plan_id === "container-free"} THEN FALSE ELSE auto_deploy END,
             resource_limits_applied_at = NOW(), updated_at = NOW()
         WHERE id = ${deploymentId}
@@ -2338,6 +2340,7 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
     throw new DeployError("DEPLOYMENT_QUARANTINED", "Güvenlik incelemesi nedeniyle kilitlenmiş dağıtımda otomatik dağıtım açılamaz");
   }
   if (enabled && deployment.plan_id === "container-free") {
+    throw new DeployError("AUTO_DEPLOY_FREE_FORBIDDEN", "Otomatik Git push dağıtımı Studio ve üzeri ücretli paketlerde açılır.");
   }
   // Panel herkese açık kaynakta düğmeyi kapatır: depoya webhook kurulamaz; Coolify'ın yerel tetikleyicisi
   // (disableNativeManagedAutoDeploy'un kapattığı yol) doğrudan API çağrısıyla da açılmamalı.
@@ -2498,6 +2501,7 @@ function assertCustomDomainEligible(deployment) {
   if (reason === "FREE_PLAN") {
     throw new DeployError(
       "CUSTOM_DOMAIN_FREE_FORBIDDEN",
+      "Özel alan adı Studio ve üzeri planlarda kullanılabilir. Studio'ya geçerek özel alan adınızı bağlayabilirsiniz.",
     );
   }
   assertServiceOperable(deployment);

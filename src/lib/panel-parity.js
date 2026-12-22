@@ -103,8 +103,10 @@ export const FREE_PLAN_ID = "container-free";
 export function creationPlanFeatures({ planId, giteaSource = false, requestedAutoDeploy, previewAuthEnabled = false }) {
   const free = planId === FREE_PLAN_ID;
   if (free && previewAuthEnabled) {
+    throw new ParityError("PREVIEW_AUTH_FREE_FORBIDDEN", "Proje şifresi Studio ve üzeri ücretli paketlerde açılır.");
   }
   if (free && giteaSource && requestedAutoDeploy === true) {
+    throw new ParityError("AUTO_DEPLOY_FREE_FORBIDDEN", "Otomatik Git push dağıtımı Studio ve üzeri ücretli paketlerde açılır.");
   }
   // Eski davranış: Gitea dışı kaynaklarda varsayılan açık. Ücretsiz pakette hiçbir kaynakta açılmaz.
   const autoDeploy = free ? false : (giteaSource ? requestedAutoDeploy === true : true);
