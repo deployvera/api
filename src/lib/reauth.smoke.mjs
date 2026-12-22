@@ -84,6 +84,7 @@ assert.equal(windowSeconds("99999"), 600, "üst sınır 10 dk");
 assert.equal(windowSeconds("abc"), 300);
 for (const [m, p] of [
   ["GET", "/deployments/a/logs"], ["GET", "/deployments/a/builds/b"], ["GET", "/deployments/a/sensitive-logs"],
+  ["GET", "/deployments/a/log-archive"], ["GET", "/deployments/a/log-archive/2026-12-21"],
   ["GET", "/managed-databases/a/logs"], ["GET", "/deployments/a/envs"], ["POST", "/deployments/a/envs"],
   ["POST", "/deployments/a/envs/bulk"], ["DELETE", "/deployments/a/envs/k"],
 ]) assert.equal(isWindowIntent(m, p), true, `${m} ${p} pencereye dahil`);

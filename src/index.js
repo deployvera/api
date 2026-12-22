@@ -25,6 +25,7 @@ import * as userIpAudit from "./lib/user-ip-audit.js";
 import {withUser} from "./lib/db-context.js";
 import { checkDbRoleSubjectToRls } from "./lib/db-role-check.js";
 import { redactRuntimeLogs } from "./lib/build-log-sanitizer.js";
+import { registerLogArchiveRoutes } from "./lib/app-log-archive.js";
 import { revokeAllAgentCredentials } from "./lib/agent-credentials-revocation.js";
 import { stripInternalDeploymentFields, ownDeploymentsOnly } from "./lib/customer-deployment-view.js";
 import { makeAssistantTokenStore, makeRequireAssistantToken } from "./lib/assistant-tokens.js";
@@ -2189,57 +2190,57 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
       throw new mfa.MfaError("CHALLENGE_INVALID", "Doğrulama isteği geçersiz ya da süresi doldu");
     }
 
-    // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
-    // kullanıcıyı kimlik doğrulama yüzeyinden okuyoruz.
-    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+
+    }
+
+      });
+    }
 
   } catch (error) {
-      return res.status(400).json({ status: error.message, code: error.code });
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+
+  try {
+
+
+  } catch (error) {
     }
   }
 });
 
   try {
   } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-
-
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
@@ -4405,6 +4406,11 @@ router.get("/deployments/:id/logs", requireAuth, requirePrivilegedAccountUnlock,
   } catch (error) {
     deployErrorResponse(res, error);
   }
+});
+
+registerLogArchiveRoutes(router, {
+  guards: [requireAuth, requirePrivilegedAccountUnlock, requireAccountReauth, deploymentProviderReadLimiter],
+  findDeployment, resourceUserId,
 });
 
 router.get("/deployments/:id/traffic", requireAuth, requirePrivilegedAccountUnlock, async (req, res) => {
