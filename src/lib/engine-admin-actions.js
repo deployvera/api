@@ -104,6 +104,8 @@ function failure(error) {
 
 export function createEngineAdminActionMiddlewares({
   getToken, json, rateLimit, redis, accounts, mfa, resolveResource, audit, ops,
+  // Doluysa onay başlığı olmayan istek bu yönetici adına çalışır (motor ekranı yalnız VPN'den açılıyorsa). Boş: TOTP onayı şart.
+  noUnlockUserId = "",
   floorMs = UNLOCK_FAILURE_FLOOR_MS, log = console,
 }) {
   const auditSafe = async (req, action, meta) => {
@@ -154,9 +156,11 @@ export function createEngineAdminActionMiddlewares({
     const locked = () => send(res, 401, { error: "LOCKED" });
     try {
       const grant = String(req.headers["x-admin-grant"] ?? "");
+      const userId = GRANT_RE.test(grant) ? await redis.get(grantKey(grant)) : (!grant && noUnlockUserId) || null;
       if (!userId) return locked();
       req.admin = { id: userId };
       if (!(await stillAdmin(userId))) {
+        if (grant) await redis.del(grantKey(grant));
         await auditSafe(req, `ENGINE_ADMIN_${actionName(req)}`, { detail: { success: false, code: "LOCKED" } });
         return locked();
       }

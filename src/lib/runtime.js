@@ -268,6 +268,8 @@ export async function listEnvEntries(deployment) {
   }));
 }
 
+/** ENGINE'de değişken ekler/siler; adı geçmeyenlere dokunulmaz. set: {KEY: {value, scope}}, unset: [KEY]. */
+export const changeEnv = (deployment, { set = {}, unset = [] }) => engine().patchEnv(wid(deployment), { set, unset });
 
 /** Yalnız ad listesi (motor değerleri hiç döndürmez). */
 export async function listEnvNames(deployment) {

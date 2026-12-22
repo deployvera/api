@@ -631,6 +631,7 @@ app.post("/internal/engine/traffic", ...createEngineTrafficMiddlewares({
 // Motor yönetim arayüzünün yazma uçları (bkz. lib/engine-admin-actions.js): ayrı belirteç ENGINE_ADMIN_ACTION_TOKEN + yönetici TOTP onayı.
 const engineAdmin = createEngineAdminActionMiddlewares({
   getToken: createAdminActionToken(),
+  noUnlockUserId: String(process.env.ENGINE_ADMIN_NO_UNLOCK_USER_ID ?? "").trim(),
   json: express.json({ limit: "64kb" }),
   rateLimit,
   redis: redisClient,
@@ -2203,7 +2204,6 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
 router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mfaChallengeLimiter, reqBody(["challengeToken", "code"]), async (req, res) => {
-  let mfaAccountId = "";
   try {
     }
 
@@ -3550,6 +3550,7 @@ function deployErrorResponse(res, error) {
     else if (["GITLAB_NOT_CONFIGURED", "GITHUB_NOT_CONFIGURED", "GITEA_NOT_CONFIGURED"].includes(error.code)) status = 503;
     else if (["GITLAB_UNAVAILABLE", "GITLAB_SETUP_FAILED", "GITHUB_UNAVAILABLE", "GITHUB_RESULT_LIMIT", "GITEA_UNAVAILABLE", "GITEA_RESULT_LIMIT", "GITEA_SETUP_FAILED", "PUBLIC_GIT_UNREACHABLE", "PUBLIC_GIT_TIMEOUT"].includes(error.code)) status = 502;
     else if (["GITLAB_REPO_FORBIDDEN", "GITLAB_RECONNECT_REQUIRED", "GITHUB_REPO_FORBIDDEN", "GITHUB_REAUTH_REQUIRED", "GITHUB_NOT_CONNECTED", "GITHUB_RECONNECT_REQUIRED", "GITEA_REPO_FORBIDDEN", "GITEA_WEBHOOK_FORBIDDEN", "GITEA_NOT_CONNECTED", "GITEA_RECONNECT_REQUIRED", "REPO_HOST_FORBIDDEN", "PUBLIC_GIT_HOST_FORBIDDEN", "PUBLIC_GIT_AUTH_REQUIRED", "CUSTOM_DOMAIN_TRIAL_FORBIDDEN", "CUSTOM_DOMAIN_FREE_FORBIDDEN", "AUTO_DEPLOY_FREE_FORBIDDEN", "PREVIEW_AUTH_FREE_FORBIDDEN", "PUBLIC_PORT_FREE_FORBIDDEN", "CLIENT_IP_MODE_FREE_FORBIDDEN", "CLIENT_IP_MODE_UNAVAILABLE", "DEPLOYMENT_QUARANTINED"].includes(error.code)) status = 403;
+    else if (["BUILD_IN_PROGRESS", "BUILD_NOT_RUNNING", "CUSTOM_DOMAIN_IN_USE", "SOURCE_MUTATION_BLOCKED", "REPOSITORY_CHANGE_UNSUPPORTED", "DEPLOYMENT_MOVE_BLOCKED", "DEPLOYMENT_MOVE_UNSUPPORTED", "ROLLBACK_BUILD_INVALID", "ROLLBACK_IMAGE_UNAVAILABLE", "COMMIT_DEPLOY_UNSUPPORTED", "QUOTA_EXCEEDED", "GITEA_AUTODEPLOY_UNSUPPORTED", "PUBLIC_PORT_QUOTA", "PUBLIC_PORT_UNAVAILABLE", "ADOPTED_RESOURCE_PROTECTED"].includes(error.code)) status = 409;
     else if (error.code === "PUBLIC_PORT_POOL_EXHAUSTED" || error.code === "ZIP_UPLOAD_NOT_CONFIGURED") status = 503;
     else if (["ZIP_UPLOAD_NOT_FOUND", "ZIP_UPLOAD_DISABLED"].includes(error.code)) status = 404;
     else if (["ZIP_UPLOAD_USED", "MOVE_TO_FREE_PAID_FEATURES"].includes(error.code)) status = 409;

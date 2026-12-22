@@ -30,6 +30,7 @@ import * as coolify from "./coolify.js";
 import * as runtime from "./runtime.js";
 import { isEngine, runtimeOf } from "./runtime.js";
 import { switchRuntime, defaultDeps as runtimeSwitchDeps } from "./runtime-switch.js";
+import { makeReadinessReport } from "./runtime-readiness.js";
 import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from "./source-location.js";
 import * as github from "./github.js";
 import * as gitlab from "./gitlab.js";
@@ -2699,6 +2700,7 @@ async function updateEngineBuildSettings(userId, deployment, input) {
       else if (!["auto", "keep"].includes(value)) set[key] = { value, scope: "build" };
     }
     // Değişken yazılamıyorsa hiçbir ayar yarım uygulanmasın diye önce o denenir.
+    if (unset.length || Object.keys(set).length) await runtime.changeEnv(deployment, { set, unset });
     await runtime.applyBuildSettings(deployment, settings);
     await withUser(userId, tx => tx`UPDATE deployments SET port = ${settings.port}, build_pack = ${settings.buildPack}, updated_at = NOW() WHERE id = ${deployment.id}`);
     return await engineBuildSettings(deployment);
@@ -4627,6 +4629,7 @@ export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
   if (viaEngine) {
     const entry = engineEnvValue(key, literalValue, scope.options.is_buildtime);
     if (entry.refused) throw new DeployError(...ENGINE_ENV_REFUSALS[entry.refused]);
+    await runtime.changeEnv(deployment, { set: { [key]: entry } });
     return { applyMode: scope.applyMode };
   }
   await coolify.setResourceEnv(deployment.coolify_resource_kind, deployment.coolify_app_uuid, key, literalValue,
@@ -4642,6 +4645,7 @@ export async function removeEnvVar(userId, deploymentId, envUuid) {
   if (isEngine(deployment)) {
     const names = await runtime.listEnvNames(deployment);
     if (!names.includes(envUuid) || isBuildLimitKey(envUuid)) throw new DeployError("ENV_NOT_FOUND", "Ortam değişkeni bulunamadı");
+    return runtime.changeEnv(deployment, { unset: [envUuid] });
   }
   try {
     const envs = await coolify.listResourceEnvs(
@@ -4734,6 +4738,7 @@ export async function setEnvBulk(userId, deploymentId, vars) {
   }
 
   if (viaEngine && Object.keys(engineSet).length) {
+    await runtime.changeEnv(deployment, { set: engineSet });
     saved.push(...Object.keys(engineSet));
   }
 
@@ -4760,7 +4765,23 @@ export function serviceEventBuild(event, buildId) {
   };
 }
 
+const runtimeDeps = runtimeSwitchDeps({
+  findDeployment,
+  getApplication: coolify.getApplication,
+  listStorages: coolify.listApplicationStorages,
+  listEnvs: coolify.listEnvs,
+  countManaged: async (userId, id) => (await managedLifecycleResources(userId, id)).length,
+  setRuntime: (userId, id, value, workloadId) => withUser(userId, (tx) => tx`
+    UPDATE deployments
+    SET runtime = ${value}, engine_workload_id = COALESCE(${workloadId}, engine_workload_id), updated_at = NOW()
+    WHERE id = ${id}
+  `),
+});
 /** Yönetici elle geçişi (POST /admin/deployments/:id/runtime): hazırlık denetimi + iş yükü kurulumu + bayrak; trafik TAŞINMAZ (runtime-switch.js). */
+export const switchDeploymentRuntime = (ownerId, deploymentId, { runtime: target, confirm, volumesCopied }) =>
+  switchRuntime({ ownerId, deploymentId, runtime: target, confirm, volumesCopied }, runtimeDeps);
+/** Tüm projelerin motora geçiş hazırlığı (GET /admin/runtime-readiness); `list` {id, name, user_id} satırlarını verir. */
+export const deploymentReadinessReport = (list) => makeReadinessReport({ list, deps: runtimeDeps });
 
 /** ENGINE satırı: durum motorun iş yükü + son sürümlerinden gelir; Coolify'a HİÇ dokunulmaz (bkz. mapEngineStatus). */
 async function syncEngineStatus(userId, deployment) {

@@ -13,6 +13,7 @@ const SECRET = "cok-gizli-deger-123";
 class DeployError extends Error { constructor(code, message) { super(message); this.code = code; } }
 class MfaError extends Error { constructor(code) { super(code); this.code = code; } }
 
+function world({ token = TOKEN, env = {}, floorMs = 0, noUnlockUserId } = {}) {
   const w = { now: 0, calls: [], audit: [], logs: [], store: new Map(), hits: new Map(), used: new Set(), role: "admin", mfaOn: true, fail: {}, envs: [], applyMode: "RESTART" };
   const op = (name, result) => async (...args) => {
     w.calls.push([name, ...args]);
@@ -21,6 +22,7 @@ class MfaError extends Error { constructor(code) { super(code); this.code = code
   };
   const chains = createEngineAdminActionMiddlewares({
     getToken: token === null ? createAdminActionToken(env, { warn: (m) => w.logs.push(m) }) : () => token,
+    noUnlockUserId,
     json: (req, res, next) => next(req.badJson ? new Error("json") : undefined),
     rateLimit: ({ name, max, keyFrom }) => async (req, res, next) => {
       const key = `${name}:${keyFrom(req)}`;
@@ -101,6 +103,19 @@ ok("kapı: belirteç yok/kısa/eksik/yanlış, Traefik başlığı -> 404");
   const w2 = world({ token: null, env: { ENGINE_ADMIN_ACTION_TOKEN: TOKEN, ENGINE_OWNER_LOOKUP_TOKEN: "r".repeat(40) } });
   assert.equal((await w2.unlock()).status, 200);
   ok("iki belirteç aynıysa kapalı, tek uyarı, değer yazılmaz");
+}
+
+// --- kilitsiz kip (yalnız VPN)
+{
+  const w = world({ noUnlockUserId: ADMIN });
+  assert.equal((await w.act("", "deploy")).status, 200);
+  assert.ok(w.audit.length && w.audit.every((row) => row.admin === ADMIN));
+  assert.equal((await w.act("x".repeat(43), "deploy")).status, 401, "geçersiz onay kilitsiz kipe düşmez");
+  assert.equal((await w.request("actions", { bearer: "x".repeat(40), body: { uuid: UUID, action: "deploy", params: {} } })).status, 404);
+  w.role = "user";
+  assert.equal((await w.act("", "deploy")).status, 401, "yetkisi alınan yönetici");
+  assert.equal((await world({ noUnlockUserId: "user-1" }).act("", "deploy")).status, 401, "yönetici olmayan kimlik");
+  ok("kilitsiz kip: onaysız istek tanımlı yönetici adına çalışır, belirteç ve rol yine şart");
 }
 
 // --- kilit açma

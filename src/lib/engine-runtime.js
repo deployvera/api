@@ -87,6 +87,8 @@ export function createEngineClient({ env = process.env, fetchImpl = fetch } = {}
     listReleases: (id, limit = 20) => call("read", "GET", path(id, `/releases?limit=${Math.max(1, Math.min(100, limit))}`)),
     getRelease: (id, release) => call("read", "GET", path(id, `/releases/${release}`)),
     listEnv: (id) => call("read", "GET", path(id, "/env")),
+    putTask: (id, name, body) => call("write", "PUT", path(id, `/tasks/${encodeURIComponent(name)}`), { body }),
+    patchEnv: (id, change) => call("write", "PATCH", path(id, "/env"), { body: change }),
     putEnv: (id, vars) => call("write", "PUT", path(id, "/env"), { body: { vars } }),
     logs: (id, tail) => call("logs", "GET", path(id, `/logs?tail=${Math.max(1, Math.min(2000, Math.trunc(Number(tail) || 200)))}`), { text: true }),
   };
@@ -94,6 +96,8 @@ export function createEngineClient({ env = process.env, fetchImpl = fetch } = {}
 
 // ----------------------------------------------------------- şema eşleme ---
 
+// static: motorda ayrı strateji yok; Railpack + spec.publish_directory (crates/builder/src/static_site.rs).
+const STRATEGY = { dockerfile: "dockerfile", nixpacks: "railpack", railpack: "railpack", static: "railpack" };
 /** Coolify build pack -> motor stratejisi; null = motorda desteklenmiyor. */
 export const strategyFor = (buildPack) => STRATEGY[String(buildPack || "").toLowerCase()] ?? null;
 
@@ -162,10 +166,14 @@ export const engineClientIpMode = (mode, env = process.env) =>
 
 /**
  * Dağıtım satırı + bağlam -> POST /v1/workloads gövdesi (id dahil). Saf; ağ/DB yok.
+ * ctx: { baseDirectory, dockerfileLocation, healthPath, healthTimeoutSeconds, publishDirectory (statik site; "/" kök), isSpa, volumes [{name, path}],
  * Trafik ayrı adımdır: withHosts=false ise hosts boş ve replicas 0 gider (geçiş trafik taşımaz).
  */
 export function workloadBody(deployment, ctx = {}) {
+  const buildPack = ctx.buildPack ?? deployment.build_pack;
+  const strategy = strategyFor(buildPack);
   if (!strategy) throw new EngineRuntimeError("UNSUPPORTED_BUILD_PACK");
+  const publishDirectory = ctx.publishDirectory || (String(buildPack).toLowerCase() === "static" ? "/" : null);
   const intended = hostsFromUrls(ctx.domainUrls ?? [deployment.domain]);
   const noindexHosts = hostsFromUrls(appsNoindexDomains(intended));
   const buildMemory = memoryMb(ctx.buildLimits?.memory);
@@ -188,6 +196,10 @@ export function workloadBody(deployment, ctx = {}) {
     source: git,
     spec: {
       strategy,
+      ...(publishDirectory ? { publish_directory: publishDirectory, ...(ctx.isSpa ? { spa: true } : {}) } : {}),
+      health: { path: String(ctx.healthPath || "/"), ...(ctx.healthTimeoutSeconds ? { timeout_seconds: ctx.healthTimeoutSeconds } : {}) },
+      ...(ctx.volumes?.length ? { volumes: ctx.volumes } : {}),
+      ...(ctx.postDeploy ? { post_deploy: { command: ctx.postDeploy } } : {}),
       client_ip_mode: engineClientIpMode(deployment.client_ip_mode),
       limits: {
         ...(Number.isFinite(memory) && memory > 0 ? { memory_mb: memory } : {}),

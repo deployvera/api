@@ -37,6 +37,10 @@ globalThis.fetch = async (url, init = {}) => {
   if (pathname === W && method === "PATCH") state.workload = { ...state.workload, ...body };
   if (pathname === W) out = state.workload;
   if (pathname === `${W}/env`) {
+    if (method === "PATCH") {
+      const named = new Set([...Object.keys(body.set), ...body.unset]);
+      state.env = [...state.env.filter((v) => !named.has(v.key)), ...Object.entries(body.set).map(([key, v]) => ({ key, scope: v.scope }))];
+    }
     if (method === "PUT") state.env = Object.entries(body.vars ?? body).map(([key, v]) => ({ key, scope: v.scope }));
     out = { keys: state.env.map((v) => v.key), vars: state.env };
   }
@@ -101,7 +105,9 @@ const load = (names, extra = {}, constants = []) => runInNewContext(
 // vm içinden dönen nesnelerin prototipi farklıdır; karşılaştırma için düzleştir.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
+// Ortam değişkenleri: liste değersiz, tekil ve toplu yazma yalnız adı geçenleri değiştirir (tek PATCH).
 {
+  const env = load(["listEnv", "setEnvVar", "removeEnvVar", "setEnvBulk"], {}, ["ENGINE_ENV_REFUSALS"]);
   reset();
   const listed = await env.listEnv("u", "d1");
   assert.deepEqual(plain(listed.map((e) => [e.uuid, e.value, e.value_hidden, e.is_buildtime])), [["A", null, true, false], ["B", null, true, true]]);
@@ -113,13 +119,20 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
   const bulk = await env.setEnvBulk("u", "d1", [{ key: "A", value: "1" }, { key: "B", value: "2", buildTime: true }, { key: "GIT_TOKEN", value: "3", buildTime: true }, { key: "PORT", value: "1" }]);
   assert.equal(bulk.saved, 3);
   assert.deepEqual(plain(bulk.skipped), [{ key: "PORT", reason: "RESERVED_KEY" }]);
+  assert.deepEqual(writes(), ["PATCH /env"]);
   assert.deepEqual(plain(state.env), [{ key: "A", scope: "runtime" }, { key: "B", scope: "both" }, { key: "GIT_TOKEN", scope: "runtime" }]);
 
+  reset();
+  await env.setEnvVar("u", "d1", "C", "yeni");
+  assert.deepEqual(plain(lastBody("PATCH")), { set: { C: { value: "yeni", scope: "runtime" } }, unset: [] });
   await env.removeEnvVar("u", "d1", "A");
+  assert.deepEqual(plain(lastBody("PATCH")), { set: {}, unset: ["A"] });
+  assert.deepEqual(plain(state.env.map((v) => v.key)), ["B", "C"], "öbür değişkenler kalır");
 }
 
 // Derleme ayarları: port, kök dizin, Dockerfile yolu, yöntem, statik ve sürüm; taşınamayan alan reddedilir.
 {
+  const names = ["settingsFromProvider", "dependencyPatchOff", "assertBuildSettingsTarget", "normalizeBuildSettings", "engineBuildSettings", "updateEngineBuildSettings",
     "getDeploymentBuildSettings", "updateDeploymentBuildSettings", "setDependencyPatch", "withoutUnchangedSourceLocation", "sourceLocationFor", "normalizePublishDirectory", "normalizeNodeVersion", "normalizePhpVersion", "normalizePythonVersion", "normalizeBuildCommand"];
   const build = load(names, { BUILD_PACKS: new Set(["nixpacks", "railpack", "static", "dockerfile"]) }, ["STATIC_BUILD_PACKS", "AUTO_BUILD_PACKS", "VERSION_ENV_KEYS", "versionEnvKey"]);
   const base = { isStatic: false, port: 3000, nodeVersion: "auto", phpVersion: "auto", pythonVersion: "auto", installCommand: "", buildCommand: "", startCommand: "" };
@@ -137,6 +150,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
   reset({ env: [] });
   await build.updateDeploymentBuildSettings("u", "d1", { ...base, isStatic: true, publishDirectory: "/dist", nodeVersion: "22", baseDirectory: "/" });
+  assert.deepEqual(writes(), ["PATCH /env", "PATCH /"]);
   assert.deepEqual(state.env, [{ key: "RAILPACK_NODE_VERSION", scope: "build" }]);
   assert.equal(state.workload.spec.publish_directory, "/dist");
   assert.equal("base_directory" in state.workload.source, false);
