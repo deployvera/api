@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('./deployments.js', import.meta.url), 'utf8');
+const syncSource = source.match(/(async function syncResourceMove[\s\S]*?\n})\n/)[1];
 const original = { id: 'deployment', service_id: 'target', coolify_app_uuid: 'app',
   resource_move_source_service_id: 'source', resource_move_source_environment_uuid: 'old-env',
   resource_move_job_uuid: 'replacement-job', resource_move_expires_at: new Date(Date.now() + 10 * 60_000),
@@ -98,9 +99,12 @@ console.log('✓ service move: source environment uuid resolves from nested envi
 
 // Different project/service owners: execute the real orchestrator, no provider calls on denial.
 const moveSource=source.match(/export (async function moveDeployment[\s\S]*?)\nasync function setStatus/)[1];
+for(const [allowed,shape,serviceServer='srv-1',toFree=false] of [[true,'nested'],[true,'environment_id'],[false,'nested'],[true,'nested','srv-2'],[true,'nested','srv-1',true]]){
  const target='11111111-1111-4111-8111-111111111111',calls=[];let moved=false;
  const dep={id:'project',service_id:'source',status:'LIVE',coolify_app_uuid:'app'};let storedSource=null;
+ const service=id=>({id,coolify_project_uuid:'source-project',user_id:id===target?'company':'owner',plan_kind:'CONTAINER',plan_id:id===target&&toFree?'container-free':'container-starter',status:'ACTIVE'});
  class E extends Error{constructor(code){super(code);this.code=code}}
+ assertNoPaidFeaturesForFreeMove:async()=>{assert.ok(toFree);throw new E('MOVE_TO_FREE_PAID_FEATURES')},
  managedLifecycleResources:async()=>[],snapshotLinkedResourceMoves:async()=>[],moveLinkedResources:async()=>{},
  authenticatedResourceActor:()=> 'actor',findDeployment:async()=>({...dep,service_id:moved?target:'source'}),
  findService:async(user,id)=>user==='owner'&&id===target&&!allowed?null:service(id),serviceResourcePoolMutationsBlocked:()=>false,
@@ -111,6 +115,7 @@ const moveSource=source.match(/export (async function moveDeployment[\s\S]*?)\na
  withUser:async(user,fn)=>{assert.equal(user,'owner');return fn(async(strings,...values)=>{const q=strings.join('?');assert.ok(!/SET\s+user_id/i.test(q));if(q.includes('SET service_id')){moved=true;storedSource=values}return[]})},
  releaseCapacity:async(user)=>assert.equal(user,'company'),reconcileServiceResources:async()=>{},setStatus:async()=>{},
  coolify:{serviceServerUuid:()=>serviceServer,getApplication:async()=>shape==='nested'?{environment:{uuid:'old'}}:{environment_id:132},resolveApplicationEnvironmentUuid:resolveEnvironmentUuid,ensureProjectEnvironment:async()=>({uuid:'new'}),moveApplication:async()=>calls.push('provider'),setApplicationResourceLimits:async()=>{},restartApplication:async()=>({deployment_uuid:'replacement'})}});
+ if(toFree){await assert.rejects(move('owner','project',target),{code:'MOVE_TO_FREE_PAID_FEATURES'});assert.equal(moved,false);assert.deepEqual(calls,[]);console.log('✓ move to the free plan refused while paid features are on');continue}
  if(serviceServer!=='srv-1'){await assert.rejects(move('owner','project',target),{code:'CROSS_SERVER_MOVE_UNSUPPORTED'});assert.equal(moved,false);assert.ok(!calls.includes('provider'));console.log('✓ cross-server move refused before any provider change');continue}
  if(allowed){await move('owner','project',target);assert.equal(moved,true);assert.ok(storedSource.includes(shape==='nested'?'old':'fake00000000000000000003'));assert.deepEqual(calls,['reserve','consume','provider','unlock'])}
  else{await assert.rejects(move('owner','project',target),{code:'TARGET_SERVICE_SHARING_REQUIRED'});assert.deepEqual(calls,[])}

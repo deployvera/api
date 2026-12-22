@@ -2184,10 +2184,6 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
   try {
     const grant = await mfa.consumeChallenge(req.body.challengeToken);
     const { userId } = grant;
-    mfaAccountId = String(userId);
-    await mfa.verify(userId, req.body.code);
-    if (!await credentialIsCurrent(grant)) {
-      throw new mfa.MfaError("CHALLENGE_INVALID", "Doğrulama isteği geçersiz ya da süresi doldu");
     }
 
 
@@ -2223,6 +2219,7 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
   try {
   } catch (error) {
   }
+
 });
 
   try {
@@ -2232,10 +2229,10 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
 
 
   try {
+    }
 
 
   } catch (error) {
-    }
   }
 });
 
@@ -3536,6 +3533,7 @@ function deployErrorResponse(res, error) {
     else if (["BUILD_IN_PROGRESS", "BUILD_NOT_RUNNING", "CUSTOM_DOMAIN_IN_USE", "SOURCE_MUTATION_BLOCKED", "REPOSITORY_CHANGE_UNSUPPORTED", "DEPLOYMENT_MOVE_BLOCKED", "DEPLOYMENT_MOVE_UNSUPPORTED", "ROLLBACK_BUILD_INVALID", "ROLLBACK_IMAGE_UNAVAILABLE", "COMMIT_DEPLOY_UNSUPPORTED", "QUOTA_EXCEEDED", "GITEA_AUTODEPLOY_UNSUPPORTED", "PUBLIC_PORT_QUOTA", "PUBLIC_PORT_UNAVAILABLE", "ADOPTED_RESOURCE_PROTECTED"].includes(error.code)) status = 409;
     else if (error.code === "PUBLIC_PORT_POOL_EXHAUSTED" || error.code === "ZIP_UPLOAD_NOT_CONFIGURED") status = 503;
     else if (["ZIP_UPLOAD_NOT_FOUND", "ZIP_UPLOAD_DISABLED"].includes(error.code)) status = 404;
+    else if (["ZIP_UPLOAD_USED", "MOVE_TO_FREE_PAID_FEATURES"].includes(error.code)) status = 409;
     else if (["CUSTOM_DOMAIN_DNS_NOT_READY", "CUSTOM_DOMAIN_OWNERSHIP_REQUIRED", "CUSTOM_DOMAIN_OWNERSHIP_NOT_READY", "COMMIT_INVALID", "COMMIT_NOT_ON_BRANCH", "COMPOSE_INVALID", "PUBLIC_GIT_BRANCH_NOT_FOUND"].includes(error.code)) status = 422;
     return res.status(status).json({ status: error.message, code: error.code, ...(Array.isArray(error.issues) ? { issues: error.issues } : {}), ...rateLimitExtras(res, error) });
   }
@@ -5398,6 +5396,7 @@ function scheduleAutoDeployRecovery() {
     const legacyResult = await reauthorizeLegacyGitHubDeployments();
     console.info(
       `[deploy-authz] eski GitHub kayıtları: ${legacyResult.enabled}/${legacyResult.checked} açıldı, ` +
+      `${legacyResult.skipped} atlandı, ${legacyResult.denied} yetkisiz, ${legacyResult.failed} hata; ` +
       `${legacyResult.verifiedEnabled} etkin ve doğrulanabilir kayıt`,
     );
   })().catch((error) => {

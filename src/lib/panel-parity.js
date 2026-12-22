@@ -113,6 +113,21 @@ export function creationPlanFeatures({ planId, giteaSource = false, requestedAut
   return { autoDeploy };
 }
 
+/** Projede açık olan ve ücretsiz pakette bulunmayan özelliklerin müşteriye gösterilecek adları. */
+export function paidFeaturesInUse({ deployment, previewAuth = false, publicPort = false }) {
+  return [
+    deployment.custom_domain && "özel alan adı",
+    previewAuth && "proje şifresi",
+    publicPort && "özel TCP/UDP portu",
+  ].filter(Boolean);
+}
+
+/** Açılıştaki eski kayıt onarımı otomatik dağıtımı yalnız 061'in kapattığı, ücretli ve karantinasız projede açar. */
+export function legacyAutoDeployRestorable(deployment) {
+  return Boolean(deployment) && deployment.source_installation_id == null
+    && deployment.plan_id !== FREE_PLAN_ID && !deployment.quarantined_at;
+}
+
 /** Panel adımı yalnız rakam kabul eder; sunucu tam sayı ve 1-65535 ister. */
 export function isValidPort(value) {
   return Number.isInteger(value) && value >= 1 && value <= 65535;
