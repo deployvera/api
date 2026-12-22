@@ -1,6 +1,7 @@
 import { withUser } from "./db-context.js";
 import { listBuilds, getBuild, logs, deploymentCommitStatus } from "./deployments.js";
 import { listResourceEnvs } from "./coolify.js";
+import { engineRowByCoolifyUuid, listEnvEntries } from "./runtime.js";
 import { customerResourceUsage } from "./resource-usage.js";
 
 /**
@@ -43,6 +44,10 @@ export async function latestScan(userId, deploymentId) {
   return row ?? null;
 }
 
+const rawEnvs = async (project) => {
+  const engineRow = await engineRowByCoolifyUuid(project.coolify_app_uuid);
+  return engineRow ? listEnvEntries(engineRow) : listResourceEnvs(project.coolify_resource_kind ?? "APPLICATION", project.coolify_app_uuid);
+};
 
 export const assistantData = {
   listProjects,

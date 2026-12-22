@@ -152,6 +152,7 @@ export function toEnvKeys(envs) {
       return {
         key: env.key,
         // Değer yalnız boş mu diye bakılıp hemen atılır; hiçbir yanıt alanına girmez.
+        isEmpty: env.value_hidden !== true && (typeof env.value !== "string" || env.value.length === 0),
         ...(updatedAt ? { updatedAt } : {}),
       };
     });

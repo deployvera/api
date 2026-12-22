@@ -98,6 +98,7 @@ export async function customerResourceUsage(userId,range='24h') {
     const services=await tx`SELECT s.id,s.user_id,s.label,s.cpu_limit,s.memory_mb,s.status FROM services s JOIN plans p ON p.id=s.plan_id WHERE p.kind='CONTAINER' AND s.status<>'TERMINATED'`;
     const inventory=await tx`
       SELECT d.id AS resource_id,d.service_id,d.user_id,d.name,d.status,coalesce(d.coolify_resource_kind,'APPLICATION')::text AS resource_kind,
+      d.coolify_app_uuid::text AS provider_uuid,array_append(ARRAY(SELECT m.candidate_app_uuid FROM deployment_source_migrations m WHERE m.deployment_id=d.id AND m.user_id=${userId}),d.engine_workload_id::text) AS provider_aliases
       FROM deployments d JOIN services s ON s.id=d.service_id
       WHERE d.coolify_app_uuid IS NOT NULL
       UNION ALL

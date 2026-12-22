@@ -191,6 +191,7 @@ export function stripEnvValues(envs) {
   if (!Array.isArray(envs)) return envs;
   return envs.map(({ value, ...rest }) => ({
     ...rest,
+    has_value: rest.value_hidden === true || (value !== undefined && value !== null && value !== ""),
   }));
 }
 

@@ -14,6 +14,7 @@ async function scenario({notOwned=false,mode='PUBLIC',status='LIVE',activeBuild=
   let row={id:'deployment1',service_id:'service1',coolify_app_uuid:'provider1',exposure:mode,status,domain:'https://app.example'};
   let app={status:status==='LIVE'?'running:healthy':'exited',settings:{is_preview_deployments_enabled:previews,is_auto_deploy_enabled:nativeAuto}};
   const calls=[]; let reads=0;
+  const ctx={isEngine:()=>false,DeployError,Date:{now:()=>failStop? (++reads===1?0:50000):0},Promise,setTimeout:(fn)=>fn(),
     findDeployment:async(user,id)=>notOwned?null:{...row}, assertServiceOperable:()=>{},
     acquireServiceMutationLocks:async()=>({serviceIds:['service1'],token:'lock'}), releaseServiceMutationLocks:async()=>calls.push('releaseLock'),
     acquireBuildSlot:async()=>calls.push('acquireSlot'),releaseBuildSlot:async()=>calls.push('releaseSlot'),findSourceMigration:async()=>null,sourceMigrationOpenStates:[],

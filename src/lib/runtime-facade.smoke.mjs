@@ -19,6 +19,8 @@ globalThis.fetch = async (url, init = {}) => {
 };
 
 const runtime = await import("./runtime.js");
+// Derleme kapıları Redis/veritabanı ister; motor-panel-kapsam.smoke.mjs onları ayrıca sınar.
+runtime.__setDeployGates({ risk: async () => null, preflight: async () => null, record: async () => {} });
 const take = () => calls.splice(0, calls.length);
 const coolifyRow = { id: "d1", runtime: "COOLIFY", coolify_app_uuid: "app-1", coolify_resource_kind: "APPLICATION", engine_workload_id: null };
 const engineRow = { ...coolifyRow, id: "d2", runtime: "ENGINE", engine_workload_id: "dv-aaaaaaaaaaaa", source_provider: "PUBLIC", repo_url: "https://github.com/a/b" };
@@ -56,14 +58,18 @@ await runtime.setEnv(engineRow, { A: { value: "1", scope: "runtime" } });
 await runtime.applyResourceLimits(engineRow, { memoryMb: 256, cpus: 0.25, buildLimits: { memory: "2g", cpus: "1" } });
 const engineCalls = take();
 assert.ok(engineCalls.every((c) => c.side === "engine"), JSON.stringify(engineCalls));
+assert.deepEqual(engineCalls.map((c) => `${c.method} ${c.path}`).slice(0, 8), [
   "POST /v1/workloads/dv-aaaaaaaaaaaa/stop",
   "POST /v1/workloads/dv-aaaaaaaaaaaa/restart",
+  "GET /v1/workloads/dv-aaaaaaaaaaaa",
   "POST /v1/workloads/dv-aaaaaaaaaaaa/deploy",
   "GET /v1/workloads/dv-aaaaaaaaaaaa",
   "POST /v1/workloads/dv-aaaaaaaaaaaa/start",
   "POST /v1/workloads/dv-aaaaaaaaaaaa/rollback",
   "POST /v1/workloads/dv-aaaaaaaaaaaa/releases/6/cancel",
 ]);
+assert.deepEqual(JSON.parse(engineCalls[3].body), { ref: "deadbeef" }, "herkese açık depoda git_token yok");
+assert.deepEqual(JSON.parse(engineCalls[6].body), { release: 3 });
 const patch = engineCalls.find((c) => c.method === "PATCH");
 assert.deepEqual(JSON.parse(patch.body).spec.limits, { memory_mb: 256, cpus: 0.25 });
 assert.deepEqual(JSON.parse(patch.body).spec.build, { memory_mb: 2048, cpus: 1 });
@@ -102,6 +108,7 @@ assert.deepEqual(take(), []);
   for (const k of Object.keys(original)) console[k] = (...a) => logged.push(a.join(" "));
   const { createEngineClient } = await import("./engine-runtime.js");
   const sent = [];
+  runtime.__setEngineClient(createEngineClient({ fetchImpl: async (u, init) => { if (init.body) sent.push(JSON.parse(init.body)); return { ok: true, status: 202, text: async () => JSON.stringify({ id: 9 }) }; } }));
   runtime.__setGitSource(async () => ({ url: "https://github.com/a/b", token: "gho_short" }));
   await runtime.deploy({ ...engineRow, source_provider: "GITHUB" }, { ref: "c0ffee1" });
   assert.deepEqual(sent[0], { ref: "c0ffee1", git_token: "gho_short" });

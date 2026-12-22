@@ -186,11 +186,14 @@ export function captureRuntimeSnapshot(deployment, reason, {
   config = logArchiveConfig(),
   waitMs = 0,
   now = Date.now(),
+  deps = { archive: archiveLog, fetchLogs: coolify.getResourceLogs, fetchEngineLogs: async (...args) => (await engine()).runtimeLogs(...args) },
 } = {}) {
+  if (!config.enabled || !deployment?.id || !deployment.coolify_app_uuid) return Promise.resolve(false);
   if (now - (state.lastSnapshot.get(deployment.id) ?? 0) < RUNTIME_SNAPSHOT_MIN_GAP_MS) return Promise.resolve(false);
   bounded(state.lastSnapshot, deployment.id, now);
 
   const job = (async () => {
+    const raw = (await engine()).isEngine(deployment) ? await deps.fetchEngineLogs(deployment, RUNTIME_SNAPSHOT_LINES) : await deps.fetchLogs(
       deployment.coolify_resource_kind || "APPLICATION", deployment.coolify_app_uuid, RUNTIME_SNAPSHOT_LINES,
     );
     const text = textOf(raw);

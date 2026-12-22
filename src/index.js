@@ -42,6 +42,7 @@ import {readMeasurementConsent,saveMeasurementConsent,validMeasurementChoice} fr
 import {makePreviewAuth, PreviewAuthError} from "./lib/preview-auth.js";
 import {makePublicPorts} from "./lib/public-ports.js";
 import {makeClientIpMode} from "./lib/client-ip-mode.js";
+import { applicationView, applyClientIpMode, applyPreviewAuth, isEngine } from "./lib/runtime.js";
 import {makeDeploymentStorage} from "./lib/deployment-storage.js";
 import * as newsletter from "./lib/newsletter.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
@@ -2203,7 +2204,6 @@ const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSec
 
 /** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
 router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mfaChallengeLimiter, reqBody(["challengeToken", "code"]), async (req, res) => {
-  let mfaAccountId = "";
   try {
     }
 
@@ -4131,6 +4131,7 @@ router.patch("/deployments/:id/build-settings", requireAuth, requirePrivilegedAc
   catch (error) { deployErrorResponse(res, error); }
 });
 
+const previewAuth=makePreviewAuth({findDeployment,getApplication:(_uuid,d)=>applicationView(d),setAuth:(_uuid,settings,d)=>applyPreviewAuth(d,settings),restartApplication:(uuid,d)=>isEngine(d)?null:coolifyRestartApplication(uuid),baseDomain:coolifyBaseDomain});
 const previewAuthFailure=(res,error)=>res.status(error instanceof PreviewAuthError?error.status:503).json({code:error instanceof PreviewAuthError?error.code:"PREVIEW_AUTH_UNAVAILABLE"});
 router.get("/deployments/:id/preview-auth",requireAuth,requirePrivilegedAccountUnlock,deploymentProviderReadLimiter,async(req,res)=>{
  try{res.json({previewAuth:await previewAuth.get(resourceUserId(req),req.params.id)})}catch(error){previewAuthFailure(res,error)}

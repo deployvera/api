@@ -4,6 +4,7 @@
  * adresinde yayımlayabilir; kullanıcılar dış adres ekleyemez, değiştiremez, özel alan adı bağlayamaz.
  * Saf yardımcılar burada; Coolify/veri tabanı işi `makePublicExposure` içinde (bağımlılıklar dışarıdan verilir).
  */
+import { applyDomains as applyEngineDomains, isEngine } from "./runtime.js";
 import { INTERNAL_RESERVED_LABELS, internalAppBaseDomain, internalSlug } from "./internal-app-host.js";
 
 export const PUBLIC_LABEL_PATTERN = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -119,6 +120,12 @@ export function makePublicExposure({ getOwner, findDeployment, withUser, takenHo
     return { ownerId, deployment };
   };
   const applyDomains = async (deployment, domains) => {
+    if (isEngine(deployment)) { // rota ön proxy'de: yeniden başlatma gerekmez
+      const result = await applyEngineDomains(deployment, domains);
+      // Trafik hâlâ eski kopyadaysa adres kapanmaz/açılmaz; kayda "yapıldı" yazılmasın.
+      if (result?.skipped) throw new PublicExposureError("PUBLIC_EXPOSURE_UNSUPPORTED", "Projenin trafiği henüz yeni altyapıda değil; dış erişim şimdi değiştirilemiyor", 409);
+      return;
+    }
     await coolify.setApplicationDomains(deployment.coolify_app_uuid, domains);
     if (deployment.status === "LIVE") await coolify.restartApplication(deployment.coolify_app_uuid);
   };
@@ -161,6 +168,8 @@ export function makePublicExposure({ getOwner, findDeployment, withUser, takenHo
         UPDATE deployments SET public_domain = ${previousHost}, public_exposed_at = ${previousAt}, public_exposed_by = ${previousBy}
         WHERE id = ${deploymentId} AND lower(public_domain) = ${host}
       `).catch(() => {});
+      const previousDomains = buildFqdnList(baseDomains(deployment), previousHost ? publicUrlFromHost(previousHost, env) : null);
+      await (isEngine(deployment) ? applyEngineDomains(deployment, previousDomains) : coolify.setApplicationDomains(deployment.coolify_app_uuid, previousDomains)).catch(() => {});
       throw error;
     }
     return { deployment: await findDeployment(ownerId, deploymentId), publicUrl: publicUrlFor(label, env), previousHost, changed: true };

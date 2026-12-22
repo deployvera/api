@@ -3,6 +3,8 @@
 // aynı XFS cihazındaki yazılabilir volume'ları da kapsar (service-disk-pool-reconciler.sh).
 // Volume bir sonraki dağıtımda bağlanır; bu yüzden `needsRedeploy` döner.
 
+import { isEngine, listStorages, replaceEngineStorage } from "./runtime.js";
+
 export const STORAGE_NAME = "dv-data";
 export const DEFAULT_MOUNT_PATH = "/app/data";
 const MAX_PATH_LENGTH = 128;
@@ -51,6 +53,8 @@ export function makeDeploymentStorage({ findDeployment, assertOperable, coolify,
     String(deployment.coolify_resource_kind || "APPLICATION") === "APPLICATION" &&
     Boolean(deployment.coolify_app_uuid) && deployment.build_pack !== "dockercompose" && deployment.adopted !== true;
   const managed = async deployment => {
+    const list = isEngine(deployment) ? await listStorages(deployment) : (await coolify.listApplicationStorages(deployment.coolify_app_uuid))?.persistent_storages;
+    return (list || []).filter(item => String(item.name || "").endsWith(STORAGE_NAME));
   };
   const view = (deployment, items, needsRedeploy = false) => ({
     available: enabled() && supported(deployment),
@@ -74,6 +78,10 @@ export function makeDeploymentStorage({ findDeployment, assertOperable, coolify,
       assertOperable(deployment);
       const items = await managed(deployment);
       if (items.length === 1 && items[0].mount_path === parsed.mountPath) return view(deployment, items);
+      if (isEngine(deployment)) {
+        await replaceEngineStorage(deployment, items[0]?.name ?? STORAGE_NAME, parsed.mountPath); // aynı ad = aynı dosyalar
+        return view(deployment, await managed(deployment), true);
+      }
       // Yolu değiştirmek eski volume'u bırakıp yenisini bağlar; aynı anda yalnız bir depolama olur.
       for (const item of items) await coolify.deleteApplicationStorage(deployment.coolify_app_uuid, item.uuid);
       await coolify.createApplicationStorage(deployment.coolify_app_uuid, { name: STORAGE_NAME, mountPath: parsed.mountPath });
@@ -85,6 +93,8 @@ export function makeDeploymentStorage({ findDeployment, assertOperable, coolify,
       if (!supported(deployment)) throw fail("STORAGE_UNSUPPORTED");
       assertOperable(deployment);
       const items = await managed(deployment);
+      if (isEngine(deployment)) { if (items.length) await replaceEngineStorage(deployment, items[0].name, null); }
+      else for (const item of items) await coolify.deleteApplicationStorage(deployment.coolify_app_uuid, item.uuid);
       return view(deployment, [], items.length > 0);
     },
   };

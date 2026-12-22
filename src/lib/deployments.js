@@ -1189,6 +1189,8 @@ export async function updateDeployment(userId, deploymentId, input) {
         githubInstallationId = repository.installationId;
         // Coolify's application PATCH cannot change its GitHub App binding.
         // Keep the existing installation and reject a switch before any write.
+        // Motor depoyu kullanıcının kendi yetkisiyle okur; kurulum bağı yalnız satırda durur ve aşağıda güncellenir.
+        const currentInstallationId = isEngine(deployment) ? installationId(repository.installationId) : await coolify.applicationGitHubInstallationId(
           deployment.coolify_app_uuid,
         );
         if (currentInstallationId !== installationId(repository.installationId)) {
@@ -1229,6 +1231,9 @@ export async function updateDeployment(userId, deploymentId, input) {
     throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu kaynak türünde depo değiştirilemiyor");
   }
 
+  if ((repoChanged || branchChanged) && isEngine(deployment)) {
+    await runtime.applySource(deployment, { repoUrl: repoChanged ? repoUrl : undefined, branch });
+  } else if (repoChanged || branchChanged) {
     await coolify.setApplicationSource(deployment.coolify_app_uuid, {
       repoUrl: repoChanged ? coolifyRepo : undefined,
       branch,
@@ -1301,6 +1306,10 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
     }
   }
 
+  const viaEngine = isEngine(deployment);
+  if ((repoChanged || branchChanged) && viaEngine) {
+    await runtime.applySource(deployment, { repoUrl: repoChanged ? repoUrl : undefined, branch });
+  } else if (repoChanged || branchChanged) {
     await coolify.setApplicationSource(deployment.coolify_app_uuid, {
       repoUrl: repoChanged ? repositoryCloneUrl(repoUrl) : undefined,
       branch,
@@ -1316,6 +1325,7 @@ export async function updateAdminPublicDeploymentSource(userId, deploymentId, in
         source_provider = ${provider},
         source_project_id = ${deployment.source_project_id},
         source_installation_id = ${deployment.source_installation_id},
+        auto_deploy = ${repoChanged || branchChanged ? !internalGiteaSource && !viaEngine : deployment.auto_deploy},
         updated_at = NOW()
     WHERE id = ${deploymentId}
   `);
@@ -1353,6 +1363,7 @@ export async function startAdminGiteaSourceMigration(userId, deploymentId, input
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
+  if (isEngine(deployment)) throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu proje yeni altyapıda çalışıyor; Gitea geçişi burada yapılamıyor, yeni proje oluşturun");
   if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
     throw new DeployError("SOURCE_MUTATION_BLOCKED", "Derleme sürerken kaynak geçirilemez");
   }
@@ -1468,6 +1479,7 @@ export async function completeAdminSourceMigration(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
+  if (isEngine(deployment)) throw new DeployError("REPOSITORY_CHANGE_UNSUPPORTED", "Bu proje yeni altyapıda çalışıyor; Gitea geçişi burada tamamlanamıyor");
   const migration = await getAdminSourceMigration(userId, deploymentId);
   if (!migration) throw new DeployError("SOURCE_MIGRATION_NOT_FOUND", "Açık kaynak geçişi bulunamadı");
   if (migration.status !== "READY") {
@@ -1564,6 +1576,7 @@ export async function moveDeployment(userId, deploymentId, targetServiceId) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   if (deployment.service_id === targetServiceId) return deployment;
+  if (isEngine(deployment)) throw new DeployError("DEPLOYMENT_MOVE_UNSUPPORTED", "Yeni altyapıda çalışan proje henüz başka hizmete taşınamıyor");
   if (["QUEUED", "BUILDING", "STARTING"].includes(deployment.status)) {
     throw new DeployError("DEPLOYMENT_MOVE_BLOCKED", "Derleme sürerken dağıtım taşınamaz");
   }
@@ -2077,15 +2090,28 @@ export async function applyRuntimeEnvironment(userId, deploymentId) {
       const result=viaEngine?await runtime.restart(deployment):await coolify.restartApplication(deployment.coolify_app_uuid);
       const jobUuid=result?.deployment_uuid??result?.deployments?.[0]?.deployment_uuid;
       if(!jobUuid)throw new DeployError("DEPLOY_ENGINE_MOVE_UNAVAILABLE","Yeniden başlatma kimliği alınamadı");
+      return {deployments:[{deployment_uuid:viaEngine?runtime.manualBuildRef(deployment,jobUuid):jobUuid}]};
     });
     await recordEvent(userId,deploymentId,"RESTART").catch(()=>{});
     return await setStatus(userId,deploymentId,"QUEUED");
   } finally {await releaseServiceMutationLocks(lock.serviceIds,lock.token);}
 }
 
+/** Push yolları yalnız Coolify kimliğini bilir: satır motordaysa dağıtım kaydı, değilse null (bayrak kapalıyken ek sorgu yok). */
+async function engineDeploymentOf(uuid) {
+  const target = await runtime.engineRowByCoolifyUuid(uuid);
+  if (!target) return null;
+  const deployment = await findDeployment(target.user_id, target.deployment_id);
+  // Kayıt okunamadıysa Coolify'a düşmek durmuş kopyayı derlerdi.
+  if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  return deployment;
+}
+
 /** Tüm push yolları (GitHub/GitLab/Gitea/kurtarma) buradan geçer: elle durdurulmuş uygulama derlenmez, commit bekler. */
 export async function queuePushBuild(uuid, { branch, commit }) {
   if (await holdPushIfStopped(uuid, commit)) return { deployments: [], ignored: true, reason: "STOPPED_BY_USER" };
+  const deployment = await engineDeploymentOf(uuid);
+  if (deployment) return runtime.deploy(deployment, { source: "PUSH", branch, ref: commit });
   return coolify.triggerDeploy(uuid, { source: "PUSH", branch });
 }
 
@@ -2130,6 +2156,8 @@ export async function deployGitHubPush({ fullName, branch, installationId: webho
         await redisClient.del(deliveryKey).catch(() => {});
         continue;
       }
+      // Motor satırında Coolify kaynak bağı yoktur; yetki yukarıda sağlayıcıdan doğrulandı.
+      const coolifyInstallationId = (await engineDeploymentOf(target.coolify_app_uuid)) ? installationId(webhookInstallationId) : await coolify.applicationGitHubInstallationId(
         target.coolify_app_uuid,
       );
       if (coolifyInstallationId !== installationId(webhookInstallationId)) {
@@ -2251,6 +2279,8 @@ export async function recoverMissedGitHubPushes(limit = 100) {
         result.skipped += 1;
         continue;
       }
+      const engineDeployment = await engineDeploymentOf(target.coolify_app_uuid);
+      await assertDeploymentSourceAccess(target.user_id, engineDeployment ?? {
         id: target.deployment_id,
         source_provider: "GITHUB",
         source_installation_id: target.source_installation_id,
@@ -2274,6 +2304,7 @@ export async function recoverMissedGitHubPushes(limit = 100) {
         result.skipped += 1;
         continue;
       }
+      const history = engineDeployment ? await runtime.listBuilds(engineDeployment) : await coolify.listApplicationDeployments(target.coolify_app_uuid);
       if (deploymentHistoryContainsCommit(history, head.sha)) {
         await redisClient.set(knownKey, head.sha, { EX: RECOVERY_KNOWN_TTL_S }).catch(() => {});
         result.skipped += 1;
@@ -2392,6 +2423,8 @@ export async function setAutoDeploy(userId, deploymentId, enabled) {
     }
   }
   const managedAutoDeploy = ["GITHUB", "GITLAB", "GITEA"].includes(provider) || (provider !== "GITEA" && Boolean(internalGiteaCloneUrl(deployment.repo_url)));
+  // Motorun kendi webhook'u yok: push'u panelin webhook'u karşılar ve yalnız aşağıdaki sütuna bakar.
+  if (!isEngine(deployment)) await coolify.setApplicationAutoDeploy(
     deployment.coolify_app_uuid,
     managedAutoDeploy ? false : enabled,
   );
@@ -2444,12 +2477,16 @@ export async function reauthorizeLegacyGitHubDeployments() {
     try {
       // SQL işlevi auto_deploy'u kapalı her GitHub kaydını döndürür. Yalnız 061'in kapattığı (kurulum
       // kimliği boş) kayıtlar açılır; kullanıcının, karantinanın ya da ücretsiz paketin kapattığı ayar kalır.
+      const current = await findDeployment(target.user_id, target.deployment_id);
+      if (!legacyAutoDeployRestorable(current)) {
         result.skipped += 1;
         continue;
       }
       // Kaynağı bağlamadan önce Coolify'ın doğrudan webhook yolunu kesin olarak
       // kapat. Bu çağrı başarısız olursa kayıt legacy listesinde kalır ve bir
       // sonraki açılışta güvenli biçimde yeniden denenebilir.
+      if (!isEngine(current)) await coolify.setApplicationAutoDeploy(target.coolify_app_uuid, false);
+      await assertDeploymentSourceAccess(target.user_id, isEngine(current) ? current : {
         id: target.deployment_id,
         source_provider: "GITHUB",
         source_installation_id: target.source_installation_id,
@@ -2614,6 +2651,7 @@ export async function getDeploymentBuildSettings(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   assertBuildSettingsTarget(deployment);
+  if (isEngine(deployment)) return engineBuildSettings(deployment);
   const [application, envs] = await Promise.all([coolify.getApplication(deployment.coolify_app_uuid), coolify.listEnvs(deployment.coolify_app_uuid)]);
   if (application.build_pack !== "dockercompose" && (!BUILD_PACKS.has(String(application.build_pack)) || application.settings?.is_container_label_readonly_enabled === false)) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel proxy yapılandırması panelden düzenlenemiyor");
   return settingsFromProvider(application, Array.isArray(envs) ? envs : []);
@@ -2626,6 +2664,7 @@ export async function setDependencyPatch(userId, deploymentId, enabled) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
+  if (isEngine(deployment)) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Otomatik güvenlik yaması yeni altyapıda henüz yok");
   const envs = await coolify.listEnvs(deployment.coolify_app_uuid);
   const current = (Array.isArray(envs) ? envs : []).filter(env => env.key === "DEPLOYVERA_DEPENDENCY_PATCH");
   if (enabled) for (const env of current) await coolify.deleteEnv(deployment.coolify_app_uuid, env.uuid);
@@ -2634,11 +2673,49 @@ export async function setDependencyPatch(userId, deploymentId, enabled) {
   return { dependencyPatch: enabled };
 }
 
+/** Motor satırının derleme ayarları. Değerler okunamadığı için tanımlı sürüm değişkeni "custom" görünür. */
+async function engineBuildSettings(deployment) {
+  const [application, envs] = await Promise.all([runtime.applicationView(deployment), runtime.listEnvEntries(deployment)]);
+  return { ...settingsFromProvider(application, envs.map((env) => ({ ...env, value: "custom" }))), dependencyPatch: false };
+}
+
+async function updateEngineBuildSettings(userId, deployment, input) {
+  const lock = await acquireServiceMutationLocks([deployment.service_id]);
+  let slot = false;
+  try {
+    await acquireBuildSlot(userId, deployment.id); slot = true;
+    const before = await engineBuildSettings(deployment);
+    const settings = normalizeBuildSettings(withoutUnchangedSourceLocation(input, before), before.buildPack, { allowRootPublish: deployment.source_provider === "PUBLIC" });
+    if (settings.buildPack === "nixpacks" || !["auto", "keep"].includes(settings.phpVersion)) throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "PHP sürüm seçimi yeni altyapıda henüz yok");
+    if (settings.installCommand || settings.buildCommand || settings.startCommand) {
+      throw new DeployError("BUILD_SETTINGS_UNSUPPORTED", "Özel kurulum, derleme ve başlatma komutu yeni altyapıda henüz yok; komutları depodaki Dockerfile ile belirleyin");
+    }
+    const builds = await runtime.listBuilds(deployment);
+    if (builds.some((build) => ["queued", "in_progress"].includes(build.status))) throw new DeployError("BUILD_IN_PROGRESS", "Derleme bitince ayarları değiştirin");
+    const versions = AUTO_BUILD_PACKS.has(settings.buildPack) ? [["node", settings.nodeVersion], ["python", settings.pythonVersion]] : [];
+    const set = {}, unset = [];
+    for (const [language, value] of versions) {
+      const key = versionEnvKey(settings.buildPack, language);
+      if (value === "auto" && before[`${language}Version`] !== "auto") unset.push(key);
+      else if (!["auto", "keep"].includes(value)) set[key] = { value, scope: "build" };
+    }
+    // Değişken yazılamıyorsa hiçbir ayar yarım uygulanmasın diye önce o denenir.
+    if (unset.length || Object.keys(set).length) await runtime.changeEnv(deployment, { set, unset });
+    await runtime.applyBuildSettings(deployment, settings);
+    await withUser(userId, tx => tx`UPDATE deployments SET port = ${settings.port}, build_pack = ${settings.buildPack}, updated_at = NOW() WHERE id = ${deployment.id}`);
+    return await engineBuildSettings(deployment);
+  } finally {
+    if (slot) await releaseBuildSlot(userId, deployment.id);
+    await releaseServiceMutationLocks(lock.serviceIds, lock.token);
+  }
+}
+
 export async function updateDeploymentBuildSettings(userId, deploymentId, input) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
   assertBuildSettingsTarget(deployment); assertServiceOperable(deployment);
+  if (isEngine(deployment)) return updateEngineBuildSettings(userId, deployment, input);
   const lock = await acquireServiceMutationLocks([deployment.service_id]);
   let slot = false, restoreAuto = false, before = null, envs = [], application = null, changed = false, buildPackChanged = false;
   try {
@@ -2728,6 +2805,15 @@ export async function setDeploymentExposure(userId, deploymentId, exposure) {
       throw new DeployError("BUILD_IN_PROGRESS", "Derleme veya kaynak taşıma bitince erişim modunu değiştirin");
     }
     if (current.exposure === exposure) return current;
+    if (isEngine(current)) {
+      const urls = current.custom_domain
+        ? customDomainUrls(current.custom_domain, current.domain, { includeWww: rowIncludeWww(current) }) : [current.domain];
+      if (!(await runtime.applyExposure(current, urls, exposure))) {
+        throw new DeployError("EXPOSURE_UNSUPPORTED", "Projenin trafiği henüz yeni altyapıya taşınmadı; erişim taşıma bitince kapatılabilir");
+      }
+      await withUser(userId, tx => tx`UPDATE deployments SET exposure = ${exposure}, updated_at = NOW() WHERE id = ${deploymentId}`);
+      return findDeployment(userId, deploymentId);
+    }
     const application = await coolify.getApplication(current.coolify_app_uuid);
     if (application.build_pack === "dockercompose" || application.settings?.is_container_label_readonly_enabled === false) {
       throw new DeployError("EXPOSURE_UNSUPPORTED", "Özel proxy/Compose yapılandırmalı kaynakta erişim modu değiştirilemiyor");
@@ -3346,6 +3432,7 @@ export async function reconcileInternalPublicExposure({ timeoutMs = 3000, minInt
     let changed = 0;
     const fix = async (userId, deployment) => {
       const app = byUuid.get(deployment.coolify_app_uuid);
+      if (!app || isEngine(deployment) || (deployment.coolify_resource_kind || "APPLICATION") !== "APPLICATION") return;
       const state = deriveFqdnState(app, { internal: true, exposure: deployment.exposure });
       if (await applyPublicDomainChange(userId, deployment, publicDomainChange(deployment, state.publicDomain))) changed += 1;
     };
@@ -4046,6 +4133,8 @@ export async function listRollbackOptions(userId, deploymentId) {
   }
   if (isEngine(deployment)) {
     // Motor: yayındaki ve daha önce yayında olmuş sürümler; kimlik `engine-<sürüm>` (imaj motorda tutulur).
+    return (await runtime.rollbackTargets(deployment)).filter((target) => target.commit).slice(0, 5)
+      .map((target) => ({ ...target, shortCommit: target.commit.slice(0, 7) }));
   }
 
   const [raw, historyRaw] = await Promise.all([
@@ -4259,6 +4348,7 @@ export async function deployRepositoryCommit(userId, deploymentId, ref) {
   try {
     if (isEngine(deployment)) {
       // Motor commit'i deploy gövdesindeki `ref` ile alır; Coolify'daki gibi kalıcı sabitleme/geri alma yok.
+      await runtime.deploy(deployment, { ref: target.sha, actorUserId: userId });
     } else {
     const application = await coolify.getApplication(deployment.coolify_app_uuid);
     previousCommit = String(application?.git_commit_sha || "HEAD");
@@ -4365,8 +4455,13 @@ export async function rollbackBuild(userId, deploymentId, buildId) {
 /** Motor satırı geri dönüşü: hedef sürüm bu iş yükünün geçmişinde ve daha önce başarıyla yayınlanmış olmalı (motor da doğrular). */
 async function rollbackEngineBuild(userId, deployment, buildId) {
   const history = await runtime.listBuilds(deployment, { skip: 0, take: 50 });
+  // "previous": yayındakinden farklı imajlı en yeni sürüm; yeniden başlatma aynı imajla sürüm açtığı için sıraya bakılmaz.
+  const wanted = String(buildId).toLowerCase() === ROLLBACK_PREVIOUS
+    ? (await runtime.rollbackTargets(deployment)).find((entry) => !entry.isCurrent)?.buildId : buildId;
+  const target = history.find((entry) => entry.deployment_uuid === wanted);
   if (!target) throw new DeployError("BUILD_NOT_FOUND", "Derleme bulunamadı");
   if (target.status !== "finished") throw new DeployError("ROLLBACK_BUILD_INVALID", "Yalnız başarıyla tamamlanmış sürümlere dönülebilir");
+  if (target.image_purged) throw new DeployError("ROLLBACK_IMAGE_UNAVAILABLE", "Bu sürümün imajı artık sunucuda tutulmuyor");
   await acquireBuildSlot(userId, deployment.id);
   try {
     await runtime.rollback(deployment, releaseIdOf(target.deployment_uuid));
@@ -4479,9 +4574,15 @@ const ENV_KEY = /^[A-Z_][A-Z0-9_]*$/i;
 /** Derleme sınırı değişkenlerini yalnız plan senkronu yazar; müşteri görmez, yazamaz, silemez (yükseltmeden kaçınma önlemi). */
 const isBuildLimitKey = (key) => BUILD_LIMIT_ENV_KEYS.includes(String(key ?? "").trim().toUpperCase());
 
+const ENGINE_ENV_REFUSALS = {
+  RESERVED_KEY: ["ENV_KEY_RESERVED", "PORT değişkenini platform yazar; portu derleme ayarlarından değiştirin"],
+  VALUE_TOO_LONG: ["ENV_VALUE_TOO_LONG", "Değişken değeri en fazla 16 KB olabilir"],
+};
+
 export async function listEnv(userId, deploymentId) {
   const deployment = await findDeployment(userId, deploymentId);
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
+  if (isEngine(deployment)) return (await runtime.listEnvEntries(deployment)).filter((env) => !isBuildLimitKey(env.key));
 
   const all = await coolify.listResourceEnvs(
     deployment.coolify_resource_kind,
@@ -4517,12 +4618,20 @@ export async function setEnvVar(userId, deploymentId, key, value, buildTime) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
 
+  const viaEngine = isEngine(deployment);
+  const previous = (viaEngine ? await runtime.listEnvEntries(deployment) : await coolify.listResourceEnvs(deployment.coolify_resource_kind, deployment.coolify_app_uuid))
     .find(env => env.key === key && !env.is_preview);
   let scope;
   try { scope = environmentScope(key, buildTime, previous, deployment.build_pack); }
   catch { throw new DeployError("ENV_SCOPE_INVALID", "Değişkenin derleme seçimini kontrol edin"); }
   try { validateDatabaseProtocol(key,value); } catch { throw new DeployError("ENV_DATABASE_PROTOCOL", "Veritabanı bağlantısı HTTP adresi olamaz"); }
   const literalValue=String(value??"");
+  if (viaEngine) {
+    const entry = engineEnvValue(key, literalValue, scope.options.is_buildtime);
+    if (entry.refused) throw new DeployError(...ENGINE_ENV_REFUSALS[entry.refused]);
+    await runtime.changeEnv(deployment, { set: { [key]: entry } });
+    return { applyMode: scope.applyMode };
+  }
   await coolify.setResourceEnv(deployment.coolify_resource_kind, deployment.coolify_app_uuid, key, literalValue,
     {...scope.options, is_multiline:literalValue.includes("\n")});
   return {applyMode:deployment.coolify_resource_kind==="SERVICE"?"REBUILD":scope.applyMode};
@@ -4533,6 +4642,11 @@ export async function removeEnvVar(userId, deploymentId, envUuid) {
   if (!deployment) throw new DeployError("DEPLOYMENT_NOT_FOUND", "Dağıtım bulunamadı");
   if (deployment.adopted === true) throw new DeployError("ADOPTED_RESOURCE_PROTECTED", "Bağlı kaynak korumalıdır");
 
+  if (isEngine(deployment)) {
+    const names = await runtime.listEnvNames(deployment);
+    if (!names.includes(envUuid) || isBuildLimitKey(envUuid)) throw new DeployError("ENV_NOT_FOUND", "Ortam değişkeni bulunamadı");
+    return runtime.changeEnv(deployment, { unset: [envUuid] });
+  }
   try {
     const envs = await coolify.listResourceEnvs(
       deployment.coolify_resource_kind, deployment.coolify_app_uuid,
@@ -4583,6 +4697,9 @@ export async function setEnvBulk(userId, deploymentId, vars) {
   const saved = [];
   const skipped = [];
   let applyMode = "RESTART";
+  const viaEngine = isEngine(deployment);
+  const engineSet = {};
+  const previousEnvs = viaEngine ? await runtime.listEnvEntries(deployment) : await coolify.listResourceEnvs(deployment.coolify_resource_kind, deployment.coolify_app_uuid);
 
   for (const entry of vars) {
     const key = String(entry?.key ?? "").trim();
@@ -4599,6 +4716,12 @@ export async function setEnvBulk(userId, deploymentId, vars) {
       const previous=previousEnvs.find(env=>env.key===key&&!env.is_preview);
       const scope=environmentScope(key,entry.buildTime,previous,deployment.build_pack);
       if(scope.applyMode==="REBUILD")applyMode="REBUILD";
+      if (viaEngine) {
+        const { refused, ...engineEntry } = engineEnvValue(key, String(entry.value ?? ""), scope.options.is_buildtime);
+        if (refused) skipped.push({ key, reason: refused });
+        else engineSet[key] = engineEntry;
+        continue;
+      }
       // Değer sır olabilir; hata mesajına bile konmuyor.
       await coolify.setResourceEnv(
         deployment.coolify_resource_kind,
@@ -4612,6 +4735,11 @@ export async function setEnvBulk(userId, deploymentId, vars) {
       console.warn(`[deploy] ${key} yazılamadı: ${error.message}`);
       skipped.push({ key, reason: "WRITE_FAILED" });
     }
+  }
+
+  if (viaEngine && Object.keys(engineSet).length) {
+    await runtime.changeEnv(deployment, { set: engineSet });
+    saved.push(...Object.keys(engineSet));
   }
 
   return { saved: saved.length, skipped, applyMode:deployment.coolify_resource_kind==="SERVICE"?"REBUILD":applyMode };

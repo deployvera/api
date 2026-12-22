@@ -390,6 +390,7 @@ for (const scenario of [
   const actingChecks = [];
   let dbWrites = 0;
   const update = runInNewContext(`(${updateSource})`, {
+    isEngine: () => false,
     authenticatedResourceActor: () => "actual-actor",
     // Bulgu 8: gerçek işlemi yapan kullanıcı da (sahibe ek olarak) doğrulanır.
     assertActingUserRepositoryAccess: async (provider, owner, url) => { actingChecks.push([provider, owner, url]); },
