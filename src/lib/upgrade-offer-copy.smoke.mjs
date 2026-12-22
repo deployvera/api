@@ -18,6 +18,7 @@ for (const lang of OFFER_LANGS) {
           assert.doesNotMatch(all, /undefined|null|NaN|\[object/, `${lang}/${firstName}/${project}/${wall}/${recentBuilds}`);
           assert.ok(text.includes("discount=TM40HZD7AM"), "bağlantı indirim kodunu taşır");
           assert.ok(text.includes("TM40HZD7AM"), "kod metinde görünür");
+          assert.ok(text.includes("plan=container-basic"), "Studio planı");
           assert.ok(text.includes("→"), "fiyat satırı (eski → yeni)");
           assert.ok(text.includes("3.50") || text.includes("3,50") || text.includes("3.5"), `indirimli fiyat ${lang}`);
           assert.ok(text.includes("10"), "ilk 10 sınırı");
@@ -43,9 +44,11 @@ assert.equal(rendered, 5 * 2 * 2 * 3 * 3);
 // Duvar cümleleri: apps -> "one-app limit", resources -> memory and CPU, none -> hiçbiri (EN)
 const en = (wall, project = "my-shop") => upgradeOfferText(upgradeOfferCopy({ lang: "en", firstName: "Sam", project, recentBuilds: 9, wall, starter, offer, monthlyPrice: 7, panel }));
 assert.match(en("apps"), /one-app limit/);
+assert.match(en("apps"), /Studio removes that wall: 2 GB RAM, 1 CPU, 3 apps, your own domain, and automatic deploys on every git push\./);
 assert.match(en("resources"), /my-shop is pushing against the free plan's memory and CPU limits/);
 assert.match(en("resources", ""), /your app is pushing against/);
 assert.doesNotMatch(en("none"), /also noticed/);
+assert.match(en("none"), /Studio gives you 2 GB RAM/);
 assert.match(en("none"), /my-shop has been deployed 9 times in the last 30 days/);
 assert.match(en("none", ""), /you deployed 9 times/);
 assert.match(en("none"), /\$7\.00 → \$3\.50 a month/);
