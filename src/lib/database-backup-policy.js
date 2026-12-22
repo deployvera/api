@@ -8,6 +8,8 @@
 //  - Yerel dosyası silinen ama S3 kopyası yaşayan yürütmenin kaydı listede kalır (`local_storage_deleted`).
 //  - Yürütme kaydı API'de yalnız uuid, filename, size, created_at, message, status verir; yerel/S3 durumu verilmez.
 export const SUPPORTED_BACKUP_ENGINES = new Set(["POSTGRESQL", "MYSQL", "MONGODB"]);
+/** Motorda çalışan her veritabanı (Redis/Valkey dahil) yedeklenir; Coolify'da yalnız yukarıdakiler. */
+export const backupSupported = (row) => row?.runtime === "ENGINE" || SUPPORTED_BACKUP_ENGINES.has(String(row?.engine).toUpperCase());
 export const REDIS_NOT_BACKED_UP = "Redis is not backed up";
 
 /** Günlük zamanlama: her gün 03:MM; MM veritabanı uuid'inden türetilir (16+ yedeğin aynı dakikada disk yüklememesi için). */

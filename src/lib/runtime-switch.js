@@ -47,6 +47,9 @@ export async function provisionWorkload({ deployment, app, storages, tasks, envs
     await client.createWorkload(body);
   } catch (error) {
     if (error?.status !== 409) throw error;
+    // PATCH spec'i bütünüyle değiştirir; daha önce motordayken kurulmuş veritabanı bağları kopmasın.
+    const databases = (await client.getWorkload(body.id))?.spec?.databases;
+    await client.patchWorkload(body.id, patchBodyFrom(databases?.length ? { ...body, spec: { ...body.spec, databases } } : body));
   }
   const { vars, skipped } = envForEngine(envs);
   await client.putEnv(body.id, { ...vars, ...extras.vars });
@@ -55,6 +58,7 @@ export async function provisionWorkload({ deployment, app, storages, tasks, envs
 }
 
 /**
+ * deps: { enabled, findDeployment, getApplication, listStorages, listScheduledTasks, countManaged, listOwnDatabases?, listEnvs, setRuntime, client }
  * Dönüş: { runtime, workloadId, changed, envSkipped, clientIpHeaderOnly?, warnings?, volumes? }.
  */
 export async function switchRuntime({ ownerId, deploymentId, runtime, confirm, volumesCopied }, deps) {
@@ -87,7 +91,9 @@ export async function switchRuntime({ ownerId, deploymentId, runtime, confirm, v
 }
 
 /** Üretim bağımlılıkları (index.js ve deployments.js tarafından kullanılır). */
+export const defaultDeps = ({ findDeployment, getApplication, listStorages, listEnvs, listScheduledTasks = listApplicationScheduledTasks, countManaged, listOwnDatabases, setRuntime }) => ({
   enabled: () => engineRuntimeEnabled(),
+  findDeployment, getApplication, listStorages, listEnvs, listScheduledTasks, countManaged, listOwnDatabases, setRuntime,
   client: () => createEngineClient(),
 });
 export { workloadIdFor, EngineRuntimeError };

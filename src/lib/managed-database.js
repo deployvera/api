@@ -11,7 +11,15 @@ export const MANAGED_ENGINES = Object.freeze({
   MYSQL: { port: 3306, variable: "DATABASE_URL", providerProtocols: ["mysql:"] },
   // Redis'te kullanıcı adı yoktur; kimlik doğrulama ACL'in "default" kullanıcısıyla yalnız parolayla yapılır.
   REDIS: { port: 6379, variable: "REDIS_URL", providerProtocols: ["redis:"] },
+  // Yalnız kendi motorumuzda (runtime = ENGINE); protokol ve adres şeması Redis ile aynıdır.
+  VALKEY: { port: 6379, variable: "REDIS_URL", providerProtocols: ["redis:"] },
 });
+
+/** Veritabanının ağdaki adı: Coolify kaynağında `dv-<uuid>`, motorda iş yükü kimliğinin kendisi (o da `dv-` ile başlar). */
+export const managedDatabaseEndpoint = (row) => internalEndpoint(
+  row.runtime === "ENGINE" ? row.engine_workload_id.slice(3) : row.coolify_uuid,
+  (MANAGED_ENGINES[row.engine] ?? MANAGED_ENGINES.POSTGRESQL).port,
+);
 
 const MAX_PROVIDER_URI_LENGTH = 2_000;
 const REDIS_DEFAULT_USER = "default";
@@ -26,7 +34,9 @@ const REDIS_DATABASE_INDEX = "0";
 export function managedDatabaseUri({ row, password, providedUri }) {
   const meta = MANAGED_ENGINES[row.engine];
   if (!meta) throw new Error("Unsupported managed database engine");
+  const endpoint = managedDatabaseEndpoint(row);
   if (!endpoint) throw new Error("Managed database endpoint is not available");
+  const redis = meta.variable === "REDIS_URL";
 
   if (typeof providedUri === "string" && providedUri.length <= MAX_PROVIDER_URI_LENGTH && !/[\r\n]/.test(providedUri)) {
     try {
@@ -58,6 +68,7 @@ export function managedDatabaseUri({ row, password, providedUri }) {
     MYSQL: `mysql://${auth}@${hostPort}/${databaseName}`,
     MONGODB: `mongodb://${auth}@${hostPort}/${databaseName}?authSource=admin`,
     REDIS: `redis://${auth}@${hostPort}/${REDIS_DATABASE_INDEX}`,
+    VALKEY: `redis://${auth}@${hostPort}/${REDIS_DATABASE_INDEX}`,
   }[row.engine];
   return { uri, variable: meta.variable };
 }
@@ -85,6 +96,10 @@ export function databaseSessionTool(value) {
 export function managedAdminAccessProblem(row, engines) {
   if (row?.service_status !== "ACTIVE" || row?.service_payment_overdue) {
     return { code: "SERVICE_INACTIVE", message: "Hizmet etkin değil" };
+  }
+  if (row.runtime === "ENGINE") {
+    // Motordaki veritabanına yalnız bağlı uygulamalar ulaşır; yönetim araçları o ağda değildir.
+    return { code: "DATABASE_RUNTIME_UNSUPPORTED", message: "Tarayıcı araçları yeni altyapıdaki veritabanında kullanılamıyor" };
   }
   if (!engines.includes(row.engine)) {
     return { code: "DATABASE_ADMIN_UNSUPPORTED", message: "Bu yönetim aracı bu veritabanı türü için kullanılamaz" };

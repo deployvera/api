@@ -67,6 +67,7 @@ expectUri("satır sonu içeren adres reddedilir",
 let threw = false;
 try { managedDatabaseUri({ row: { ...base, engine: "REDIS" }, password: "" }); } catch { threw = true; }
 if (!threw) { console.error("✗ parolasız Redis adresi üretildi"); process.exit(1); }
+if (JSON.stringify(Object.keys(MANAGED_ENGINES)) !== JSON.stringify(["POSTGRESQL", "MONGODB", "MYSQL", "REDIS", "VALKEY"]) || MANAGED_ENGINES.REDIS.port !== 6379) {
   console.error("✗ yönetilen motor tablosu beklenen değerlerde değil");
   process.exit(1);
 }

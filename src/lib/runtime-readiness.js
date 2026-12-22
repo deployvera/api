@@ -157,6 +157,10 @@ export function envForEngine(list) {
 // ------------------------------------------------------------- engeller ---
 
 /** Noktasız uzun ad: Coolify kaynak kimliği ya da `dv-<uuid>` iç ağ adı; motorun ağından çözülmez. */
+const INTERNAL_ADDRESS = /(?:(?:@|\/\/)(?:dv-)?|^dv-)([a-z0-9]{20,})(?=[:/?]|$)/;
+/** Değişkenin gösterdiği iç kaynağın kimliği ya da null. Yalnız eşleştirmede kullanılır, iletiye girmez. */
+const internalTarget = ({ key, value }) => INTERNAL_ADDRESS.exec(String(value ?? ""))?.[1]
+  ?? (/HOST/i.test(key) && /^[a-z0-9]{24}$/.test(String(value ?? "")) ? String(value) : null);
 const liveEnvs = (envs) => (Array.isArray(envs) ? envs : []).filter((env) => env?.key && !env.is_preview);
 
 function sourceBlockers(deployment, app) {
@@ -223,10 +227,39 @@ function settingBlockers(deployment, app, tasks) {
 
 /**
  * Saf hazırlık denetimi. Yalnız bu geçişin KARŞILAMADIĞI durumlar engeldir.
+ * input: { deployment, app (Coolify kaydı), storages (Coolify kalıcı depolama), managed (bağlı yönetilen kaynak sayısı), tasks, envs, databases (değişkenlerin gösterdiği aynı sahibin veritabanları), volumesCopied }
  */
+// Motorun kabul ettiği ana sürümler (crates/contract/src/model.rs Database::check_version).
+const MOVABLE_MAJORS = { postgres: ["16", "18"], redis: ["7", "8"], valkey: ["9"] };
+/** Resmi imaj adı ve etiketinden { type, major }; başka imajda (postgis, pgvector...) ya da sürümsüz etikette null. */
+const imageVersion = (image) => {
+  const match = /^(?:(?:docker\.io\/)?library\/)?(postgres|redis|valkey\/valkey):(\d+)(?:[.-]|$)/.exec(String(image ?? "").split("@")[0]);
+  return match && { type: match[1].split("/")[0], major: match[2] };
+};
+/** databases: aynı sahibin veritabanları [{ coolify_uuid, name, engine, image }]. Adres ve değer yazılmaz. */
+function databaseNote(env, databases) {
+  const found = databases.find((database) => database.coolify_uuid === internalTarget(env));
+  if (!found) return null;
+  const version = imageVersion(found.image);
+  const movable = ["MYSQL", "MONGODB"].includes(found.engine) ? false
+    : version ? MOVABLE_MAJORS[version.type].includes(version.major) : null;
+  const verdict = movable === null ? "sürümü anlaşılamadı, elle bakılmalı" : movable ? "motora taşınabilir" : "motora taşınamaz (tür ya da ana sürüm desteklenmiyor)";
+  return { env: env.key, name: found.name, engine: found.engine, version: version?.major ?? null, movable, text: `${env.key}: "${found.name}" (${found.engine}${version ? ` ${version.major}` : ""}), ${verdict}` };
+}
+
+export function readinessBlockers({ deployment, app = {}, storages = [], managed = 0, tasks = [], envs = [], databases = [], volumesCopied = false }) {
   const out = sourceBlockers(deployment, app);
   if (managed > 0) out.push(finding("MANAGED_DATABASE_ATTACHED", "Bağlı yönetilen veritabanı olan projeler motorda henüz desteklenmiyor"));
   out.push(...storageBlockers(deployment, storages, volumesCopied), ...settingBlockers(deployment, app, tasks));
+  const internal = liveEnvs(envs).filter(internalTarget);
+  if (internal.length) {
+    const notes = internal.map((env) => databaseNote(env, databases)).filter(Boolean);
+    out.push({
+      ...finding("INTERNAL_NETWORK_ADDRESS", `Ortam değişkeni Coolify iç ağındaki bir adresi gösteriyor, motordan erişilemez: ${internal.map((env) => env.key).join(", ")}${
+        notes.length ? `. Aynı sahibin yönetilen veritabanı: ${notes.map((note) => note.text).join("; ")}` : ""}`),
+      ...(notes.length ? { databases: notes.map(({ text: _text, ...note }) => note) } : {}),
+    });
+  }
   if (app?.is_http_basic_auth_enabled === true) out.push(finding("PREVIEW_AUTH_ENABLED", "Önizleme parolası açık: parola geri okunamaz; kapatıp motorda yeniden ayarlanmalı"));
   if (TRANSITIONAL.has(deployment.status)) out.push(finding("BUILD_IN_PROGRESS", "Derleme sürerken geçiş yapılamaz"));
   return out;
@@ -296,6 +329,9 @@ export async function readReadinessInput(ownerId, deployment, deps) {
     deps.countManaged(ownerId, deployment.id),
     ...(isApplication ? [deps.getApplication(uuid), deps.listStorages(uuid), deps.listScheduledTasks(uuid), deps.listEnvs(uuid)] : []),
   ]);
+  const targets = [...new Set(liveEnvs(envs).map(internalTarget).filter(Boolean))];
+  const databases = targets.length && deps.listOwnDatabases ? await deps.listOwnDatabases(ownerId, deployment, targets) : [];
+  return { deployment, managed, app, storages, tasks, envs, databases };
 }
 
 /** Yanıttaki birim listesi (sır değildir): kopyalama adımının kaynak, hedef ve bağlama yolu. */

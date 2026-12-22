@@ -90,6 +90,11 @@ export function createEngineClient({ env = process.env, fetchImpl = fetch } = {}
     putTask: (id, name, body) => call("write", "PUT", path(id, `/tasks/${encodeURIComponent(name)}`), { body }),
     patchEnv: (id, change) => call("write", "PATCH", path(id, "/env"), { body: change }),
     putEnv: (id, vars) => call("write", "PUT", path(id, "/env"), { body: { vars } }),
+    // Yönetilen veritabanı yedekleri (engine crates/api/src/backups.rs); geri yükleme hep yeni bir iş yükü açar.
+    databaseBackups: (id) => call("read", "GET", path(id, "/backups")),
+    runDatabaseBackup: (id) => call("write", "POST", path(id, "/backups"), { body: {} }),
+    putDatabaseBackupSchedule: (id, schedule) => call("write", "PUT", path(id, "/backups/schedule"), { body: schedule }),
+    restoreDatabaseBackup: (id, backup, targetId) => call("write", "POST", path(id, `/backups/${backup}/restore`), { body: { id: targetId } }),
     logs: (id, tail) => call("logs", "GET", path(id, `/logs?tail=${Math.max(1, Math.min(2000, Math.trunc(Number(tail) || 200)))}`), { text: true }),
   };
 }

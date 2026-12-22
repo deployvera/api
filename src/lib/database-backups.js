@@ -4,6 +4,7 @@
 //    istemciden gelmez, yalnız bu veritabanının kendi yürütme listesinden seçilir.
 //  - Redis'in Coolify yedeği yoktur (StandaloneRedis::isBackupSolutionAvailable() === false); panel bunu açıkça söyler.
 import {
+  backupSupported, REDIS_NOT_BACKED_UP, backupConfig, publicPolicy, desiredScheduleBody, schedulePatch,
   classifyExecutions, backupHealth, backupPathFor, isDumpAll,
 } from "./database-backup-policy.js";
 
@@ -20,6 +21,7 @@ async function ownRow(userId, id, findOwn) {
 }
 async function owned(userId, id, findOwn) {
   const row = await ownRow(userId, id, findOwn);
+  if (!backupSupported(row)) throw fail("BACKUP_ENGINE_UNSUPPORTED", "Backups are not available for this engine");
   return row;
 }
 
@@ -56,8 +58,10 @@ async function loadState(row, deps) {
 export async function readDatabaseBackups(userId, id, deps) {
   const row = await ownRow(userId, id, deps.findOwn);
   const engine = String(row.engine).toUpperCase();
+  if (engine === "REDIS" && !backupSupported(row)) {
     return { engine, supported: false, reason: "redis_not_backed_up", message: REDIS_NOT_BACKED_UP, backups: [], schedules: [], executions: [], fetchedAt: new Date().toISOString() };
   }
+  if (!backupSupported(row)) throw fail("BACKUP_ENGINE_UNSUPPORTED", "Backups are not available for this engine");
   const { config, schedules, items, health } = await loadState(row, deps);
   return {
     engine,
@@ -79,6 +83,7 @@ export async function readDatabaseBackups(userId, id, deps) {
 export async function ensureDatabaseBackup(row, deps, { backupNow = false, dryRun = false } = {}) {
   const config = deps.config ?? backupConfig();
   if (!row?.coolify_uuid) throw fail("DATABASE_CONNECTION_PENDING", "Database is provisioning");
+  if (!backupSupported(row)) return { action: "unsupported", offsiteActive: false };
   const offsiteActive = Boolean(config.s3StorageUuid);
   const schedules = asList(await deps.listBackups(row.coolify_uuid));
   if (schedules.length === 0) {
@@ -126,6 +131,9 @@ export function restoreRequestTicket(row, backupId, note) {
     `Veritabanı: ${row.name ?? row.id} (${row.engine})`,
     `Yedek: ${String(backupId).slice(0, 64)}`,
     note ? `Not: ${String(note).slice(0, 1000)}` : "",
+    row.runtime === "ENGINE"
+      ? "Geri yükleme yeni bir veritabanı açar; mevcut veritabanına dokunulmaz."
+      : "Geri yükleme mevcut verinin üzerine yazar; işlemden önce güncel yedek alınır.",
   ].filter(Boolean).join("\n");
   return { department: "TECHNICAL", priority: "HIGH", subject: `Yedekten geri yükleme: ${row.name ?? row.engine}`, message: body, serviceId: row.service_id ?? null };
 }

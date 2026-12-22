@@ -23,6 +23,9 @@ async function defaultDeps() {
     getResource: coolify.getResource,
     stopResource: coolify.stopResource,
     stopEngine: runtime.stopWorkloadByCoolifyUuid,
+    // Motordaki veritabanının Coolify kimliği yoktur, yukarıdaki listede çıkmaz (db/265).
+    listEngineDatabases: (userId) => sql`SELECT * FROM suspended_engine_databases(${userId ?? null}::uuid)`,
+    stopEngineDatabase: runtime.stopWorkload,
     markStopped: async (row) => {
       if (row.resource_kind === "DATABASE") {
         await withUser(row.owner_id, (tx) => tx`UPDATE managed_databases SET status = 'STOPPED', updated_at = NOW() WHERE id = ${row.resource_id} AND status <> 'STOPPED'`);
@@ -43,10 +46,28 @@ export async function sweepSuspendedAccountResources({ userId = null } = {}, inj
   const logger = deps.logger ?? console;
   const rows = await deps.list(userId);
   const result = { checked: 0, running: 0, stopped: 0, failed: [], unavailable: 0 };
+  const sweepEngine = async (row, stop) => {
+    try {
+      if (await stop()) {
+        result.running += 1;
+        result.stopped += 1;
+        await deps.markStopped(row).catch((error) => logger.warn(`[suspension-sweep] kayıt güncellenemedi (${String(row.resource_id).slice(0, 8)}): ${error?.message ?? error}`));
+        logger.warn(`[suspension-sweep] askıdaki hesabın motor iş yükü durduruldu: account=${String(row.account_id).slice(0, 8)} id=${String(row.resource_id).slice(0, 8)}`);
+      }
+    } catch (error) {
+      result.failed.push({ kind: row.resource_kind, id: row.resource_id, reason: String(error?.message ?? error).slice(0, 80) });
+      logger.error(`[suspension-sweep] OPS UYARISI askıdaki hesabın motor iş yükü durdurulamadı: account=${String(row.account_id).slice(0, 8)} id=${String(row.resource_id).slice(0, 8)}`);
+    }
+  };
+  for (const row of (await deps.listEngineDatabases?.(userId)) ?? []) {
+    result.checked += 1;
+    await sweepEngine(row, () => deps.stopEngineDatabase(row));
+  }
   for (const row of rows) {
     if (!row?.coolify_uuid) continue;
     result.checked += 1;
     // Motordaki iş yükü Coolify durumundan bağımsız çalışır; ayrıca denetlenir.
+    if (row.resource_kind !== "DATABASE" && deps.stopEngine) await sweepEngine(row, () => deps.stopEngine(row.coolify_uuid));
     let status;
     try {
       const resource = await deps.getResource(row.resource_kind, row.coolify_uuid);

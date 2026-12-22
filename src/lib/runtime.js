@@ -19,6 +19,8 @@ import {
 } from "./engine-runtime.js";
 import { engineGitSource } from "./git-read-token.js";
 
+let client = null; // yalnız testin verdiği; holder() bayrağı kapalı bir istemciyi devralmasın diye varsayılan burada saklanmaz
+export const engine = () => client ?? createEngineClient();
 /** Testler için: sahte fetch'li istemci enjekte eder (null = varsayılana dön). */
 export const __setEngineClient = (value) => { client = value; };
 let gitSource = engineGitSource;
@@ -139,6 +141,7 @@ export async function cancelBuild(deployment, buildId) {
 // ------------------------------------------- silme / askı / arşiv ---
 // Satır COOLIFY'a dönmüş ya da bayrak kapatılmış olsa da motordaki iş yükü durdurulabilmeli ve silinebilmeli,
 // bu yüzden bu yol ENGINE_RUNTIME_ENABLED'a bakmaz (adres ve belirteç yine şarttır).
+export const holder = () => client ?? createEngineClient({ env: { ...process.env, ENGINE_RUNTIME_ENABLED: "true" } });
 /** 404 = zaten yok = iş tamam. */
 const gone = (error) => { if (error?.status !== 404) throw error; return null; };
 
