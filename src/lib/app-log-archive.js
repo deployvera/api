@@ -1,6 +1,7 @@
 // Kalıcı uygulama logları: gün listesi ve gün içeriği (docs/ops/app-logs.md).
 // shortcut: uuid değiştiren (kaynak göçü) projede eski uuid'nin logları listelenmez; satır geçmişi tutmuyor.
 import {brokerRequest,WorkspaceError} from './broker-client.js';
+import {redactLogLineKeepingColors} from './build-log-sanitizer.js';
 
 const DAY=/^\d{4}-\d\d-\d\d$/;
 const CURSOR=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}:\d{1,6}:\d{1,12}$/;
@@ -36,5 +37,6 @@ export function registerLogArchiveRoutes(router,{guards,findDeployment,resourceU
     if(!validDay(day)||(cursor!==undefined&&(typeof cursor!=='string'||!CURSOR.test(cursor))))return invalid(res);
     if(!target)return res.json({status:'ok',day,lines:[],cursor:null});
     const result=await request('/app-logs',{action:'read',...target,day,cursor},90_000);
+    res.json({status:'ok',day,cursor:result.cursor,lines:result.lines.map((line)=>({...line,text:redactLogLineKeepingColors(line.text)}))});
   }));
 }
