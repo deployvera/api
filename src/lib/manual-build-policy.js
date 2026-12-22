@@ -16,6 +16,13 @@ export function makeManualBuildPolicy({ redis, getBuild, isAdmin }) {
    if (previous) {
     let held; try { held = JSON.parse(previous); } catch { unavailable = true; continue; }
     if (!held.build) continue;
+    let build;
+    try { build = await getBuild(held.build); }
+    catch (error) {
+     // 404: proje silinince Coolify derleme kaydını da siler; olmayan derleme sürüyor olamaz, yer boşalır.
+     if (error?.status !== 404) { unavailable = true; continue; }
+     build = { status: 'cancelled' };
+    }
     if (!terminal.has(String(build?.status).toLowerCase())) continue;
     await redis.eval(compareDelete, { keys: [candidate], arguments: [previous] });
    }
