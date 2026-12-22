@@ -122,6 +122,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
   assert.deepEqual(writes(), ["PATCH /env"]);
   assert.deepEqual(plain(state.env), [{ key: "A", scope: "runtime" }, { key: "B", scope: "both" }, { key: "GIT_TOKEN", scope: "runtime" }]);
 
+  for (const key of ["USER", "LD_PRELOAD", "GIT_TOKEN"]) assert.equal(engineLib.engineEnvValue(key, "x", true).scope, "runtime", key);
   reset();
   await env.setEnvVar("u", "d1", "C", "yeni");
   assert.deepEqual(plain(lastBody("PATCH")), { set: { C: { value: "yeni", scope: "runtime" } }, unset: [] });

@@ -3,6 +3,7 @@
  * Kural: motora taşınmayan her ayar ya engel (blockers) ya uyarı (warnings) olur; sessizce düşen ayar kalmaz.
  * İletilere komut, ortam değeri ya da etiket değeri yazılmaz; yalnız ad ve kod. Motor sınırları: engine crates/contract/src/{model,cron,tasks}.rs.
  */
+import { workloadIdFor, strategyFor, hostsFromUrls, RESERVED_BUILD_KEY } from "./engine-runtime.js";
 import { mergeDockerRunOptions } from "./coolify.js";
 import { customDomainUrls } from "./custom-domains.js";
 import { BUILD_LIMIT_ENV_KEYS } from "./deployment-resources.js";
