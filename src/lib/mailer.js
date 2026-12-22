@@ -2256,6 +2256,7 @@ export function runtimeProcessSuspicionTemplate({ name, lang = "en", deploymentN
     : "en";
   const safeApp = String(deploymentName || { tr: "Uygulama", en: "Application", de: "Anwendung", fr: "Application", zh: "应用" }[normalizedLang]).slice(0, 120);
   const safeRule = String(rule || "RUNTIME_POLICY").slice(0, 80);
+  const supportUrl = `${PANEL}/clientarea/support?new=1`;
   const copy = {
     tr: {
       subject: `Güvenlik uyarısı: ${safeApp} geçici olarak durduruldu`,
