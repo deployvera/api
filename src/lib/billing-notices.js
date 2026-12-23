@@ -94,6 +94,8 @@ export async function deliverOwnerBillingEvents({
     let outcome = "FAILED";
     try {
       const [ctx] = await db`SELECT * FROM billing_notice_context(${row.out_invoice_id}::uuid)`;
+      // Gönderim anında yeniden doğrula: durum bu arada değiştiyse (ör. ödendi, iptal edildi) eski olay gönderilmez. 0 tutarlı fatura hiç bildirilmez.
+      const stale = !ctx || Number(ctx.total) === 0
         || (row.out_notice === "OWNER_PAID" && ctx.status !== "PAID")
         || (row.out_notice === "OWNER_FAILED" && ctx.status !== "UNPAID");
       if (stale) {

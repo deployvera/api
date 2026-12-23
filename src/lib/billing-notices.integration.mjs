@@ -153,11 +153,23 @@ try {
       assert.equal(paidOf(id)[0].ctx.provider_label, label, `${name}: sağlayıcı etiketi`);
       assert.ok(paidOf(id)[0].ctx.number && paidOf(id)[0].ctx.email, `${name}: fatura no + müşteri`);
     }
+    assert.equal(sink.forInvoice(freeInv.id).length, 0, "0 tutarlı fatura sahibe hiç bildirilmez");
+    // Testte SMTP yok: şablona kadar gelen her gönderim denemesi "(gönderilmedi)" satırı yazar.
+    const attempts = async (u, invoice) => {
+      const original = console.log, lines = [];
+      console.log = (...args) => lines.push(args.join(" "));
+      try { await notifyInvoice(u.email, await findInvoice(u.id, invoice.id), { paid: true }); } finally { console.log = original; }
+      return lines.filter((line) => line.includes("(gönderilmedi)")).length;
+    };
+    assert.equal(await attempts(freeUser, freeInv), 0, "0 tutarlı fatura müşteriye e-posta üretmez");
+    assert.equal(await attempts(customer, inv), 1, "tutarı olan fatura müşteriye gider");
     assert.equal(paidOf(sbInv.id)[0].ctx.is_sandbox, true, "sandbox ödemesi is_sandbox işaretli ([TEST] öneki için)");
     assert.equal(paidOf(inv.id)[0].ctx.is_sandbox, false);
     assert.equal(paidOf(pdInv.id)[0].ctx.discount_kind, "FOUNDER", "webhook indirim türünü yazdı");
     assert.equal(paidOf(pdInv.id)[0].ctx.billing_kind, "INITIAL");
     await sweep(sink);
+    for (const id of [inv.id, ibanInv.id, iyzInv.id, pdInv.id, sbInv.id]) assert.equal(paidOf(id).length, 1, "ikinci süpürmede yinelenmez");
+    ok("owner mail: paid via Paddle (SQL + webhook + replay), admin IBAN approval, iyzico-style path and sandbox: exactly one each; zero-total invoice: none");
 
     // ---------------------------------------------------------------- 2) Gerçek [TEST] önekli şablonla uçtan uca (gönderici yerine şablon)
     const mailer = await import("./mailer.js");
