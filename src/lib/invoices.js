@@ -453,7 +453,9 @@ export async function completeIyzicoCheckout(token, { ip } = {}) {
   return { succeeded, review, invoice, attempt: result };
 }
 
+/** Fatura ve ödeme bildirimleri. Gönderim hatası akışı durdurmuyor. 0 tutarlı faturada para hareketi yok: ne müşteriye ne sahibe e-posta gider. */
 export async function notifyInvoice(email, invoice, { paid = false, lang, theme } = {}) {
+  if (invoice && Number(invoice.total) === 0) return;
   const send = paid ? sendPaymentMail : sendInvoiceMail;
   await send({ to: email, invoice, lang, theme }).catch((error) => {
     console.warn(`[mail] fatura bildirimi gönderilemedi: ${error.message}`);
