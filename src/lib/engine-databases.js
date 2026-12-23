@@ -8,6 +8,7 @@
  * - Motor dış kopya tutmaz; müşteriye yalnız motordaki son N yedek söylenir.
  */
 import { backupConfig } from "./database-backup-policy.js";
+import { buildIdOf, enginePoolSpec, engineRuntimeEnabled, mapEngineStatus, memoryMb, releaseIdOf } from "./engine-runtime.js";
 import { engine, holder, stopWorkload } from "./runtime.js";
 
 /** Yeni ENGINE veritabanının motordaki türü ve sürümü. */
@@ -27,14 +28,26 @@ const notOurs = (error) => { throw error?.status === 409 ? Object.assign(error, 
 
 // ---------------------------------------------------------------- yaşam ---
 
+/** İş yükünü kurar ve ilk sürümü kuyruğa alır. Parola yalnız istek gövdesindedir; motor onu geri vermez. `slice`: hizmetin ortak kaynak havuzu. */
+export async function createEngineDatabase(row, password, slice = null) {
   await engine().createWorkload({
     id: row.engine_workload_id, password, replicas: 0,
     spec: {
       database: NEW_DATABASE[row.engine],
+      // Havuz yalnız ENGINE_RESOURCE_POOLS_ENABLED açıkken ve hizmet havuza alınmışsa uygulanır; veritabanının kendi sınırı her durumda dardır.
+      ...enginePoolSpec(slice),
       limits: { memory_mb: memoryMb(process.env.MANAGED_DATABASE_MEMORY_LIMIT) ?? 512, cpus: Number(process.env.MANAGED_DATABASE_CPU_LIMIT) || 0.5 },
     },
   }).catch(notOurs);
   await engine().deploy(row.engine_workload_id);
+}
+
+/** Hizmetin havuzu değişince veritabanı da aynı havuzu gösterir; sonraki yeniden başlatmada geçerli olur. */
+export async function syncEngineDatabasePool(row, slice) {
+  const { spec } = await engine().getWorkload(row.engine_workload_id);
+  const { cgroup_parent: current, ...kept } = spec;
+  const wanted = enginePoolSpec(slice);
+  if (current !== wanted.cgroup_parent) await engine().patchWorkload(row.engine_workload_id, { spec: { ...kept, ...wanted } });
 }
 
 export async function controlEngineDatabase(row, action) {

@@ -16,6 +16,7 @@
 import * as coolify from "./coolify.js";
 import {
   createEngineClient, engineRuntimeEnabled, workloadIdFor, buildIdOf, releaseIdOf, EngineRuntimeError,
+  releaseToRawBuild, rawBuildsFrom, hostsFromUrls, memoryMb, engineClientIpMode, enginePoolSpec, strategyFor, edgeForHosts, coolifyShapeOf, relPath,
 } from "./engine-runtime.js";
 import { engineGitSource } from "./git-read-token.js";
 
@@ -362,9 +363,12 @@ export async function applyClientIpMode(deployment, mode) {
   return engine().patchWorkload(wid(deployment), { spec: { ...(current?.spec ?? {}), client_ip_mode: engineClientIpMode(mode) } });
 }
 
+/** Plan payı değişince: COOLIFY aynen; ENGINE spec.limits (+ derleme sınırı, ortak kaynak havuzu) eşitlenir (PATCH spec'i bütünüyle değiştirir, o yüzden mevcut spec okunur). */
 export async function applyResourceLimits(deployment, share) {
   if (!isEngine(deployment)) return coolify.setApplicationResourceLimits(deployment.coolify_app_uuid, share);
   const current = await engine().getWorkload(wid(deployment));
+  const { cgroup_parent: _pool, ...kept } = current?.spec ?? {};
+  const spec = { ...kept, ...enginePoolSpec(share.cgroupParent), limits: { memory_mb: share.memoryMb, cpus: Number(share.cpus) } };
   const buildMemory = memoryMb(share.buildLimits?.memory);
   const buildCpus = Number(share.buildLimits?.cpus);
   if (buildMemory || buildCpus > 0) spec.build = { ...(buildMemory ? { memory_mb: buildMemory } : {}), ...(buildCpus > 0 ? { cpus: buildCpus } : {}) };

@@ -14,6 +14,7 @@ import {
 } from "./engine-runtime.js";
 import { engineGitSource } from "./git-read-token.js";
 import { listApplicationScheduledTasks } from "./coolify.js";
+import { buildLimitsForService, servicePoolSlice } from "./deployment-resources.js";
 import { domainUrlsOf, engineExtras, envForEngine, readReadinessInput, readinessBlockers, readinessWarnings, volumeView } from "./runtime-readiness.js";
 
 export class RuntimeSwitchError extends Error {
@@ -42,6 +43,7 @@ export async function provisionWorkload({ deployment, app, storages, tasks, envs
     ...extras.body,
     domainUrls: domainUrlsOf(deployment), withHosts: false, gitUrl: source.url,
     buildLimits: buildLimitsForService({ plan_id: deployment.plan_id }),
+    cgroupParent: servicePoolSlice(deployment.service_id, deployment.service_resource_pool_state),
   });
   try {
     await client.createWorkload(body);

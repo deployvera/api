@@ -29,6 +29,8 @@ import { commitSourceError } from "./commit-status-error.js";
 import * as coolify from "./coolify.js";
 import * as runtime from "./runtime.js";
 import { isEngine, runtimeOf } from "./runtime.js";
+import { syncEngineDatabasePool } from "./engine-databases.js";
+import { engineRuntimeEnabled, mapEngineStatus, rawBuildsFrom, isEngineBuildId, releaseIdOf, buildIdOf, engineEnvValue } from "./engine-runtime.js";
 import { switchRuntime, defaultDeps as runtimeSwitchDeps } from "./runtime-switch.js";
 import { makeReadinessReport } from "./runtime-readiness.js";
 import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from "./source-location.js";
@@ -486,6 +488,15 @@ async function applyServiceResourceShare(userId, service, deploymentCount) {
           updated_at = NOW()
       WHERE id = ${row.id}
     `);
+  }
+  if (engineRuntimeEnabled()) {
+    const databases = await withUser(userId, (tx) => tx`
+      SELECT id, engine_workload_id FROM managed_databases WHERE service_id = ${service.id} AND runtime = 'ENGINE'
+    `);
+    for (const row of databases) {
+      await syncEngineDatabasePool(row, share.cgroupParent)
+        .catch((error) => console.warn(`[database] kaynak havuzu motora yazılamadı (${row.id}): ${error.message}`));
+    }
   }
   return share;
 }

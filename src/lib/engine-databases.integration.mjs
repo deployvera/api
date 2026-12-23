@@ -216,6 +216,28 @@ try {
   const tour = await db.reconcileManagedDatabaseBackups({ alert: async (item) => alerts.push(item.code) });
   assert.ok(tour.checked >= 3 && tour.created >= 1, JSON.stringify(tour)); assert.ok(schedules.has(wid));
 
+  // Hizmet kaynak havuzundaysa uygulaması ve bütün veritabanları aynı slice'ı gösterir; bayrak kapanınca alan kalkar.
+  {
+    const { reconcileServiceResources } = await import("./deployments.js");
+    const { serviceCgroupParent } = await import("./deployment-resources.js");
+    const mine = (await owner`SELECT engine_workload_id AS id FROM managed_databases WHERE service_id = ${svc} AND runtime = 'ENGINE'`)
+      .map((item) => item.id).filter((id) => workloads.has(id)).concat(shop.wid);
+    assert.ok(mine.length >= 3);
+    const before = coolifyCalls; coolifyAllowed = true; // hizmette bir de Coolify uygulaması var
+    const pools = () => [...new Set(mine.map((id) => workloads.get(id).spec.cgroup_parent))];
+    Object.assign(process.env, { SERVICE_RESOURCE_POOLS_ENABLED: "true", COOLIFY_CGROUP_PARENT_SUPPORTED: "true", ENGINE_RESOURCE_POOLS_ENABLED: "true" });
+    await owner`UPDATE services SET resource_pool_state = 'ACTIVE', resource_pool_activated_at = NOW() WHERE id = ${svc}`;
+    await reconcileServiceResources(user, svc);
+    assert.deepEqual(pools(), [serviceCgroupParent(svc)]);
+    assert.equal(workloads.get(wid).spec.limits.memory_mb, 512, "veritabanının kendi sınırı kalır");
+    process.env.ENGINE_RESOURCE_POOLS_ENABLED = "false";
+    await reconcileServiceResources(user, svc);
+    assert.deepEqual(pools(), [undefined]);
+    await owner`UPDATE services SET resource_pool_state = 'DISABLED', resource_pool_activated_at = NULL WHERE id = ${svc}`;
+    for (const key of ["SERVICE_RESOURCE_POOLS_ENABLED", "COOLIFY_CGROUP_PARENT_SUPPORTED", "ENGINE_RESOURCE_POOLS_ENABLED"]) delete process.env[key];
+    coolifyAllowed = false; coolifyCalls = before;
+  }
+
   // Motor hatası kodla yüzeye çıkar; satır silinmez.
   await links.unlinkManagedDatabase(user, created.id, shop.id);
   assert.deepEqual(workloads.get(shop.wid).spec.databases, []);

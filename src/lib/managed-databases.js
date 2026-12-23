@@ -27,6 +27,7 @@ import {
 } from "./database-admin-session.js";
 import {
   deploymentResourceShare,
+  servicePoolSlice,
   serviceResourcePoolMutationsBlocked,
 } from "./deployment-resources.js";
 import { workloadIdFor } from "./engine-runtime.js";
@@ -306,6 +307,8 @@ async function openOnEngine(userId, serviceId, { name, engine, encryptedPassword
   return { row, result };
 }
 
+const createOnEngine = async (userId, service, { password, ...values }) =>
+  (await openOnEngine(userId, service.id, values, (row) => createEngineDatabase(row, password, servicePoolSlice(service.id, service.resource_pool_state)))).row;
 
 export async function createManagedDatabase(userId, serviceId, input = {}) {
   let service = await findService(userId, serviceId);
@@ -356,6 +359,7 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
     }
     if (onEngine) {
       if (!engineSupportsDatabase(engine)) throw engineUnsupported("Bu veritabanı türü yeni altyapıda henüz yok");
+      return publicRow(await createOnEngine(userId, service, { name, engine, password, encryptedPassword }));
     }
     const reservation = await reserveDatabase(userId, serviceId, { name, engine, databaseName, username, encryptedPassword });
 

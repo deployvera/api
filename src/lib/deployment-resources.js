@@ -42,6 +42,10 @@ export function serviceCgroupParent(serviceId) {
   return `deployvera-dv${String(serviceId).replaceAll("-", "").toLowerCase()}.slice`;
 }
 
+const POOL_ATTACHED_STATES = ["READY", "ATTACHING", "ACTIVE", "ERROR"];
+/** Hizmetin ortak kaynak havuzu (host'taki systemd slice); hizmet havuza alınmamışsa null. */
+export const servicePoolSlice = (serviceId, poolState) => (POOL_ATTACHED_STATES.includes(poolState) ? serviceCgroupParent(serviceId) : null);
+
 export function serviceResourcePoolActive(service, env = process.env) {
   if (env.SERVICE_RESOURCE_POOLS_ENABLED !== "true") return false;
   if (env.COOLIFY_CGROUP_PARENT_SUPPORTED !== "true") return false;
@@ -91,6 +95,7 @@ export function deploymentResourceShare(
   const pooled = forcePool || serviceResourcePoolActive(service);
   // Maintenance removes burst rights, never the parent assignment. Otherwise
   // the periodic share reconciler erases --cgroup-parent and recovery loops.
+  const parentRequired = POOL_ATTACHED_STATES.includes(service.resource_pool_state);
   const attachParent = pooled || parentRequired;
   if (parentRequired && !forcePool && (process.env.SERVICE_RESOURCE_POOLS_ENABLED !== "true" ||
       process.env.COOLIFY_CGROUP_PARENT_SUPPORTED !== "true")) {
