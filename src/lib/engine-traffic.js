@@ -6,6 +6,8 @@
 import { engineGate, parseUuids } from "./engine-owner-lookup.js";
 
 export const ALLOWED_DAYS = [1, 7, 30];
+// Bütün ülke kodları sığar; sınır yalnız bozuk bir satırın yanıtı şişirmesine karşı.
+const MAX_COUNTRIES = 250;
 
 /** days yoksa 1; 1|7|30 dışı (ya da tam sayı olmayan) null. */
 export function parseDays(value) {
@@ -25,6 +27,7 @@ export function shapeTraffic(rows, days) {
   let totals = { requests: 0, unique_ips: 0, countries: [] };
   for (const row of rows) {
     if (row?.scope === "total") {
+      totals = { requests: num(row.requests), unique_ips: num(row.unique_ips), countries: topCountries(row.countries, MAX_COUNTRIES) };
       continue;
     }
     if (!row?.app_uuid || num(row.requests) <= 0) continue;
@@ -34,6 +37,7 @@ export function shapeTraffic(rows, days) {
       avg_ms: Math.round(num(row.duration_ms) / requests),
       unique_ips: num(row.unique_ips),
       last_request_at: row.last_at ? new Date(row.last_at).toISOString() : null,
+      countries: topCountries(row.countries, MAX_COUNTRIES),
     };
   }
   return { days, traffic, totals };

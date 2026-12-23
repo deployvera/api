@@ -53,6 +53,9 @@ assert.deepEqual(Object.keys(r.body.traffic), [A]);
 const t = r.body.traffic[A];
 assert.deepEqual([t.requests, t.s2xx, t.s3xx, t.s4xx, t.s5xx, t.avg_ms, t.unique_ips], [200, 150, 20, 25, 5, 50, 12]);
 assert.equal(t.last_request_at, "2026-12-21T10:00:00.000Z");
+assert.equal(t.countries.length, 8); assert.equal(t.countries[0].code, "C7");
+assert.equal(r.body.totals.countries.length, 14); assert.equal(r.body.totals.requests, 200); assert.equal(r.body.totals.unique_ips, 12);
+ok("biçim, avg_ms, ISO tarih, uuid trafiksizse yok, bütün ülkeler");
 assert.equal(JSON.stringify(r.body).match(/\b\d+\.\d+\.\d+\.\d+\b/), null);
 
 const empty = shapeTraffic([{ scope: "total", requests: 0, unique_ips: 0, countries: [] }], 1);
@@ -62,5 +65,7 @@ assert.equal(shapeTraffic([{ scope: "app", app_uuid: A, requests: 3, duration_ms
 ok("boş sonuç");
 assert.equal((await call({ fail: true })).status, 500); ok("sorgu hatası -> 500");
 
+const sqlText = readFileSync(new URL("../../db/266_engine_traffic_all_countries.sql", import.meta.url), "utf8");
 assert.match(sqlText, /ADMIN_SERVER_ONLY/); assert.match(sqlText, /GRANT EXECUTE ON FUNCTION engine_traffic_summary\(text\[\], integer\) TO hosting_app/);
 assert.doesNotMatch(sqlText.replace(/--.*$/gm, ""), /RETURN QUERY[\s\S]*\bg\.(city|isp|org|region)\b/);
+ok("migration 266 şekli (sunucu bağlamı, yetki, IP/şehir/ISS dönmez)");
