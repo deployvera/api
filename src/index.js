@@ -293,6 +293,7 @@ import {
   dumpManagedDatabase,
   restoreManagedDatabase,
 } from "./lib/managed-databases.js";
+import { linkManagedDatabase, managedDatabaseLinks, unlinkManagedDatabase } from "./lib/managed-database-links.js";
 import { databaseAdminBase } from "./lib/db-admin-url.js";
 import { databaseSessionTool } from "./lib/managed-database.js";
 
@@ -2127,92 +2128,62 @@ router.get("/sessions", requireAuth, async (req, res) => {
     const sessions = await listSessions(req.user.id);
     res.json({ status: "ok", sessions });
   } catch (error) {
-    res.status(500).json({ status: "Error listing sessions", error: error.message });
   }
 });
 
-router.get("/login-events", requireAuth, async (req, res) => {
   try {
-    res.json({ status: "ok", events: await listLoginEvents(req.user.id, 25) });
   } catch (error) {
-    console.error("[auth] giriş geçmişi okunamadı", error);
-    res.status(500).json({ status: "Error", code: "LOGIN_EVENTS_UNAVAILABLE" });
   }
 });
 
-/** Bir cihazı uzaktan düşürür. */
-router.delete("/sessions/:id", requireAuth, async (req, res) => {
   try {
-    const revoked = await revokeSessionById(req.user.id, req.params.id);
-    if (!revoked) {
-      return res.status(404).json({ status: "Session not found", code: "SESSION_NOT_FOUND" });
-    }
-    res.json({ status: "ok" });
   } catch (error) {
-    res.status(500).json({ status: "Error revoking session", error: error.message });
   }
 });
 
-/**
- * Oturumu başlatıp yanıtı kurar. Giriş üç ayrı yerden bitebiliyor
- * (doğrudan, 2FA sonrası, zorunlu şifre değişikliği sonrası); üçünde de
- * aynı işi yapmak yerine tek yerde.
- */
-async function completeLogin(req, res, account, remember) {
-  // Tek giriş noktası: /login, /login/mfa ve /login/change-password
-  // buraya düşüyor — üçü için de ayrı ayrı loglamaya gerek kalmıyor.
-  const device = deviceInfoFrom(req);
-  void logLogin(account.id, account.email, { success: true, ...device })
-    .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
 
-  const { token, expiresInSeconds } = issueToken(account);
-  recordServerJourney(account.id, "sign_in");
-  const remembered = Boolean(remember);
-  const session = await startSession(account.id, { remembered, ...device });
-  setRefreshCookie(res, session.token, { remembered, ttlSeconds: session.ttlSeconds });
-
-  // Bildirim SMTP arızasında girişi bloke etmez. Yalnız gerçek başarılı
-  // girişte çalışır; refresh-token yenilemeleri yeni e-posta üretmez.
-  void sendLoginAlertMail({
-    to: account.email,
-    name: [account.name, account.surname].filter(Boolean).join(" ") || null,
-    signedInAt: new Date(),
-    ...device,
-    lang: req.body.lang,
-    theme: req.body.theme,
-  }).catch((error) => {
-    console.warn(`[mail] giriş uyarısı gönderilemedi: ${error.message}`);
-  });
-
-  const policy = await passwordPolicy(account.id);
-
-  return res.json({
-    status: "Login successful",
-    token,
-    expiresInSeconds,
-    remembered,
-    // Süre dolmak üzereyse panel uyarı gösterir.
-    passwordDaysLeft: policy.daysLeft,
-    user: publicUser(account),
-  });
-}
-
-// --------------------------------------------- iki adımlı doğrulama ---
-
-const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, keyFrom: clientIp });
-const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
-
-/** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
-router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mfaChallengeLimiter, reqBody(["challengeToken", "code"]), async (req, res) => {
   try {
     }
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+  try {
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
 
 
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
+  } catch (error) {
+  }
+});
+
+  try {
     }
-
-      });
-    }
-
   } catch (error) {
   }
 });
@@ -2222,46 +2193,6 @@ router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mf
   }
 });
 
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-
-  try {
-
-
-  } catch (error) {
-    }
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-});
 
 
 router.post(
@@ -3338,6 +3269,22 @@ router.post(
   },
 );
 
+/** Motordaki veritabanını motordaki projeye bağlama; bağ değişkeni projenin sonraki dağıtımında ya da yeniden başlatmasında gelir. */
+router.get("/managed-databases/:id/links", requireAuth, async (req, res) => {
+  try { res.json({ status: "ok", links: await managedDatabaseLinks(resourceUserId(req), req.params.id) }); }
+  catch (error) { managedDatabaseErrorResponse(res, error); }
+});
+router.post("/managed-databases/:id/links", requireAuth, requirePrivilegedAccountUnlock, managedDatabaseMutationLimiter,
+  reqBody(["deploymentId"]), async (req, res) => {
+    try { res.status(201).json({ status: "ok", link: await linkManagedDatabase(resourceUserId(req), req.params.id, req.body) }); }
+    catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+router.delete("/managed-databases/:id/links/:deploymentId", requireAuth, requirePrivilegedAccountUnlock, managedDatabaseMutationLimiter,
+  async (req, res) => {
+    try { res.json({ status: "ok", link: await unlinkManagedDatabase(resourceUserId(req), req.params.id, req.params.deploymentId) }); }
+    catch (error) { managedDatabaseErrorResponse(res, error); }
+  });
+
 for (const action of ["start", "stop", "restart"]) {
   router.post(
     `/managed-databases/:id/${action}`,
@@ -3582,12 +3529,25 @@ function managedDatabaseErrorResponse(res, error) {
     const status = error.code === "DUMP_TOO_LARGE" || error.code === "RESTORE_TOO_LARGE"
       ? 413
       : error.code === "DATABASE_NOT_FOUND" || error.code === "SERVICE_NOT_FOUND" || error.code === "BACKUP_NOT_FOUND" || error.code === "RESTORE_NOT_FOUND"
+        || error.code === "DEPLOYMENT_NOT_FOUND" || error.code === "DATABASE_LINK_NOT_FOUND"
       ? 404
       : ["DATABASE_QUOTA_EXCEEDED", "DATABASE_NAME_TAKEN", "BACKUP_ALREADY_ENABLED", "RESTORE_IN_PROGRESS", "DATABASE_NOT_RUNNING", "BACKUP_ALREADY_RUNNING",
+        "BACKUP_NOT_RESTORABLE", "PRE_RESTORE_SNAPSHOT_FAILED", "PRE_RESTORE_SNAPSHOT_TIMEOUT", "PRE_RESTORE_SNAPSHOT_WOULD_EVICT",
+        "DATABASE_RUNTIME_UNSUPPORTED", "DATABASE_PASSWORD_UNAVAILABLE", "DATABASE_LINKED", "DATABASE_LINK_ENGINE_ONLY", "DATABASE_LINK_APP_NOT_ON_ENGINE",
+        "DATABASE_LINK_SERVICE_MISMATCH", "DATABASE_LINK_EXISTS", "DATABASE_LINK_ENV_TAKEN", "DATABASE_LINK_LIMIT"].includes(error.code)
         ? 409
         : error.code === "SERVICE_INACTIVE"
           ? 402
+          : error.code === "DATABASE_LINK_OWNER_MISMATCH" ? 403
+            : error.code === "ENGINE_BACKUPS_UNAVAILABLE" ? 503
+              : 400;
     return res.status(status).json({ status: error.message, code: error.code });
+  }
+  if (error?.name === "EngineRuntimeError") {
+    // Motor hatası yalnız kod taşır (adres, belirteç, gövde yok); yanıta da yalnız kod gider.
+    console.error(`[engine-database] ${error.code}`);
+    const status = error.status === 409 ? 409 : { ENGINE_TIMEOUT: 504, ENGINE_RUNTIME_DISABLED: 503 }[error.code] ?? 502;
+    return res.status(status).json({ status: "Database runtime error", code: error.code });
   }
   if (error.name === "CoolifyError") {
     // Sağlayıcı bazı doğrulama hatalarında gönderilen alanları geri

@@ -14,6 +14,7 @@ import {
   managedAdminAccessProblem,
   managedDatabaseRemovalAllowed,
   managedDatabaseProviderStatus,
+  managedDatabaseEndpoint,
   managedDatabaseUri,
   MANAGED_ENGINES,
   redisConnectionFromCoolify,
@@ -26,11 +27,20 @@ import {
 } from "./database-admin-session.js";
 import {
   deploymentResourceShare,
+  servicePoolSlice,
   serviceResourcePoolMutationsBlocked,
 } from "./deployment-resources.js";
+import { workloadIdFor } from "./engine-runtime.js";
+import { removeWorkload } from "./runtime.js";
+import {
+  controlEngineDatabase, createEngineDatabase, engineBackupConfig, engineBackupDeps, engineDatabaseLinks, engineDatabaseLogs,
+  engineDatabaseStatus, engineSupportsDatabase, isEngineDatabase, newDatabasesOnEngine, restorableEngineBackup,
+  restoreIntoNewEngineDatabase, unlinkEngineDatabase,
+} from "./engine-databases.js";
 
 // Redis'i canlıda sorun çıkarsa yeniden dağıtım yapmadan kapatmak için tek anahtar.
 const enabledEngines = () => new Set(Object.keys(MANAGED_ENGINES).filter(
+  (engine) => MANAGED_ENGINES[engine].variable !== "REDIS_URL" || process.env.MANAGED_REDIS_ENABLED !== "false",
 ));
 const SERVICE_MUTATION_LOCK_TTL_SECONDS = 20 * 60;
 const serviceMutationKey = (serviceId) => `deploy:service-mutation:${serviceId}`;
@@ -39,6 +49,9 @@ const ACTIONS = {
   stop: coolify.stopManagedDatabase,
   restart: coolify.restartManagedDatabase,
 };
+const runAction = (row, action) => (isEngineDatabase(row) ? controlEngineDatabase(row, action) : ACTIONS[action](row.coolify_uuid));
+/** Motorda olmayan özellik Coolify'a düşmez, açıkça reddedilir. */
+const engineUnsupported = (message) => new ManagedDatabaseError("DATABASE_RUNTIME_UNSUPPORTED", message);
 
 export const managedDatabaseQuota = () => {
   const fallback = process.env.INTERNAL_MODE === "true" ? 0 : 3;
@@ -55,6 +68,7 @@ export class ManagedDatabaseError extends Error {
   }
 }
 
+export async function acquireServiceMutationLock(serviceId) {
   const token = crypto.randomBytes(24).toString("base64url");
   let acquired;
   try {
@@ -78,6 +92,7 @@ export class ManagedDatabaseError extends Error {
   return token;
 }
 
+export async function releaseServiceMutationLock(serviceId, token) {
   await redisClient.eval(`
     if redis.call("GET", KEYS[1]) == ARGV[1] then
       return redis.call("DEL", KEYS[1])
@@ -118,7 +133,9 @@ function publicRow(row) {
     service_id: row.service_id,
     name: row.name,
     engine: row.engine,
+    runtime: row.runtime,
     database_name: row.database_name,
+    internal_endpoint: managedDatabaseEndpoint(row),
     status: row.status,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -173,7 +190,11 @@ export async function findOwn(userId, id) {
 
 async function syncRows(userId, rows) {
   return Promise.all(rows.map(async (row) => {
+    if (!row.coolify_uuid && !isEngineDatabase(row)) return row;
     try {
+      const next = isEngineDatabase(row)
+        ? (await engineDatabaseStatus(row)) ?? row.status
+        : managedDatabaseProviderStatus((await coolify.getManagedDatabase(row.coolify_uuid))?.status, row.created_at);
       if (next === row.status) return row;
       const updated = await setStatus(userId, row.id, next);
       return { ...row, ...updated };
@@ -198,6 +219,7 @@ export async function listManagedDatabases(userId, serviceId) {
   if (!service) throw new ManagedDatabaseError("SERVICE_NOT_FOUND", "Hizmet bulunamadı");
 
   const rows = await withUser(userId, (tx) => tx`
+    SELECT id, service_id, name, engine, database_name, status, coolify_uuid, runtime, engine_workload_id,
            created_at, updated_at
     FROM managed_databases
     WHERE service_id = ${serviceId}
@@ -223,6 +245,70 @@ export async function listAllManagedDatabases(userId) {
   const synced = await syncRows(userId, rows);
   return { databases: synced.map(publicRow), quotaPerService: managedDatabaseQuota() };
 }
+
+/** Kotayı denetleyip satırı açar. `engineId` verilirse satır motorundur: kimlik ve iş yükü adı baştan bellidir. */
+async function reserveDatabase(userId, serviceId, { name, engine, databaseName, username, encryptedPassword, engineId = null }) {
+  try {
+    const [reservation] = await withUser(userId, async (tx) => {
+      // Aynı hizmette paralel iki istek ayrı ayrı kotayı geçemesin.
+      await tx`SELECT pg_advisory_xact_lock(hashtext(${`managed-db:${serviceId}`}))`;
+      const [{ count }] = await tx`
+        SELECT count(*)::int AS count FROM managed_databases WHERE service_id = ${serviceId}
+      `;
+      const quota = managedDatabaseQuota();
+      if (quota !== null && count >= quota) {
+        throw new ManagedDatabaseError(
+          "DATABASE_QUOTA_EXCEEDED",
+          `Bu hizmette en fazla ${quota} yönetilen veritabanı oluşturulabilir`,
+        );
+      }
+      return tx`
+        INSERT INTO managed_databases (
+          id, user_id, service_id, name, engine, database_name, username, password_encrypted, runtime, engine_workload_id
+        ) VALUES (
+          ${engineId ?? crypto.randomUUID()}, ${userId}, ${serviceId}, ${name}, ${engine}, ${databaseName}, ${username}, ${encryptedPassword},
+          ${engineId ? "ENGINE" : "COOLIFY"}, ${engineId ? workloadIdFor(engineId) : null}
+        ) RETURNING *
+      `;
+    });
+    return reservation;
+  } catch (error) {
+    if (error?.code === "23505") {
+      throw new ManagedDatabaseError("DATABASE_NAME_TAKEN", "Bu hizmette aynı adlı veritabanı var");
+    }
+    throw error;
+  }
+}
+
+/**
+ * Motorda yeni veritabanı satırı açar ve `build` ile iş yükünü kurdurur. Kurulum yarıda kalırsa iş yükü silinir; silinemiyorsa satır FAILED
+ * kalır (müşteri ya da hizmet silme yolu tekrar dener), böylece sahipsiz iş yükü kalmaz. `notOurs` hatasında iş yükü bizim açtığımız değildir: ona dokunulmaz.
+ */
+async function openOnEngine(userId, serviceId, { name, engine, encryptedPassword }, build) {
+  // Motor kullanıcı ve veritabanı adını sabit tutar.
+  const redis = MANAGED_ENGINES[engine].variable === "REDIS_URL";
+  const row = await reserveDatabase(userId, serviceId, {
+    name, engine, encryptedPassword, engineId: crypto.randomUUID(),
+    databaseName: redis ? databaseNameFor(name) : "postgres", username: redis ? "default" : "postgres",
+  });
+  let result;
+  try {
+    result = await build(row);
+  } catch (error) {
+    // status 0 = yanıt gelmedi: motor isteği silmeden sonra tamamlayabilir, o yüzden kimlik satırda kalmalı.
+    const removed = error?.notOurs || await removeWorkload(row).then(() => error?.status !== 0, () => false);
+    if (removed) await withUser(userId, (tx) => tx`DELETE FROM managed_databases WHERE id = ${row.id}`).catch(() => {});
+    else await setStatus(userId, row.id, "FAILED").catch(() => {});
+    throw error;
+  }
+  // Yedek varsayılan olarak açıktır; hata oluşturmayı bozmaz, uzlaştırıcı turu düzeltir.
+  await ensureDatabaseBackup(providerRow(row), engineBackupDeps())
+    .catch((error) => console.warn(`[database] varsayılan yedek zamanlaması kurulamadı (${row.id}): ${error.message}`));
+  return { row, result };
+}
+
+const createOnEngine = async (userId, service, { password, ...values }) =>
+  (await openOnEngine(userId, service.id, values, (row) => createEngineDatabase(row, password, servicePoolSlice(service.id, service.resource_pool_state)))).row;
 
 export async function createManagedDatabase(userId, serviceId, input = {}) {
   let service = await findService(userId, serviceId);
@@ -267,7 +353,15 @@ export async function createManagedDatabase(userId, serviceId, input = {}) {
     const rootPassword = engine === "MYSQL" ? crypto.randomBytes(48).toString("base64url") : undefined;
     const encryptedPassword = encrypt(password, "managed_databases.password");
 
+    const onEngine = newDatabasesOnEngine();
+    if (engine === "VALKEY" && !onEngine) {
+      throw new ManagedDatabaseError("DATABASE_ENGINE_INVALID", "Yalnız PostgreSQL, MySQL, MongoDB ve Redis destekleniyor");
     }
+    if (onEngine) {
+      if (!engineSupportsDatabase(engine)) throw engineUnsupported("Bu veritabanı türü yeni altyapıda henüz yok");
+      return publicRow(await createOnEngine(userId, service, { name, engine, password, encryptedPassword }));
+    }
+    const reservation = await reserveDatabase(userId, serviceId, { name, engine, databaseName, username, encryptedPassword });
 
     let created;
     try {
@@ -374,9 +468,15 @@ export async function managedDatabaseConnection(userId, id) {
   if ((row.service_status !== "ACTIVE" || row.service_payment_overdue)) {
     throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
   }
+  if (row.runtime === "ENGINE" && !row.password_encrypted) {
+    throw new ManagedDatabaseError("DATABASE_PASSWORD_UNAVAILABLE", "Yedekten açılan veritabanının parolası gösterilemez; projeye bağlayınca bağlantı değişkeni kendiliğinden gelir");
+  }
+  if (!row.coolify_uuid && row.runtime !== "ENGINE") {
     throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazırlanıyor");
   }
 
+  // Motor parolayı geri vermez; adres yalnız bizim sakladığımız bilgiyle kurulur.
+  const provider = row.runtime === "ENGINE" ? null : await coolify.getManagedDatabase(row.coolify_uuid);
   const providedUri = provider?.internal_db_url || provider?.internalDbUrl || provider?.internal_url;
   try {
     return managedDatabaseUri({
@@ -455,6 +555,7 @@ export async function issueManagedRedisSession(userId, id) {
 }
 
 export async function controlManagedDatabase(userId, id, action) {
+  if (!Object.hasOwn(ACTIONS, action)) throw new ManagedDatabaseError("DATABASE_ACTION_INVALID", "Geçersiz veritabanı işlemi");
   const row = await findOwn(userId, id);
   if (action !== "stop" && (row.service_status !== "ACTIVE" || row.service_payment_overdue)) {
     throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
@@ -465,10 +566,12 @@ export async function controlManagedDatabase(userId, id, action) {
       "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
     );
   }
+  if ((!row.coolify_uuid && !isEngineDatabase(row)) || (action !== "stop" && row.status === "PROVISIONING")) {
     // Panel hazırlanan veritabanında başlat/yeniden başlat düğmelerini kapatır; ilk kurulum bozulmasın.
     throw new ManagedDatabaseError("DATABASE_CONNECTION_PENDING", "Veritabanı henüz hazırlanıyor");
   }
   if (action === "stop") {
+    await runAction(row, action);
     return publicRow(await setStatus(userId, row.id, "STOPPED"));
   }
 
@@ -484,11 +587,17 @@ export async function controlManagedDatabase(userId, id, action) {
         "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
       );
     }
+    await runAction(current, action);
     return publicRow(await setStatus(userId, current.id, "PROVISIONING"));
   } finally {
     await releaseServiceMutationLock(row.service_id, serviceLockToken);
   }
 }
+
+/** Hizmetin motorda iş yükü olan projeleri (COOLIFY'a dönmüş olanlar dahil: bağları motorda durur). */
+export const engineAppsOf = (userId, serviceId) => withUser(userId, (tx) => tx`
+  SELECT id, name, engine_workload_id FROM deployments WHERE service_id = ${serviceId} AND engine_workload_id IS NOT NULL
+`);
 
 export async function removeManagedDatabase(userId, id, { forServiceDeletion = false } = {}) {
   const row = await findOwn(userId, id);
@@ -510,6 +619,15 @@ export async function removeManagedDatabase(userId, id, { forServiceDeletion = f
         "Hizmet kaynak havuzu hazırlanıyor; lütfen kısa süre sonra tekrar deneyin",
       );
     }
+    if (isEngineDatabase(current)) {
+      // Motor bağlı veritabanını silmez. Hizmet silinirken projeler de gideceği için bağ önce koparılır; tek silmede karar müşterinindir.
+      const links = await engineDatabaseLinks(await engineAppsOf(userId, current.service_id), current);
+      if (links.length && !forServiceDeletion) {
+        throw new ManagedDatabaseError("DATABASE_LINKED", `Veritabanı şu projelere bağlı, önce bağlantıyı kaldırın: ${links.map(({ app }) => app.name).join(", ")}`);
+      }
+      for (const { app } of links) await unlinkEngineDatabase(app, current);
+      await removeWorkload(current);
+    } else if (current.coolify_uuid) {
       try {
         await coolify.deleteManagedDatabase(current.coolify_uuid);
       } catch (error) {
@@ -547,7 +665,12 @@ export async function stopAllManagedDatabasesForService(userId, serviceId) {
 
 export async function managedDatabaseLogs(userId, id, lines) {
   try {
+    const row = await findOwn(userId, id);
+    return await readManagedDatabaseLogs(userId, id, lines, {
+      findOwn: async () => providerRow(row), getResourceLogs: isEngineDatabase(row) ? engineDatabaseLogs : coolify.getResourceLogs,
+    });
   } catch (error) {
+    if (error instanceof ManagedDatabaseError || error?.name === "EngineRuntimeError") throw error;
     if (["DATABASE_NOT_FOUND", "DATABASE_CONNECTION_PENDING"].includes(error.code)) {
       throw new ManagedDatabaseError(error.code, error.message);
     }
@@ -567,7 +690,27 @@ import { createTicket } from "./tickets.js";
 const BACKUP_CODES = ["DATABASE_NOT_FOUND", "DATABASE_CONNECTION_PENDING", "BACKUP_ENGINE_UNSUPPORTED",
   "BACKUP_FREQUENCY_INVALID", "BACKUP_ALREADY_ENABLED", "BACKUP_ID_INVALID", "BACKUP_NOT_FOUND", "RESTORE_NOT_FOUND", "BACKUP_NOT_RESTORABLE",
   "RESTORE_CONFIRMATION_REQUIRED", "RESTORE_IN_PROGRESS", "RESTORE_ID_INVALID", "DATABASE_NOT_RUNNING", "BACKUP_ALREADY_RUNNING",
+  "PRE_RESTORE_SNAPSHOT_FAILED", "PRE_RESTORE_SNAPSHOT_TIMEOUT", "PRE_RESTORE_SNAPSHOT_WOULD_EVICT", "RESTORE_FAILED",
+  "ENGINE_BACKUPS_UNAVAILABLE"];
 
+/** Yedek ve log kodu tek kimlik alanı bilir (coolify_uuid): ENGINE satırında oraya iş yükü kimliği konur. */
+const providerRow = (row) => (isEngineDatabase(row) ? { ...row, coolify_uuid: row.engine_workload_id } : row);
+
+/** fn(deps, row): bağımlılıklar satırın çalıştığı yere göre seçilir. */
+async function backupCall(userId, id, fn) {
+  try {
+    const row = await findOwn(userId, id);
+    return await fn({
+      ...backupDeps(),
+      ...(isEngineDatabase(row) ? {
+        ...engineBackupDeps(),
+        // Motorun geri yükleme listesi zaten bu veritabanına aittir; ayrıca sahiplik kaydı gerekmez.
+        lookupRestore: async () => ({ userId: String(userId), databaseId: String(row.id) }),
+      } : {}),
+      findOwn: async () => providerRow(row),
+    }, row);
+  } catch (error) {
+    if (error instanceof ManagedDatabaseError || error?.name === "EngineRuntimeError") throw error;
     if (BACKUP_CODES.includes(error.code)) throw new ManagedDatabaseError(error.code, error.message);
     console.warn(`[database] backup unavailable (${id}): ${error.message}`);
     throw new ManagedDatabaseError("DATABASE_BACKEND_UNAVAILABLE", "Database backups unavailable");
@@ -607,13 +750,62 @@ const backupDeps = () => ({
   lock: restoreLock,
 });
 
+/**
+ * ENGINE: yedek yeni bir veritabanına açılır, mevcut olana dokunulmaz; bu yüzden güvenlik anlık görüntüsü de yoktur (snapshotId null).
+ * Uygulama bağı kendiliğinden taşınmaz: müşteri yeni veritabanını denetleyip projeye kendisi bağlar.
+ */
+async function restoreToNewDatabase(userId, row, backupId, input) {
+  if (!input?.confirmation || ![row.name, row.database_name].filter(Boolean).includes(String(input.confirmation))) {
+    throw new ManagedDatabaseError("RESTORE_CONFIRMATION_REQUIRED", "Type the database name to confirm");
+  }
+  const lock = await acquireServiceMutationLock(row.service_id);
+  try {
+    const current = await findOwn(userId, row.id);
+    if (current.service_status !== "ACTIVE" || current.service_payment_overdue) {
+      throw new ManagedDatabaseError("SERVICE_INACTIVE", "Hizmet etkin değil");
+    }
+    const number = await restorableEngineBackup(current, backupId);
+    const name = `${current.name.slice(0, 26).trim()} restore ${number}-${crypto.randomBytes(2).toString("hex")}`;
+    const opened = await openOnEngine(userId, current.service_id, { name, engine: current.engine, encryptedPassword: null },
+      (target) => restoreIntoNewEngineDatabase(current, number, target.engine_workload_id));
+    return { restoreId: opened.result, source: "server", snapshotId: null, backupId, createsNewDatabase: true, database: publicRow(opened.row) };
+  } finally {
+    await releaseServiceMutationLock(row.service_id, lock);
+  }
+}
+
+export const managedDatabaseBackups = (userId, id) => backupCall(userId, id, (deps) => readDatabaseBackups(userId, id, deps));
+export const enableManagedDatabaseBackup = (userId, id, input) => backupCall(userId, id, (deps) => enableDatabaseBackup(userId, id, input, deps));
+export const runManagedDatabaseBackupNow = (userId, id) => backupCall(userId, id, (deps) => runDatabaseBackupNow(userId, id, deps));
+export const restoreManagedDatabaseFromBackup = (userId, id, backupId, input) => backupCall(userId, id, (deps, row) => (isEngineDatabase(row)
+  ? restoreToNewDatabase(userId, row, backupId, input) : restoreFromScheduledBackup(userId, id, backupId, input, deps)));
+export const managedDatabaseRestoreStatus = (userId, id, restoreId) => backupCall(userId, id, (deps) => readRestoreStatus(userId, id, restoreId, deps));
+export const requestManagedDatabaseRestore = (userId, id, input) => backupCall(userId, id, ({ findOwn: find }) => requestDatabaseRestore(userId, id, input, {
+  findOwn: find, createTicket,
 }));
 
 /** Periyodik uzlaştırma turu (API içi): eksik/sapmış zamanlamaları düzeltir, sorunları `alert` ile bildirir. */
 export async function reconcileManagedDatabaseBackups({ alert } = {}) {
   const { default: sql } = await import("../config/db.js");
+  const shared = {
+    saveOffsiteSince: (row, since) => withUser(row.owner_id, (tx) => tx`
+      UPDATE managed_databases SET backup_offsite_since = ${since}, backup_checked_at = NOW() WHERE id = ${row.id}`),
+    // Yönetici yedek görünümü (db/252) bu alanları tek sorguda okur.
+    saveHealth: (row, health) => sql`SELECT database_backup_save_health(${row.id}, ${health.state}, ${health.lastSuccessAt}, ${health.sizeBytes})`,
+    alert,
+  };
+  const onCoolify = await reconcileDatabaseBackups({
     apply: true,
+    deps: { ...backupDeps(), ...shared, listTargets: () => sql`SELECT * FROM database_backup_targets()` },
   });
+  const onEngine = await reconcileDatabaseBackups({
+    apply: true,
+    // "Dış kopya yok" uyarısının metni Coolify S3 ayarını anlatır; motorun dış kopyası sunucu yedeğinin işidir, burada tekrar bildirilmez.
+    config: { ...engineBackupConfig(), hostOffsite: true },
+    deps: { ...engineBackupDeps(), ...shared, listTargets: async () => (await sql`SELECT * FROM engine_database_backup_targets()`).map(providerRow) },
+  });
+  return Object.fromEntries(Object.entries(onCoolify).map(([key, value]) => [key,
+    Array.isArray(value) ? [...value, ...onEngine[key]] : typeof value === "number" ? value + onEngine[key] : value]));
 }
 
 // ── İsteğe bağlı indirme / geri yükleme (yalnız PostgreSQL) ──
@@ -625,6 +817,7 @@ const DUMP_CODES = new Set(["DUMP_ENGINE_UNSUPPORTED", "DUMP_CONNECTION_INVALID"
 async function postgresTarget(userId, id) {
   const row = await findOwn(userId, id);
   if (!row) throw new ManagedDatabaseError("DATABASE_NOT_FOUND", "Veritabanı bulunamadı");
+  if (isEngineDatabase(row)) throw engineUnsupported("Dosya indirme ve dosyadan yükleme yeni altyapıda henüz yok; yedekleri kullanın");
   if (row.engine !== "POSTGRESQL") throw new ManagedDatabaseError("DUMP_ENGINE_UNSUPPORTED", "Yalnız PostgreSQL için kullanılabilir");
   const { uri } = await managedDatabaseConnection(userId, id);
   return { row, uri };

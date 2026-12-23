@@ -31,6 +31,13 @@ export function engineRuntimeConfig(env = process.env) {
 /** Özellik bayrağı: kapalıyken cephe her zaman COOLIFY kullanır ve yönetici geçişi reddedilir. */
 export const engineRuntimeEnabled = (env = process.env) => engineRuntimeConfig(env).enabled;
 
+/**
+ * Motor spec'ine hizmetin ortak kaynak havuzu. Alanı tanımayan motor sürümü isteği reddeder, o yüzden varsayılan kapalı:
+ * önce motorun BÜTÜN parçaları güncellenir, sonra ENGINE_RESOURCE_POOLS_ENABLED=true yapılır.
+ */
+export const engineResourcePoolsEnabled = (env = process.env) => env.ENGINE_RESOURCE_POOLS_ENABLED === "true";
+export const enginePoolSpec = (slice, env = process.env) => (slice && engineResourcePoolsEnabled(env) ? { cgroup_parent: slice } : {});
+
 const BUILD_ID_PREFIX = "engine-";
 /** Panelin derleme kimliği (>=6 karakter, COOLIFY_BUILD_ID biçimiyle uyumlu): `engine-<release>`. */
 export const buildIdOf = (release) => `${BUILD_ID_PREFIX}${release}`;
@@ -90,6 +97,11 @@ export function createEngineClient({ env = process.env, fetchImpl = fetch } = {}
     putTask: (id, name, body) => call("write", "PUT", path(id, `/tasks/${encodeURIComponent(name)}`), { body }),
     patchEnv: (id, change) => call("write", "PATCH", path(id, "/env"), { body: change }),
     putEnv: (id, vars) => call("write", "PUT", path(id, "/env"), { body: { vars } }),
+    // Yönetilen veritabanı yedekleri (engine crates/api/src/backups.rs); geri yükleme hep yeni bir iş yükü açar.
+    databaseBackups: (id) => call("read", "GET", path(id, "/backups")),
+    runDatabaseBackup: (id) => call("write", "POST", path(id, "/backups"), { body: {} }),
+    putDatabaseBackupSchedule: (id, schedule) => call("write", "PUT", path(id, "/backups/schedule"), { body: schedule }),
+    restoreDatabaseBackup: (id, backup, targetId) => call("write", "POST", path(id, `/backups/${backup}/restore`), { body: { id: targetId } }),
     logs: (id, tail) => call("logs", "GET", path(id, `/logs?tail=${Math.max(1, Math.min(2000, Math.trunc(Number(tail) || 200)))}`), { text: true }),
   };
 }
@@ -170,6 +182,7 @@ export const engineClientIpMode = (mode, env = process.env) =>
 /**
  * Dağıtım satırı + bağlam -> POST /v1/workloads gövdesi (id dahil). Saf; ağ/DB yok.
  * ctx: { baseDirectory, dockerfileLocation, healthPath, healthTimeoutSeconds, publishDirectory (statik site; "/" kök), isSpa, volumes [{name, path}],
+ *   postDeploy (komut), cgroupParent (hizmetin ortak kaynak havuzu), domainUrls, withHosts, previewAuth {username, passwordHash}, buildLimits {memory, cpus}, gitUrl }
  * Trafik ayrı adımdır: withHosts=false ise hosts boş ve replicas 0 gider (geçiş trafik taşımaz).
  */
 export function workloadBody(deployment, ctx = {}) {
@@ -204,6 +217,7 @@ export function workloadBody(deployment, ctx = {}) {
       ...(ctx.volumes?.length ? { volumes: ctx.volumes } : {}),
       ...(ctx.postDeploy ? { post_deploy: { command: ctx.postDeploy } } : {}),
       client_ip_mode: engineClientIpMode(deployment.client_ip_mode),
+      ...enginePoolSpec(ctx.cgroupParent),
       limits: {
         ...(Number.isFinite(memory) && memory > 0 ? { memory_mb: memory } : {}),
         ...(Number.isFinite(cpus) && cpus > 0 ? { cpus } : {}),

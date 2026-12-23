@@ -1,6 +1,7 @@
 // Yedek uzlaştırıcı: her müşteri veritabanında günlük yedek zamanlaması VAR ve politikaya uygun olsun (müşteri
 // yedeksiz kalamaz); başarısız/gecikmiş yedekleri ve dış kopya sorunlarını yöneticiye bildirir.
 // Hem API içindeki periyodik tur (apply=true) hem ops betiği (varsayılan kuru çalışma) aynı kodu kullanır.
+import { backupConfig, classifyExecutions, backupHealth, backupSupported } from "./database-backup-policy.js";
 import { ensureDatabaseBackup } from "./database-backups.js";
 
 const asList = (value) => (Array.isArray(value) ? value : Array.isArray(value?.data) ? value.data : []);
@@ -23,6 +24,7 @@ export async function reconcileDatabaseBackups({
   const logger = deps.logger ?? console;
   const summary = { apply, checked: 0, created: 0, updated: 0, ok: 0, failed: 0, problems: [], results: [] };
   if (!config.automation) return { ...summary, skipped: "DB_BACKUP_AUTOMATION=false" };
+  const rows = (await deps.listTargets()).filter((row) => row?.coolify_uuid && backupSupported(row));
   const backupDeps = { ...deps, config };
 
   const raise = async (code, row, note) => {

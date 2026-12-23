@@ -29,6 +29,8 @@ import { commitSourceError } from "./commit-status-error.js";
 import * as coolify from "./coolify.js";
 import * as runtime from "./runtime.js";
 import { isEngine, runtimeOf } from "./runtime.js";
+import { syncEngineDatabasePool } from "./engine-databases.js";
+import { engineRuntimeEnabled, mapEngineStatus, rawBuildsFrom, isEngineBuildId, releaseIdOf, buildIdOf, engineEnvValue } from "./engine-runtime.js";
 import { switchRuntime, defaultDeps as runtimeSwitchDeps } from "./runtime-switch.js";
 import { makeReadinessReport } from "./runtime-readiness.js";
 import { DEFAULT_BASE_DIRECTORY, DEFAULT_DOCKERFILE_LOCATION, normalizeSourceLocation, SourceLocationError } from "./source-location.js";
@@ -486,6 +488,15 @@ async function applyServiceResourceShare(userId, service, deploymentCount) {
           updated_at = NOW()
       WHERE id = ${row.id}
     `);
+  }
+  if (engineRuntimeEnabled()) {
+    const databases = await withUser(userId, (tx) => tx`
+      SELECT id, engine_workload_id FROM managed_databases WHERE service_id = ${service.id} AND runtime = 'ENGINE'
+    `);
+    for (const row of databases) {
+      await syncEngineDatabasePool(row, share.cgroupParent)
+        .catch((error) => console.warn(`[database] kaynak havuzu motora yazılamadı (${row.id}): ${error.message}`));
+    }
   }
   return share;
 }
@@ -4771,6 +4782,12 @@ const runtimeDeps = runtimeSwitchDeps({
   listStorages: coolify.listApplicationStorages,
   listEnvs: coolify.listEnvs,
   countManaged: async (userId, id) => (await managedLifecycleResources(userId, id)).length,
+  // Proje sahibinin (services.user_id) bu kimliklerdeki veritabanları; sürüm için Coolify'daki imaj adı okunur, okunamazsa boş kalır.
+  listOwnDatabases: async (userId, deployment, uuids) => Promise.all((await withUser(userId, (tx) => tx`
+    SELECT md.name, md.engine::text, md.coolify_uuid::text
+    FROM managed_databases md JOIN services s ON s.id = md.service_id
+    WHERE md.coolify_uuid = ANY(${uuids}) AND s.user_id = (SELECT user_id FROM services WHERE id = ${deployment.service_id})
+  `)).map(async (row) => ({ ...row, image: (await coolify.getManagedDatabase(row.coolify_uuid).catch(() => null))?.image }))),
   setRuntime: (userId, id, value, workloadId) => withUser(userId, (tx) => tx`
     UPDATE deployments
     SET runtime = ${value}, engine_workload_id = COALESCE(${workloadId}, engine_workload_id), updated_at = NOW()

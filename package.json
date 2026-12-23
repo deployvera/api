@@ -12,6 +12,7 @@
     "test:deployment-sharing": "node src/lib/deployment-share-policy.smoke.mjs && node src/lib/deployment-sharing.integration.mjs",
     "test:shared": "node src/lib/shared-service-context.smoke.mjs && node src/lib/shared-service.integration.mjs",
     "test:netgsm": "node src/lib/netgsm.smoke.mjs",
+    "test:suspension": "node src/lib/user-suspension.smoke.mjs && node src/lib/account-deployments.integration.mjs && node src/lib/engine-lifecycle.integration.mjs && node src/lib/engine-databases.integration.mjs",
     "test:mobile-read-window": "node src/lib/mobile-read-window.integration.mjs",
     "test:service-access-gate": "node src/lib/service-access-gate.integration.mjs",
     "test:freemium-upsell": "node src/lib/freemium-upsell.integration.mjs",

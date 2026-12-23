@@ -16,9 +16,12 @@
 import * as coolify from "./coolify.js";
 import {
   createEngineClient, engineRuntimeEnabled, workloadIdFor, buildIdOf, releaseIdOf, EngineRuntimeError,
+  releaseToRawBuild, rawBuildsFrom, hostsFromUrls, memoryMb, engineClientIpMode, enginePoolSpec, strategyFor, edgeForHosts, coolifyShapeOf, relPath,
 } from "./engine-runtime.js";
 import { engineGitSource } from "./git-read-token.js";
 
+let client = null; // yalnız testin verdiği; holder() bayrağı kapalı bir istemciyi devralmasın diye varsayılan burada saklanmaz
+export const engine = () => client ?? createEngineClient();
 /** Testler için: sahte fetch'li istemci enjekte eder (null = varsayılana dön). */
 export const __setEngineClient = (value) => { client = value; };
 let gitSource = engineGitSource;
@@ -139,6 +142,7 @@ export async function cancelBuild(deployment, buildId) {
 // ------------------------------------------- silme / askı / arşiv ---
 // Satır COOLIFY'a dönmüş ya da bayrak kapatılmış olsa da motordaki iş yükü durdurulabilmeli ve silinebilmeli,
 // bu yüzden bu yol ENGINE_RUNTIME_ENABLED'a bakmaz (adres ve belirteç yine şarttır).
+export const holder = () => client ?? createEngineClient({ env: { ...process.env, ENGINE_RUNTIME_ENABLED: "true" } });
 /** 404 = zaten yok = iş tamam. */
 const gone = (error) => { if (error?.status !== 404) throw error; return null; };
 
@@ -359,9 +363,12 @@ export async function applyClientIpMode(deployment, mode) {
   return engine().patchWorkload(wid(deployment), { spec: { ...(current?.spec ?? {}), client_ip_mode: engineClientIpMode(mode) } });
 }
 
+/** Plan payı değişince: COOLIFY aynen; ENGINE spec.limits (+ derleme sınırı, ortak kaynak havuzu) eşitlenir (PATCH spec'i bütünüyle değiştirir, o yüzden mevcut spec okunur). */
 export async function applyResourceLimits(deployment, share) {
   if (!isEngine(deployment)) return coolify.setApplicationResourceLimits(deployment.coolify_app_uuid, share);
   const current = await engine().getWorkload(wid(deployment));
+  const { cgroup_parent: _pool, ...kept } = current?.spec ?? {};
+  const spec = { ...kept, ...enginePoolSpec(share.cgroupParent), limits: { memory_mb: share.memoryMb, cpus: Number(share.cpus) } };
   const buildMemory = memoryMb(share.buildLimits?.memory);
   const buildCpus = Number(share.buildLimits?.cpus);
   if (buildMemory || buildCpus > 0) spec.build = { ...(buildMemory ? { memory_mb: buildMemory } : {}), ...(buildCpus > 0 ? { cpus: buildCpus } : {}) };
