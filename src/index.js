@@ -129,6 +129,7 @@ import { rateLimit, clientIp, ipAndEmail, normalizedEmail, bodyToken } from "./l
 import { tarpit } from "./lib/auth-tarpit.js";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
 import {
+  parseTailnetConfig, tailnetGate, tailnetRequestListener, adminTailnetOnly, TAILNET_REQUEST, TAILNET_AUTH_METHOD,
   TAILNET_SESSION_TTL_SECONDS, isTailnetSession,
 } from "./lib/tailnet-auth.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
