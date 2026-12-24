@@ -4546,8 +4546,6 @@ router.get("/deployments/:id", requireAuth, requirePrivilegedAccountUnlock, asyn
     }
     // Coolify'da elle değişen adresler (dış ağ, özel alan adı…): kısa zaman aşımı, hata olursa DB satırı.
     deployment = await reconcileDeploymentDrift(resourceUserId(req), deployment);
-    // Proje paylaşımında kaynak anahtarı/webhook özeti gibi iç alanlar gösterilmez.
-    if (req.deploymentShareRole) for (const field of ["source_webhook_secret_hash", "source_deploy_key_id", "coolify_private_key_uuid"]) delete deployment[field];
     res.json({ status: "ok", deployment });
   } catch (error) {
     deployErrorResponse(res, error);
