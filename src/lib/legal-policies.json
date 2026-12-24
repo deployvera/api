@@ -1,0 +1,162 @@
+{
+  "version": "legal-cc2277368dd4548c",
+  "contexts": {
+    "REGISTER": [
+      "terms-of-service",
+      "privacy-policy",
+      "kvkk-notice"
+    ],
+    "SERVICE_FREE": [
+      "terms-of-service",
+      "acceptable-use"
+    ],
+    "SERVICE_PAID": [
+      "terms-of-service",
+      "acceptable-use",
+      "distance-sales-agreement",
+      "pre-information-form"
+    ]
+  },
+  "documents": [
+    {
+      "slug": "terms-of-service",
+      "title": "Kullanıcı Sözleşmesi",
+      "updated": "15 Eylül 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "fd9842b4abd76869a7fa38b74726060e8142c2079946a7209b3776a5621588c9"
+    },
+    {
+      "slug": "privacy-policy",
+      "title": "Gizlilik Politikası",
+      "updated": "22 Kasım 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "11b72279330c9a8808daa971c24a3040fb773937495817de4095143d6339cf8f"
+    },
+    {
+      "slug": "kvkk-notice",
+      "title": "KVKK Aydınlatma Metni",
+      "updated": "15 Eylül 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "92478d4653911e4ecf5fe039feed020c9aa0e4825eb8bfa3e87c82d8c9b48567"
+    },
+    {
+      "slug": "distance-sales-agreement",
+      "title": "Mesafeli Satış Sözleşmesi",
+      "updated": "1 Eylül 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "b0c4c14df14f14ae3a4d41ac286745004f7c52082570f2d062c18776317f4069"
+    },
+    {
+      "slug": "refund-policy",
+      "title": "İptal ve İade Koşulları",
+      "updated": "8 Aralık 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "c31f0c005985455a6eb80bce46d891aef1b586f7fe49f9fbad51656c64a3ebd9"
+    },
+    {
+      "slug": "delivery-and-provisioning",
+      "title": "Dijital Teslimat ve Kurulum Koşulları",
+      "updated": "10 Eylül 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "a6c1ef0c1b167f6198b5a0abd1b1455e4bcb36a2b42a80457b7d12e1e305fea7"
+    },
+    {
+      "slug": "pre-information-form",
+      "title": "Mesafeli Satış Ön Bilgilendirme Formu",
+      "updated": "10 Eylül 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "fb35eb2c6bbc63cf103429cede7085fef8c4a1bac448bb469db7fe4216040be3"
+    },
+    {
+      "slug": "cookie-policy",
+      "title": "Çerez Politikası",
+      "updated": "20 Aralık 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "dbe0ef4862f0464fd18eb3e8d3b8e278fc3f9c60556e6c524c0dc6b2552c2043"
+    },
+    {
+      "slug": "sla",
+      "title": "Hizmet Seviyesi Hedefleri",
+      "updated": "1 Eylül 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "9670787339e90242db70ff90d878d114ae13ad431963f69da114e687311eeb5b"
+    },
+    {
+      "slug": "acceptable-use",
+      "title": "Kabul Edilebilir Kullanım Politikası",
+      "updated": "1 Aralık 2026",
+      "sections": [
+        {
+          "heading": "Placeholder",
+          "body": [
+            "Replace this with your own legal text before accepting users."
+          ]
+        }
+      ],
+      "sha256": "4c3569201d030e1b2d1bb7f744976782a2daea97943634024d3da846fab6b8d9"
+    }
+  ]
+}

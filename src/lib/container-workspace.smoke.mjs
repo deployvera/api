@@ -1,0 +1,22 @@
+import { appSource } from "./app-source.test-helper.mjs";
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import {runInNewContext} from 'node:vm';
+const source=fs.readFileSync(new URL('./container-workspace.js',import.meta.url),'utf8');
+class WorkspaceError extends Error {constructor(code,status=409){super(code);this.code=code;this.status=status;}}
+const body=runInNewContext('('+source.match(/export (function workspaceBody[\s\S]*?\n})/)[1]+')',{WorkspaceError});
+const clean=body('terminalRead',{session:'own',actor:'other',owner:'other',resource:'host',deployment:'other'});assert.deepEqual(Object.keys(clean).sort(),['action','session']);
+for(const path of ['/etc/passwd','../x','x/../../y','bad\u0000name'])assert.throws(()=>body('download',{path}),{code:'WORKSPACE_PATH_INVALID'});
+assert.throws(()=>body('hostExec'),{code:'WORKSPACE_INPUT_INVALID'});
+const row={id:'deployment-a',user_id:'owner-a',coolify_app_uuid:'resource-a',status:'LIVE',service_status:'ACTIVE',coolify_resource_kind:'APPLICATION'};
+const target=runInNewContext('('+source.match(/export (async function workspaceTarget[\s\S]*?\n})/)[1]+')',{WorkspaceError,findDeployment:async(owner,id)=>owner==='owner-a'&&id===row.id?row:null,process:{env:{WORKSPACE_BROKER_URL:'https://private.invalid',WORKSPACE_BROKER_SECRET:'fixture'}}});
+await assert.rejects(target('owner-b','deployment-a'),{code:'DEPLOYMENT_NOT_FOUND'});await assert.rejects(target('owner-a','deployment-b'),{code:'DEPLOYMENT_NOT_FOUND'});assert.equal((await target('owner-a','deployment-a')).id,row.id);
+let saved;const redis={set:async(key,value,options)=>{saved={key,value,options};},get:async()=>saved?.value};const digest=v=>crypto.createHash('sha256').update(v).digest('hex');const ticketKey=t=>'workspace:grant:'+digest(String(t));
+const authorize=runInNewContext('('+source.match(/export (async function authorizeWorkspace[\s\S]*?\n})/)[1]+')',{crypto,redis,ticketKey});
+const check=runInNewContext('('+source.match(/export (async function checkWorkspaceTicket[\s\S]*?\n})/)[1]+')',{redis,ticketKey,WorkspaceError});
+const grant=await authorize('actor-a',row);assert.equal(saved.options.EX,300);assert.ok(!saved.key.includes(grant.token));await check('actor-a',row,grant.token);
+for(const [actor,item] of [['actor-b',row],['actor-a',{...row,user_id:'owner-b'}],['actor-a',{...row,id:'deployment-b'}],['actor-a',{...row,coolify_app_uuid:'resource-b'}]])await assert.rejects(check(actor,item,grant.token),{code:'WORKSPACE_SESSION_EXPIRED'});
+saved=null;await assert.rejects(check('actor-a',row,grant.token),{code:'WORKSPACE_SESSION_EXPIRED'});
+const routes=appSource;assert.match(routes,/router.post\("\/deployments\/:id\/workspace",requireAuth,requirePrivilegedAccountUnlock,workspaceLimiter/);assert.match(routes,/requireAccountReauth\(req,res,async/);assert.match(routes,/checkWorkspaceTicket\(req.user.id,item,req.body\?\.workspaceToken\)/);
+console.log('PASS owner/actor/deployment/resource grant isolation, forged target stripping, traversal rejection, expiry, reauthentication and route guards');

@@ -1,0 +1,16 @@
+services:
+  deployvera-connector:
+    build: .
+    restart: "no"
+    environment:
+      DEPLOYVERA_API_URL: ${DEPLOYVERA_API_URL:?required}
+      CONNECTOR_ENROLLMENT_CODE: ${CONNECTOR_ENROLLMENT_CODE:-}
+      CONNECTOR_REPOSITORY: ${CONNECTOR_REPOSITORY:?required}
+      CONNECTOR_BRANCH: ${CONNECTOR_BRANCH:-main}
+    volumes:
+      - connector-state:/state
+      - ./secrets/repository_key:/run/secrets/repository_key:ro
+      - ./secrets/known_hosts:/run/secrets/known_hosts:ro
+
+volumes:
+  connector-state:

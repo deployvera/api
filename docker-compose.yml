@@ -1,0 +1,60 @@
+services:
+  redis:
+    image: redis:7.2-alpine
+    container_name: redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      - POSTGRES_USER=tiramisu
+      - POSTGRES_PASSWORD=${DB_OWNER_PASSWORD:?DB_OWNER_PASSWORD is required}
+      - POSTGRES_DB=hosting
+    volumes:
+      # Boş bir veri dizininde db/*.sql alfabetik sırayla çalışır.
+      - ./db:/docker-entrypoint-initdb.d
+      # Veri artık konteyner katmanında değil: recreate veriyi silmez.
+      - pgdata:/var/lib/postgresql/data
+
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: redisinsight
+    restart: always
+    ports:
+      - "127.0.0.1:5540:5540"
+    volumes:
+      - redisinsight_data:/data
+    depends_on:
+      - redis
+
+  dbgate:
+    image: dbgate/dbgate:latest
+    container_name: dbgate
+    restart: always
+    ports:
+      - "127.0.0.1:8080:3000"
+    environment:
+      - CONNECTIONS=hosting_pg
+      - CONNECTION_hosting_pg_engine=postgres@dbgate-plugin-postgres
+      - CONNECTION_hosting_pg_server=postgres
+      - CONNECTION_hosting_pg_port=5432
+      - CONNECTION_hosting_pg_user=tiramisu
+      - CONNECTION_hosting_pg_password=${DB_OWNER_PASSWORD:?DB_OWNER_PASSWORD is required}
+      - CONNECTION_hosting_pg_database=hosting
+      - CONNECTION_hosting_pg_displayName=Hosting PostgreSQL
+    volumes:
+      - dbgate_data:/root/.dbgate
+    depends_on:
+      - postgres
+
+volumes:
+  pgdata:
+  redisinsight_data:
+  dbgate_data:

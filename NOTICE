@@ -1,0 +1,15 @@
+DeployVera API
+Copyright 2026 Yusuf Celal Çelik
+Licensed under the Functional Source License, Version 1.1, ALv2 Future License (see LICENSE).
+
+The mcp/ directory is licensed under the MIT License (see mcp/LICENSE).
+
+THIRD-PARTY CODE
+================
+
+  * adminer/adminer.php: Adminer, https://www.adminer.org/, copyright 2007 Jakub Vrana,
+    Apache-2.0 or GPL-2.0 (one or the other).
+
+Dependencies fetched through npm are not listed here; their licences ship with each package.
+
+"DeployVera" and its logos are trademarks and are not licensed (see LICENSE, Trademarks).

@@ -1,0 +1,10 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+const source = readFileSync(new URL("./deployments.js", import.meta.url), "utf8");
+const fn = source.slice(source.indexOf("function normalizePhpVersion("), source.indexOf("const SERVICE_MUTATION_LOCK_TTL_SECONDS"));
+const normalize = vm.runInNewContext(fn + "\nnormalizePhpVersion", { DeployError: Error });
+for (const value of [undefined, null, "auto"]) assert.equal(normalize(value), null);
+for (const value of ["8.2", "8.3", "8.4"]) assert.equal(normalize(value), value);
+for (const value of ["", "8", 8.3, "8.3;echo", "8.1", {}, []]) assert.throws(() => normalize(value));
+console.log("PHP version allowlist and automatic selection passed");

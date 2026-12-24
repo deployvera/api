@@ -1,0 +1,3 @@
+#!/bin/sh
+# Kritik/yüksek bağımlılık açığı varken commit atılamaz (geri alma commit'i hariç). Ayrıntı: docs/ops/dependency-security-gate.md
+exec node scripts/security/audit-gate.mjs --mode=commit
