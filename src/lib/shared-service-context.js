@@ -1,6 +1,7 @@
 import{AsyncLocalStorage}from'node:async_hooks';
 import{deploymentSubpath,shareRoleAllows}from'./deployment-share-policy.js';
 import{internalMode}from'./internal-mode.js';
+import{stripInternalDeploymentFields}from'./customer-deployment-view.js';
 const scope=new AsyncLocalStorage();
 export const authenticatedResourceActor=()=>scope.getStore()?.actorId;
 // İstek erişim jetonuyla (PAT/OAuth) geldiyse true: yönetici istisnaları jetona uygulanmaz.
@@ -45,6 +46,9 @@ export function makeSharedServiceMiddleware({authenticate,resolve}){
      if(resource.kind!=='deployments')return res.status(404).json({code:'RESOURCE_NOT_FOUND'});
      if(!shareRoleAllows(role,req.method,deploymentSubpath(req.path)))return res.status(403).json({code:'SHARE_ROLE_FORBIDDEN'});
      req.deploymentShareRole=role;
+     // Ortak, projeyi hangi uçtan okursa okusun webhook özeti ve sağlayıcı kimliklerini görmez.
+     const sendJson=res.json.bind(res);
+     res.json=(body)=>sendJson(body?.deployment?{...body,deployment:stripInternalDeploymentFields(body.deployment)}:body);
     }
     // Kişisel erişim anahtarı yalnız sahibinin KENDİ kaynaklarına erişir (paylaşım yok).
     // Proje paylaşımı (rol) anahtara hiçbir kipte açılmaz; hizmet paylaşımı yalnız Internal kipinde.

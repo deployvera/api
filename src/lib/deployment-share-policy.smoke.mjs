@@ -30,7 +30,11 @@ assert.equal(shareCapabilities("OWNER").share, true);
 
 // Ara katman: proje paylaşımında rol denetimi uygulanır, sahiplik bağlamı korunur.
 const run = async (resolved, method, path, extra = {}) => {
+  const { reply, ...rest } = extra;
+  const req = { method, path, user: { id: "actor" }, headers: {}, ...rest };
   let status = 200, body = null, nexted = false;
+  const res = { status(v) { status = v; return { json: (b) => { body = b; } }; }, json: (b) => { body = b; } };
+  await makeSharedServiceMiddleware({ authenticate: (r, s, n) => n(), resolve: async () => resolved })(req, res, () => { nexted = true; if (reply) res.json(reply); });
   return { req, status, body, nexted };
 };
 let r = await run({ owner: "owner", role: "VIEWER" }, "GET", `/deployments/${id}/logs`);
@@ -41,6 +45,12 @@ r = await run({ owner: "owner", role: "MANAGER" }, "DELETE", `/deployments/${id}
 assert.equal(r.status, 403);
 r = await run({ owner: "owner", role: "MANAGER" }, "GET", `/services/${id}`);
 assert.ok(!r.nexted); assert.equal(r.status, 404);
+// Ortak hiçbir uçta (yayın, yeniden başlatma…) iç alanları görmez; sahibin yanıtı aynı kalır.
+const reply = { status: "ok", deployment: { id, name: "x", source_webhook_secret_hash: "h", source_deploy_key_id: "1", coolify_private_key_uuid: "k" } };
+r = await run({ owner: "owner", role: "DEVELOPER" }, "POST", `/deployments/${id}/deploy`, { reply });
+assert.deepEqual(r.body, { status: "ok", deployment: { id, name: "x" } });
+r = await run("owner", "POST", `/deployments/${id}/deploy`, { reply });
+assert.deepEqual(r.body, reply);
 // Sahip / hizmet ortağı (rol yok) değişmeden geçer.
 r = await run("owner", "DELETE", `/deployments/${id}`);
 assert.ok(r.nexted); assert.equal(r.req.deploymentShareRole, undefined);
