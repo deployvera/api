@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import {
   validateRedirectUri, redirectUriMatches, verifyPkce, pkceChallengeFor, isPrivateAddress, isCimdClientId,
@@ -202,6 +203,7 @@ assert.equal(approvalKindFor({ method: "POST", pattern: "/deployments/:id/envs/a
 {
   // Rotalar gerçekten onay ara katmanına bağlı olmalı (yalnız saf harita yetmez).
   const { readFileSync } = await import("node:fs");
+  const idx = appSource;
   for (const route of ["/deployments/:id/envs", "/deployments/:id/envs/bulk", "/deployments/:id/envs/apply", "/deployments/:id/envs/:envUuid"]) {
     const line = idx.split("\n").find((l) => l.startsWith(`router.${route.endsWith(":envUuid") ? "delete" : "post"}("${route}",`));
     assert.ok(line, `${route} rotası bulunamadı`);

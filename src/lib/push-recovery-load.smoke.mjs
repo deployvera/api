@@ -3,6 +3,7 @@
  * /applications çağrısı (getApplication yok), bilinen HEAD için Coolify'a sorma yok,
  * varsayılan 300 sn aralık ve tek-replika kilidi. Ağ yok; fetch sahte.
  */
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
@@ -43,6 +44,7 @@ globalThis.fetch = async (url, init) => {
 assert.equal(await coolify.applicationGitHubInstallationId("n", { application: { uuid: "n", source_id: 9 } }), "777");
 
 // Kaynak düzeni: aralık, kilit, bilinen HEAD atlaması.
+const index = appSource;
 assert.match(index, /AUTO_DEPLOY_RECOVERY_INTERVAL_MS,\s*300_000,\s*30_000/);
 assert.match(index, /runExclusiveTick\(redisClient, "github-push-recovery", AUTO_DEPLOY_RECOVERY_INTERVAL_MS/);
 const dep = fs.readFileSync(new URL("./deployments.js", import.meta.url), "utf8");

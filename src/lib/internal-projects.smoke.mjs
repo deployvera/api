@@ -1,6 +1,8 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const services = fs.readFileSync(new URL("./services.js", import.meta.url), "utf8");
+const index = appSource;
 const migration = fs.readFileSync(new URL("../../db/094_admin_accounts_in_user_list.sql", import.meta.url), "utf8");
 assert.match(services, /createInternalProject/);
 assert.match(services, /disk_gb, app_quota[\s\S]*10, 100/);

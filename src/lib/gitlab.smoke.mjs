@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import * as gitlab from "./gitlab-crypto.js";
@@ -102,6 +103,7 @@ assert.equal((await run("/user", {}, [fail(400)]).promise.catch((e) => e)).code,
   const src = await readFile(new URL("./gitlab.js", import.meta.url), "utf8");
   assert.match(src, /retry: !options\.method \|\| options\.method === "GET"/);
   assert.match(src, /throw refreshFailure\(error\)/);
+  const routes = appSource;
   assert.match(routes, /"GITLAB_RECONNECT_REQUIRED"/);
 }
 console.log("✓ GitLab HTTP hata eşlemesi ve yeniden deneme doğrulandı");

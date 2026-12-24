@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createCloneCache } from "./gitea-clone-cache.js";
@@ -88,6 +89,7 @@ assert.deepEqual([502, 503, 504, 500, 401].map(isTransientStatus), [true, true, 
 
 // --- Kaynak sözleşmeleri: POST yeniden denenmez, 503 + Retry-After, kayıtta kimlik yok ---------------------
 const oauth = await readFile(new URL("./gitea-oauth.js", import.meta.url), "utf8");
+const routes = appSource;
 assert.match(oauth, /method === "GET" \? await retryIdempotent\(send, \{ signal \}\) : await send\(\)/, "git-upload-pack POST yeniden denenmez");
 assert.match(oauth, /request\(`\/repositories\/\$\{repositoryId\}`, token, \{ retry: true/);
 // Tarama yolundaki GET'ler (depo, commit listesi, içerik, repositoryPath) geçici hatada yeniden denenir; yazma çağrıları denenmez.

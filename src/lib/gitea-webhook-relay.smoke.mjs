@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createGiteaRelayHandler, parseRelayTargets, forwardHeaders } from "./gitea-webhook-relay.js";
@@ -54,6 +55,7 @@ res = mkRes(); await createGiteaRelayHandler({ getTargets: targets, log, fetchIm
 assert.equal(res.code, 202); assert.match(logs.at(-1), /error \d+ms$/);
 
 // size cap and raw parser wiring
+const src = appSource;
 assert.match(src, /app\.use\("\/api\/webhooks\/gitea\/relay", express\.raw\(\{ type: "\*\/\*", limit: "1mb" \}\)\)/);
 assert.match(src, /router\.post\("\/webhooks\/gitea\/relay\/:target", giteaRelayLimiter/);
 console.log("gitea-webhook-relay smoke ok");

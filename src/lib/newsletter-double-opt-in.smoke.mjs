@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { confirmToken, confirmUrl, unsubscribeToken, verifyConfirmToken, verifyUnsubscribeToken } from "./newsletter-content.js";
@@ -156,6 +157,7 @@ for (const lang of ["tr", "en", "de", "fr", "zh"]) {
 assert.notEqual(newsletterConfirmTemplate({ lang: "tr", link: "x" }).subject, newsletterConfirmTemplate({ lang: "en", link: "x" }).subject);
 
 // --- Wiring in the HTTP layer.
+const index = appSource;
 assert.ok(!/INSERT INTO newsletter_subscribers[\s\S]{0,200}status = 'ACTIVE'/.test(index), "no route writes ACTIVE subscribers directly");
 assert.ok(index.includes('upsertPendingSubscriber(tx, { email, lang, source: "REGISTRATION" })'), "register consent writes PENDING");
 assert.ok(index.indexOf("activateRegistrationSubscriber(sql, user.email)") > index.indexOf("auth_mark_verified"), "OTP verification activates registration consent");

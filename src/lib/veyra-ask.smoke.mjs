@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import http from "node:http";
@@ -768,6 +769,7 @@ const secretsSeen = () => [SERVICE_KEY, USER_REF_SECRET];
 // ===================================================== 12) kablolama ve migration (statik)
 {
   const { readFile } = await import("node:fs/promises");
+  const index = appSource;
   assert.match(index, /const veyraConfig = loadVeyraConfig\(\);/, "yapılandırma açılışta yüklenir");
   assert.match(index, /router\.use\("\/assistant", makeVeyraAskRouter\(\{[\s\S]*?requireAuth,/, "oturum ara katmanıyla bağlanır");
   assert.match(index, /scheduleVeyraInternalTokenPurge\(\);/);

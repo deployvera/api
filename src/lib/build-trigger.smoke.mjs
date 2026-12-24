@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import { buildTrigger } from "./build-trigger.js";
 assert.equal(buildTrigger({ is_api: true }, "PUSH"), "PUSH");
@@ -38,6 +39,7 @@ for (const source of ['MANUAL', 'PUSH']) {
   await trigger('app', { source, branch:'main' });
   assert.equal(requests, 1);
 }
+const entry = appSource;
 assert.match(entry, /error.name === "CoolifyError" && error.code === "BUILD_IN_PROGRESS"[\s\S]*?res.status\(409\)/);
 console.log('✓ provider-side active builds and exact-commit deduplication are accepted as queued');
 

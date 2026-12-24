@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { startFirstBuild, firstBuildFailureCode, firstBuildNeedsReason } from "./first-build.js";
@@ -64,6 +65,7 @@ const created = { id: "dep-1", status: "QUEUED", domain: "app.example.test" };
 }
 
 // Müşterinin oluşturma rotası ilk derlemeyi sunucuda başlatır.
+const source = appSource;
 const route = source.match(/router\.post\("\/services\/:id\/deployments"[\s\S]*?\n\}\);/)?.[0] ?? "";
 assert.ok(route, "oluşturma rotası bulunmalı");
 assert.match(route, /startFirstBuild\(resourceUserId\(req\), deployment, runDeploy, console, markFirstBuildNotStarted\)/);

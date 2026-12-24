@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { checkDbRoleSubjectToRls, RLS_ROLE_QUERY_TEXT } from "./db-role-check.js";
@@ -13,6 +14,7 @@ const failed = await checkDbRoleSubjectToRls({ query: async () => { throw new Er
 assert.equal(failed.ok, false);
 await checkDbRoleSubjectToRls({ query: async () => [{ bypasses_rls: true }], log: (m) => logs.push(m), alert: async () => { throw new Error("smtp"); } });
 // index.js bağlantısı ve sorgu metni
+const src = appSource;
 assert.match(src, /checkDbRoleSubjectToRls\(\{/);
 assert.match(src, /rolsuper OR rolbypassrls/);
 assert.match(RLS_ROLE_QUERY_TEXT, /rolsuper OR rolbypassrls/);

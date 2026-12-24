@@ -1,6 +1,7 @@
 // Tarayıcı veritabanı araçları (Adminer/phpMyAdmin/Redis Commander):
 // araç allowlist'i, sahiplik/hizmet kapısı, bilet üretimi, rota korumaları ve
 // phpMyAdmin/Redis Commander yapılandırma sabitlemesi. Ağ/DB gerektirmez.
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -118,6 +119,7 @@ assert.match(issued[2][1].owner, /^[a-f0-9]{32}$/, "Redis ticket carries an opaq
 assert.ok(!issued[2][1].owner.includes("alice"));
 
 // --- Rota korumaları ve hesap onayı kapsamı ----------------------------------
+const routes = appSource;
 const guards = "requireAuth,\\s*requirePrivilegedAccountUnlock,\\s*requireAccountReauth,\\s*managedDatabaseMutationLimiter";
 assert.match(routes, new RegExp(`"/managed-databases/:id/redis-session",\\s*${guards}`));
 assert.match(routes, new RegExp(`"/managed-databases/:id/session",\\s*${guards}`));

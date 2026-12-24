@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { cancelPaddleSubscriptionForService } from "./service-cancel.js";
@@ -50,6 +51,7 @@ await assert.rejects(() => cancelSubscription("../x", { env, fetchImpl }), /abon
 await assert.rejects(() => cancelSubscription("sub_01abc", { env, fetchImpl, effectiveFrom: "tomorrow" }), /Geçersiz iptal/);
 
 // Rota ve silme/temizleme yolları Paddle iptalini yerel iptalden önce çağırır.
+const index = appSource;
 const route = index.slice(index.indexOf('router.post("/services/:id/cancel"'), index.indexOf('router.delete("/services/:id"'));
 assert.ok(route.indexOf("cancelPaddleSubscriptionForService") < route.indexOf("await cancelService("), "Paddle önce");
 const del = index.slice(index.indexOf('router.delete("/services/:id"'), index.indexOf('router.delete("/services/:id"') + 1500);
