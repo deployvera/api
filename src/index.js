@@ -129,6 +129,7 @@ import { rateLimit, clientIp, ipAndEmail, normalizedEmail, bodyToken } from "./l
 import { tarpit } from "./lib/auth-tarpit.js";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./lib/origin-policy.js";
 import {
+  parseTailnetConfig, tailnetGate, tailnetRequestListener, adminTailnetOnly, TAILNET_REQUEST, TAILNET_AUTH_METHOD,
   TAILNET_SESSION_TTL_SECONDS, isTailnetSession,
 } from "./lib/tailnet-auth.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
@@ -755,6 +756,8 @@ app.use((req, res, next) => {
 });
 
 const router = Router({ caseSensitive: true });
+// Yönetim yalnız VPN'den: tek kapı, web ve telefon uygulamasının bütün yönetim rotalarından önce.
+router.use(["/admin", "/mobile/admin"], adminTailnetOnly(tailnetConfig));
 // Panel-API eşdeğerliği: Internal (iç kurulum) panelinde faturalar ve planlar kapalı (internal-access.ts);
 // aynı uçlar doğrudan çağrıda da yokmuş gibi davranır.
 // Örnek Workspace: kendi kendine kayıt YOKTUR; hesapları yalnız yönetici açar (geçici şifreyle). Her ortamda,

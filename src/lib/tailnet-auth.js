@@ -114,4 +114,18 @@ export function tailnetTokenRejection(payload, req, now = Date.now()) {
   return null;
 }
 
+/**
+ * Yönetim uçları yalnız VPN'den (kurucu kararı, 2026-12-24): tailnet girişi açıkken genel adresten gelen
+ * `/admin/*` ve `/mobile/admin/*` isteği yokmuş gibi 404 alır; geçerli yönetici jetonu, kilit ya da cihaz jetonu bunu aşamaz.
+ * Tailscale'e erişilemezse kurtarma yolu: TAILNET_LOGIN_ENABLED=false ile yeniden yayın (parola + TOTP'ye döner).
+ */
+export const adminTailnetOnly = (config) => (req, res, next) =>
+  config.enabled && !req.tailnet ? res.status(404).json({ status: "Not found" }) : next();
+
+/** Yönetim ekranı bağlantılarının kökü: tailnet açıksa VPN adresi, değilse genel panel. */
+export function adminPanelOrigin(panel, env = process.env) {
+  const config = parseTailnetConfig(env);
+  return config.enabled ? config.origin : panel;
+}
+
 export const isTailnetSession = (req) => req?.authMethod === TAILNET_AUTH_METHOD;

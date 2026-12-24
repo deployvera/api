@@ -20,6 +20,7 @@ import { announcementCopy, announcementText } from "./feature-announcement-copy.
 import { marketingBlockReason } from "./email-quality.js";
 import sqlDefault from "../config/db.js";
 import { internalBrandName, internalBrandText, internalPanelOrigin, isUndeliverableAddress } from "./internal-mode.js";
+import { adminPanelOrigin } from "./tailnet-auth.js";
 
 const publicAppOrigin = () => PANEL;
 
@@ -1069,6 +1070,7 @@ export function adminTicketActivityTemplate({ ticket, customerEmail, activity, m
     .slice(0, 160);
   const created = activity === "CREATED";
   const title = created ? "Yeni destek talebi" : "Destek talebine müşteri yanıtı";
+  const adminUrl = `${ADMIN_PANEL}/tiramisu/tickets/${ticket.id}`;
   const department = {
     TECHNICAL: "Teknik",
     SALES: "Satış",
@@ -1107,6 +1109,7 @@ export const sendAdminTicketActivityMail = (options) =>
 export function adminTicketEscalationTemplate({ ticket, customerEmail, summary, nextStep }) {
   const number = formatTicketNumber(ticket);
   const subjectLabel = String(ticket.subject || "Destek talebi").replace(/[\r\n]+/g, " ").trim().slice(0, 160);
+  const adminUrl = `${ADMIN_PANEL}/tiramisu/tickets/${ticket.id}`;
   const problem = String(summary || "").trim().slice(0, 800) || "Özet üretilemedi; talebi panelden okuyun.";
   const step = String(nextStep || "").trim().slice(0, 400) || "Talebi inceleyip müşteriye elle yanıt verin.";
   const text = `Otomatik yanıt talebi size devretti\n\nTalep: ${number}\nKonu: ${subjectLabel}\nMüşteri: ${customerEmail}\n\nSorun:\n${problem}\n\nÖnerilen adım:\n${step}\n\nMüşteriye "teknik ekibe iletildi" yanıtı gitti; talep sizde bekliyor.\n${adminUrl}\n`;
@@ -1333,6 +1336,7 @@ ${panelUrl}
 }
 
 const PANEL = (process.env.PANEL_URL || process.env.CORS_ORIGIN || "http://localhost:5173").replace(/\/+$/, "");
+const ADMIN_PANEL = adminPanelOrigin(PANEL);
 
 async function sendInvoiceLike(kind, template, { to, invoice, lang, theme, attachments, outbox = {}, trial = false }) {
   const panelUrl = `${PANEL}/clientarea/invoices/${invoice.id ?? ""}`;
@@ -1393,6 +1397,7 @@ const OWNER_EVENT_LEADS = {
 };
 
 /** @param {{event:string, ctx:object, panel?:string}} p  event: OWNER_CREATED | OWNER_PAID | OWNER_FAILED | PAYMENT_FAILED */
+export function adminBillingEventTemplate({ event, ctx, panel = ADMIN_PANEL }) {
   const kind = event === "OWNER_FAILED" ? (ctx.billing_kind === "RENEWAL" ? "OWNER_FAILED_RENEWAL" : "OWNER_FAILED_INITIAL") : event;
   const title = OWNER_EVENT_TITLES[kind] ?? "Faturalama olayı";
   const tag = ctx.is_sandbox ? "[TEST] " : "";
@@ -1839,6 +1844,7 @@ export function adminDeploymentFailureTemplate({ deployment, customerEmail }) {
   const subject = `[Dağıtım] ${runtime ? failureLabel : firstBuild ? "İlk derleme başarısız" : "Derleme başarısız"}: ${name}`;
   const cause = runtime ? null : failureReasonLabel(deployment.failureReason);
   const errorCode = String(deployment.errorCode || (runtime ? "RUNTIME_CRASH_LOOP" : "BUILD_FAILED"));
+  const adminUrl = `${ADMIN_PANEL}/tiramisu/deployments/${deployment.id}`;
   const text = `${subject}\n\nHata kodu: ${errorCode}\n${cause ? `Olası neden: ${cause}\n` : ""}Uygulama: ${name}\nMüşteri: ${customerEmail}\n\nGüvenli build ayrıntıları: ${adminUrl}\n`;
   const html = layout({
     admin: true,
@@ -1907,6 +1913,7 @@ export function adminDeploymentRiskTemplate({ deployment, finding, sha, source =
   const mode = { deploy: "Yayın isteği engellendi", runtime: "Çalışan uygulamada saptandı" }[source] || "Periyodik taramada saptandı";
   const containmentSummary = describeRiskContainment(containment);
   const subject = `[Güvenlik] ${rule}: ${name}`;
+  const adminUrl = `${ADMIN_PANEL}/tiramisu/deployments/${id}`;
   const text = `${subject}\n\n${mode}.\nUygulama: ${name}\nDağıtım: ${id}\nKural: ${rule}\n${commit ? `Commit: ${commit}\n` : ""}${containmentSummary ? `Otomatik müdahale: ${containmentSummary}\n` : ""}Açıklama: ${reason}\n\n${adminUrl}\n`;
   const html = layout({ admin: true, severity: "danger", badge: "Güvenlik uyarısı", lang: "tr", body: (c) => `
     <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">Dağıtım güvenlik kuralı eşleşti</h1>
@@ -1934,6 +1941,7 @@ export function adminOperationalErrorTemplate({ code, customerEmail, serviceId, 
   const safeAction = String(action || "").replace(/[^a-zA-Z0-9_./: -]/g, "").slice(0, 180);
   const safeError = String(poolError || "").replace(/[\r\n<>]/g, " ").slice(0, 300);
   const subject = `[DeployVera] ${safeCode}: API hata bildirimi`;
+  const adminUrl = `${ADMIN_PANEL}/tiramisu/services`;
   const text = `${subject}\n\nHata kodu: ${safeCode}\nMüşteri: ${safeEmail}\nHizmet: ${safeId}\nDurum: ${safeState}\nİşlem: ${safeAction}\n${safeError ? `Not: ${safeError}\n` : ""}\n${adminUrl}`;
   const html = layout({ admin: true, severity: "danger", lang: "tr", body: (c) => `
     <h1 class="nb-text" style="margin:0 0 12px;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;color:${c.text};">API hata kodu oluştu</h1>

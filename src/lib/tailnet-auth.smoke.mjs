@@ -7,6 +7,7 @@ process.env.SESSION_SECRET = "tailnet-auth-smoke-secret-long-enough-0123";
 
 const {
   parseTailnetConfig, tailnetGate, tailnetRequestListener, TAILNET_SECRET_HEADER, TAILSCALE_LOGIN_HEADER,
+  TAILNET_SESSION_TTL_SECONDS, adminTailnetOnly, adminPanelOrigin,
 } = await import("./tailnet-auth.js");
 const { issueToken, requireAuth } = await import("./session.js");
 
@@ -34,6 +35,13 @@ const config = parseTailnetConfig(ENV);
 assert.equal(config.enabled, true);
 assert.equal(config.logins.get("founder@github"), FOUNDER);
 
+// Tailnet girişi olmayan kurulumda (Internal, yerel) kapı devre dışıdır; bağlantılar genel panele gider.
+let passed = false;
+adminTailnetOnly(parseTailnetConfig({}))({ tailnet: null }, null, () => { passed = true; });
+assert.equal(passed, true);
+assert.equal(adminPanelOrigin("https://p.test", {}), "https://p.test");
+assert.equal(adminPanelOrigin("https://p.test", ENV), "https://ops.example.ts.net");
+
 // --- uçtan uca: aynı uygulama iki dinleyicide ---
 const app = express();
 app.use(tailnetGate(config));
@@ -41,6 +49,8 @@ app.get("/whoami", (req, res) => res.json({
   tailnet: req.tailnet,
   leaked: Boolean(req.headers[TAILSCALE_LOGIN_HEADER] || req.headers[TAILNET_SECRET_HEADER]),
 }));
+app.use("/admin", adminTailnetOnly(config));
+app.get("/admin/x", (_req, res) => res.json({ admin: true }));
 app.get("/me", requireAuth, (req, res) => res.json({ id: req.user.id, authMethod: req.authMethod }));
 
 const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
@@ -93,6 +103,13 @@ try {
   assert.equal(r.body.reason, "TAILNET_IDENTITY_CHANGED");
   r = await get(tailnetServer, "/me", { authorization: `Bearer ${tailnetToken}`, ...spoof, [TAILSCALE_LOGIN_HEADER]: "pi@github" });
   assert.equal(r.body.reason, "TAILNET_IDENTITY_CHANGED");
+
+  // Yönetim uçları: genel adreste geçerli yönetici jetonu, kilit, cihaz jetonu ya da sahte başlıkla da 404; VPN'de açık.
+  for (const headers of [{}, spoof, { authorization: `Bearer ${founderToken()}`, "x-admin-unlock": "x" }, { authorization: "Mobile x" }]) {
+    assert.equal((await get(publicServer, "/admin/x", headers)).status, 404);
+  }
+  assert.equal((await get(tailnetServer, "/admin/x", { ...spoof, [TAILSCALE_LOGIN_HEADER]: "pi@github" })).status, 404);
+  assert.deepEqual((await get(tailnetServer, "/admin/x", spoof)).body, { admin: true });
 
   // 12 saati aşan oturum geçmez.
   const stale = founderToken({ amr: "tailscale", sid: "s0", tsStart: Date.now() - TAILNET_SESSION_TTL_SECONDS * 1000 - 1 });
