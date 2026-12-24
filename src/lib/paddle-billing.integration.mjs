@@ -213,6 +213,7 @@ try {
       customer_id: cusId,
       subscription_id: invSubId,
       currency_code: "TRY",
+      items: [{ price: { id: env.PADDLE_PRICE_STARTER_MONTHLY_ID, product_id: env.PADDLE_PRICE_STARTER_PRODUCT_ID, billing_cycle: { interval: "month" } } }],
       details: { totals: { subtotal: "19000", tax: "0", grand_total: "19000", currency_code: "TRY" } },
       custom_data: { userId, planId: "container-basic", billingCycle: "MONTHLY", invoiceId: pendingInv.id },
     },
@@ -300,6 +301,36 @@ try {
   assert.equal(Number(freeSvc.unit_price), 0);
   assert.equal(Number(freeSvc.discount_percent), 100);
   assert.equal(freeSvc.is_complimentary_grant, true);
+
+  // 9) custom_data tarayıcıda değiştirilebilir: ucuz fiyatla pahalı plan, yıllık dönem, pahalı fatura ya da kurulum alınamaz.
+  const [bigSvc] = await owner`
+    INSERT INTO services (user_id, plan_id, status, billing_cycle, unit_price, currency, cpu_limit, memory_mb, disk_gb, app_quota)
+    VALUES (${userId}, 'container-standard', 'PENDING', 'MONTHLY', 2690, 'TRY', 3, 4096, 20, 10)
+    RETURNING id
+  `;
+  const [bigInv] = await owner`
+    INSERT INTO invoices (user_id, service_id, number, status, currency, subtotal, tax_rate, tax_amount, total, billing_kind, due_at)
+    VALUES (${userId}, ${bigSvc.id}, ${`DV-BIG-${tag}`}, 'UNPAID', 'TRY', 2690, 0, 0, 2690, 'INITIAL', NOW() + interval '1 day')
+    RETURNING id
+  `;
+  const forged = { userId, planId: "container-standard", billingCycle: "YEARLY", invoiceId: bigInv.id, kind: "setup", package: "golive" };
+  const cheapItems = [{ price: { id: env.PADDLE_PRICE_STARTER_MONTHLY_ID, product_id: env.PADDLE_PRICE_STARTER_PRODUCT_ID, billing_cycle: { interval: "month" } } }];
+  await sendEvent({
+    event_id: `evt_forged_sub_${tag}`, event_type: "subscription.created", occurred_at: "2026-11-20T13:00:00Z",
+    data: { id: `sub_forged_${tag}`, customer_id: cusId, status: "active", currency_code: "TRY", items: cheapItems, custom_data: forged },
+  });
+  const forgedRes = await sendEvent({
+    event_id: `evt_forged_txn_${tag}`, event_type: "transaction.completed", occurred_at: "2026-11-20T13:00:02Z",
+    data: {
+      id: `txn_forged_${tag}`, customer_id: cusId, subscription_id: `sub_forged_${tag}`, currency_code: "TRY", items: cheapItems,
+      details: { totals: { subtotal: "19000", tax: "0", grand_total: "19000", currency_code: "TRY" } }, custom_data: forged,
+    },
+  });
+  assert.equal(forgedRes.setup, undefined);
+  const [forgedSvc] = await owner`SELECT plan_id, billing_cycle FROM services WHERE id = ${forgedRes.outcome.service_id}`;
+  assert.deepEqual({ ...forgedSvc }, { plan_id: "container-basic", billing_cycle: "MONTHLY" });
+  const [stillOpen] = await owner`SELECT i.status, s.status AS service_status FROM invoices i JOIN services s ON s.id = i.service_id WHERE i.id = ${bigInv.id}`;
+  assert.deepEqual({ ...stillOpen }, { status: "UNPAID", service_status: "PENDING" });
 
   console.log("paddle-billing integration ok");
 } finally {

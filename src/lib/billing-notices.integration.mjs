@@ -114,6 +114,7 @@ try {
     const pdSvc = await mkService(pdUser.id);
     const pdInv = await mkInvoice(pdSvc);
     const secret = "pdl_ntfset_bn_secret";
+    const penv = { PADDLE_ENABLED: "true", PADDLE_ENV: "sandbox", PADDLE_WEBHOOK_SECRET: secret, PADDLE_PRICE_STARTER_MONTHLY_ID: "pri_x" };
     const sign = (raw) => { const ts = Math.floor(Date.now() / 1000); return `ts=${ts};h1=${crypto.createHmac("sha256", secret).update(`${ts}:${raw}`).digest("hex")}`; };
     const [{ paddle_founder_discount_id: founderId }] = await sql`SELECT paddle_founder_discount_id()`;
     const event = {

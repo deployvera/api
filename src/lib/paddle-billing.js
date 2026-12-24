@@ -261,6 +261,7 @@ export async function preparePaddleCheckout(
     if (inv.status !== "UNPAID") throw new PaddleError("INVOICE_NOT_PAYABLE", "Bu fatura ödenemez");
     verifiedInvoiceId = inv.id;
     invMeta = inv;
+    resolvedPlanId = inv.plan_id;
     if (inv.billing_cycle) resolvedCycle = String(inv.billing_cycle).toUpperCase();
   }
 
@@ -374,6 +375,7 @@ function parseIsoTimestamp(value) {
 function normalizeCustomData(data) {
   const custom = data?.custom_data;
   if (!custom || typeof custom !== "object" || Array.isArray(custom)) {
+    return { userId: null, invoiceId: null, billingCycle: null, label: null, kind: null, packageId: null };
   }
   const userId = UUID_RE.test(String(custom.userId || "")) ? String(custom.userId) : null;
   const invoiceId = UUID_RE.test(String(custom.invoiceId || "")) ? String(custom.invoiceId) : null;
@@ -383,12 +385,44 @@ function normalizeCustomData(data) {
   const label = typeof custom.label === "string" && custom.label.trim() ? custom.label.trim().slice(0, 120) : null;
   const kind = custom.kind === "setup" ? "setup" : null;
   const packageId = kind && custom.package === "golive" ? "golive" : null;
+  return { userId, invoiceId, billingCycle, label, kind, packageId };
 }
 
+/**
+ * custom_data tarayıcıdan gelir ve değiştirilebilir; plan ile dönem yalnız Paddle'ın bildirdiği fiyattan çıkar.
+ * Ortam değişkeni eşlemesi veritabanındaki kimliklerden önce gelir. Tanınmayan fiyatta planId null kalır.
+ */
+async function resolvePaidItem(item, customCycle, { env, db }) {
+  const priceId = String(item?.price?.id || item?.price_id || "").trim();
+  const productId = String(item?.price?.product_id || item?.product?.id || "").trim();
+  const candidates = [
+    ...Object.entries(envPaddlePriceMap(env)).map(([id, cfg]) => ({ id, ...cfg })),
+    ...(await db`
+      SELECT id, paddle_product_id AS "productId", paddle_monthly_price_id AS "monthlyPriceId",
+             paddle_yearly_price_id AS "yearlyPriceId"
+      FROM plans WHERE paddle_product_id IS NOT NULL OR paddle_monthly_price_id IS NOT NULL OR paddle_yearly_price_id IS NOT NULL
+    `),
+  ];
+  const plan = (priceId && candidates.find((c) => c.monthlyPriceId === priceId || c.yearlyPriceId === priceId))
+    || (productId && candidates.find((c) => c.productId === productId))
+    || null;
   const interval = String(item?.price?.billing_cycle?.interval || "").toLowerCase();
+  let billingCycle = customCycle || "MONTHLY";
+  if (interval === "year" || (priceId && plan?.yearlyPriceId === priceId)) billingCycle = "YEARLY";
+  else if (interval === "month" || (priceId && plan?.monthlyPriceId === priceId)) billingCycle = "MONTHLY";
+  return { priceId, productId, planId: plan?.id ?? null, billingCycle };
 }
 
+/** Fatura ancak ödenen plan ve dönemle aynıysa bu ödemeye bağlanır; değilse ödeme kendi planına işlenir. */
+async function payableInvoiceId(custom, paid, logger) {
+  if (!custom.invoiceId || !custom.userId) return null;
+  const [inv] = await withUser(custom.userId, (tx) => tx`
+    SELECT s.plan_id, s.billing_cycle FROM invoices i JOIN services s ON s.id = i.service_id WHERE i.id = ${custom.invoiceId}
+  `);
+  if (inv && paid.planId && inv.plan_id === paid.planId && String(inv.billing_cycle).toUpperCase() === paid.billingCycle) {
+    return custom.invoiceId;
   }
+  logger.error(`[paddle] fatura ödenen fiyatla uyuşmuyor, bağlanmadı: fatura ${custom.invoiceId}, fiyat ${paid.priceId || "yok"}`);
   return null;
 }
 
@@ -457,6 +491,9 @@ export async function processPaddleWebhook(
       const subscriptionId = String(data?.id || "").trim();
       const customerId = String(data?.customer_id || "").trim();
       const firstItem = Array.isArray(data?.items) ? data.items[0] : null;
+      const paid = await resolvePaidItem(firstItem, custom.billingCycle, { env, db });
+      const { priceId, productId, billingCycle, planId: planHint } = paid;
+      const invoiceId = await payableInvoiceId(custom, paid, logger);
       const currencyCode = String(data?.currency_code || "USD").toUpperCase();
       const subTotals = data?.recurring_transaction_details?.totals ?? data?.next_transaction?.details?.totals ?? null;
       let subUnitPrice = null;
@@ -496,6 +533,7 @@ export async function processPaddleWebhook(
           ${occurredAt}::timestamptz,
           ${custom.label},
           ${revokeOnPastDue},
+          ${invoiceId}::uuid,
           ${isSandbox},
           ${subUnitPrice},
           ${subDiscountPercent}
@@ -539,10 +577,17 @@ export async function processPaddleWebhook(
       return { handled: true, eventId, eventType };
     }
 
+    // Kurulum da yalnız kurulum fiyatı ödendiyse açılır; değilse ödeme aşağıda kendi planına işlenir.
+    const setupPriceId = eventType === "transaction.completed" && custom.kind === "setup" && custom.packageId
+      ? (await db`SELECT paddle_setup_price_id(${custom.packageId}) AS price_id`)[0]?.price_id
+      : null;
+    if (setupPriceId && setupPriceId === (data?.items?.[0]?.price?.id || data?.items?.[0]?.price_id)) {
       // Kurulum hizmeti: abonelik/fatura kaydı oluşturulmaz; operatör için destek talebi açılır.
       const transactionId = String(data?.id || "").trim();
       const currencyCode = String(data?.currency_code || data?.details?.totals?.currency_code || "USD").toUpperCase();
       const total = amountFromLowestDenomination(data?.details?.totals?.grand_total ?? data?.details?.totals?.total ?? 0, currencyCode);
+      if (!custom.userId) {
+        return { handled: false, ignored: true, reason: "setup-user-missing", eventId, eventType };
       }
       if (onSetupPaid) {
         await onSetupPaid({ userId: custom.userId, packageId: custom.packageId, transactionId, total, currencyCode, sandbox: isSandbox });
@@ -557,6 +602,9 @@ export async function processPaddleWebhook(
         ? data.subscription_id.trim()
         : null;
       const firstItem = Array.isArray(data?.items) ? data.items[0] : null;
+      const paid = await resolvePaidItem(firstItem, custom.billingCycle, { env, db });
+      const { priceId, productId, billingCycle, planId: planHint } = paid;
+      const invoiceId = await payableInvoiceId(custom, paid, logger);
       const currencyCode = String(data?.currency_code || data?.details?.totals?.currency_code || "USD").toUpperCase();
       const totals = data?.details?.totals ?? {};
       const preDiscountSubtotal = amountFromLowestDenomination(totals.subtotal ?? totals.grand_total ?? 0, currencyCode);
@@ -591,6 +639,7 @@ export async function processPaddleWebhook(
           ${customerId},
           ${custom.userId}::uuid,
           ${subscriptionId},
+          ${invoiceId}::uuid,
           ${planHint},
           ${priceId},
           ${productId},
@@ -629,6 +678,7 @@ export async function processPaddleWebhook(
         !isSandbox
         && outcome?.newly_paid
         && outcome?.user_id
+        && !invoiceId
         && total > 0
         && !isFreeDiscount
         && (discountPercent == null || discountPercent < 100)
