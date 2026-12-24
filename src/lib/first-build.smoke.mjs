@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { startFirstBuild, firstBuildFailureCode, firstBuildNeedsReason } from "./first-build.js";
 
 const quiet = { warn() {} };
 const created = { id: "dep-1", status: "QUEUED", domain: "app.example.test" };
@@ -53,6 +54,13 @@ const created = { id: "dep-1", status: "QUEUED", domain: "app.example.test" };
   assert.equal(firstBuildFailureCode(Object.assign(new Error(), { code: "DEPLOYMENT_SECURITY_SCAN_UNAVAILABLE" })), "FIRST_BUILD_NOT_STARTED:DEPLOYMENT_SECURITY_SCAN_UNAVAILABLE");
   assert.equal(firstBuildFailureCode(new Error("x")), "FIRST_BUILD_NOT_STARTED:");
   assert.equal(firstBuildFailureCode({ code: "bad code; drop" }), "FIRST_BUILD_NOT_STARTED:");
+  // Karantina satırı önce STOPPED yapar; nedeni yine yazılmalı, var olan neden ezilmemeli.
+  const locked = { status: "STOPPED", quarantined_at: "2026-12-24T05:26:31Z", last_error: null, latest_build: null };
+  assert.equal(firstBuildNeedsReason(locked), true);
+  assert.equal(firstBuildNeedsReason({ ...locked, last_error: "RUNTIME_PROXY_TUNNEL" }), false);
+  assert.equal(firstBuildNeedsReason({ ...locked, quarantined_at: null }), false, "elle durdurulan uygulama");
+  assert.equal(firstBuildNeedsReason({ status: "QUEUED", latest_build: null }), true);
+  assert.equal(firstBuildNeedsReason({ status: "QUEUED", latest_build: { id: "1" } }), false);
 }
 
 // Müşterinin oluşturma rotası ilk derlemeyi sunucuda başlatır.

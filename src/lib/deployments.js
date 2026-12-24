@@ -82,6 +82,7 @@ import { lsRemotePublic, PublicGitError } from "./public-git.js";
 import { isNoopStatusChange } from "./status-noop.js";
 import { createStableSyncGate } from "./monitor-sync-gate.js";
 import { abuseFlaggedForAdminMail, CONTAINED_ERROR_RE } from "./abuse-signals/process-signatures.js";
+import { firstBuildFailureCode, firstBuildNeedsReason } from "./first-build.js";
 import { createCommitStatusCache } from "./commit-status-cache.js";
 import { commitMatches, selectRollbackOptions, ROLLBACK_PREVIOUS, previousKnownGoodBuild } from "./rollback-target.js";
 import { autoDeployToggleBlock, creationPlanFeatures, FREE_PLAN_ID, isValidPort, legacyAutoDeployRestorable, paidFeaturesInUse, ParityError } from "./panel-parity.js";
@@ -2056,6 +2057,7 @@ async function recordEvent(userId, deploymentId, action, status = "QUEUED", deta
  */
 export async function markFirstBuildNotStarted(userId, deploymentId, error) {
   const current = await findDeployment(userId, deploymentId);
+  if (!firstBuildNeedsReason(current)) return current ?? null;
   const lastError = firstBuildFailureCode(error);
   return setStatus(userId, deploymentId, current.quarantined_at ? "STOPPED" : "FAILED", { lastError });
 }
