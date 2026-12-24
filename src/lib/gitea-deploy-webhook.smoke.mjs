@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -22,6 +23,7 @@ assert.equal(giteaTargetMatchesSignedRepository(victim, 42), true);
 assert.equal(giteaTargetMatchesSignedRepository({ source_provider: "PUBLIC", source_project_id: null }, 7), false);
 assert.equal(giteaTargetMatchesSignedRepository({ source_provider: "GITEA", source_project_id: null }, 7), false);
 assert.equal(giteaTargetMatchesSignedRepository(victim, null), true, "yönetici sistem webhook'u (paylaşılan sır) değişmez");
+const indexSrc = appSource;
 assert.match(indexSrc, /signedRepositoryId: repositorySigned \? repositoryId : null/);
 const dep = fs.readFileSync(new URL("./deployments.js", import.meta.url), "utf8");
 assert.match(dep, /giteaTargetMatchesSignedRepository\(target, signedRepositoryId\)/);

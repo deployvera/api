@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -24,4 +25,5 @@ retryAfter=undefined;{const quiet=await status(owner,'app');assert.equal(quiet.r
 sourceCode=null;
 await assert.rejects(status('other','app'),{code:'DEPLOYMENT_NOT_FOUND'});
 buildsFail=true;await assert.rejects(status(owner,'app'),/provider unavailable/);
+assert.match(appSource,/router.get\("\/deployments\/:id\/commit-status", requireAuth, requirePrivilegedAccountUnlock,/);
 console.log('✓ owner-scoped partial commit evidence retains the admin unlock boundary');

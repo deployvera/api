@@ -1,6 +1,8 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {runInNewContext} from 'node:vm';
+const text=appSource;
 const fn=text.match(/(function githubErrorResponse[\s\S]*?\n})/)[1];
 class GitHubError extends Error{constructor(code){super(code);this.code=code;}}
 const extras=text.match(/(function rateLimitExtras[\s\S]*?\n})/)[1];

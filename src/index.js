@@ -1,4 +1,5 @@
 import "./instrument.js";
+import { existsSync } from "node:fs";
 import { plainRuleName } from "./lib/risk-severity.js";
 import { normalizeMailLang } from "./lib/mail-language.js";
 import { workspaceBody, workspaceTarget, authorizeWorkspace, checkWorkspaceTicket, workspaceAction, WorkspaceError } from "./lib/container-workspace.js";
@@ -16,9 +17,11 @@ import { createSubscriptionService, sqlStore, upsertPendingSubscriber, activateR
 import {loadContainerUsage} from "./lib/sentinel-metrics.js";
 import { resourceMonitorFailure } from "./lib/resource-monitor-error.js";
 import {makeBuildResourceUsage} from "./lib/build-resource-usage.js";
+import { scheduleCriticalSecurityMail } from "./lib/security-advisories.js";
 import { enqueueOnboardingNudge, scheduleOnboardingNudges } from "./lib/onboarding-nudge.js";
 import { scheduleFreemiumUpsells } from "./lib/freemium-upsell.js";
 import { scheduleTrialEndValueMails } from "./lib/trial-end-value.js";
+import { scheduleEmailOutboxRetry } from "./lib/email-outbox-retry.js";
 import { scheduleLogArchivePurge } from "./lib/log-archive-retention.js";
 import { scheduleWeeklyDigests } from "./lib/weekly-digest.js";
 import * as userIpAudit from "./lib/user-ip-audit.js";
@@ -45,7 +48,9 @@ import {makeClientIpMode} from "./lib/client-ip-mode.js";
 import { applicationView, applyClientIpMode, applyPreviewAuth, isEngine } from "./lib/runtime.js";
 import {makeDeploymentStorage} from "./lib/deployment-storage.js";
 import * as newsletter from "./lib/newsletter.js";
+import { normalizeEmail as normalizeNewsletterEmail, verifyUnsubscribeToken } from "./lib/newsletter-content.js";
 import { readLegalAcceptance, recordLegalAcceptance } from "./lib/legal-acceptance.js";
+import { customerResourceUsage } from "./lib/resource-usage.js";
 import { awardUserMilestone } from "./lib/user-milestone.js";
 import { createReportCache } from "./lib/report-cache.js";
 import { createReportCacheStore } from "./lib/report-cache-store.js";
@@ -134,8 +139,10 @@ import {
 } from "./lib/tailnet-auth.js";
 import { credentialProof, credentialIsCurrent } from "./lib/login-challenge.js";
 import { userActivityMiddleware } from "./lib/activity.js";
+import { lookupIpGeo, recordUserSignupGeo, recordVisitorPageView, trafficTelemetryMiddleware } from "./lib/geo-ip.js";
 import { logLogin, listLoginEvents } from "./lib/login-events.js";
 import { captureAttribution, recordMarketingEvent } from "./lib/marketing.js";
+import { ProductJourneyError, pruneProductJourney, recordRegistrationFeedback, recordJourneyEvent, recordServerJourney } from "./lib/product-journey.js";
 import { syncPaddleAll } from "./lib/paddle-transactions.js";
 import { createErrorTrackingRuntime, createErrorTrackingRouter, createAlertHandler, createAlertLimiter, notifyNewIssues, ALERT_POLL_INTERVAL_MS, ALERT_JSON_OPTIONS, alertParseErrorHandler } from "./lib/error-tracking/index.js";
 import { sendErrorTrackingAlertMail, sendTicketReplyMail, sendAdminTicketEscalationMail } from "./lib/mailer.js";
@@ -145,14 +152,21 @@ import { callTriageModel } from "./lib/support-auto-reply/model.js";
 import { acceptRetentionOffer, retentionOfferFor, RetentionOfferError } from "./lib/retention-offer.js";
 import { cancelPaddleSubscriptionForService } from "./lib/service-cancel.js";
 import {BehaviorError,behaviorEnabled} from "./lib/visitor-behavior.js";
+import { recordBehaviorBatch, pruneBehaviorEvents } from "./lib/visitor-behavior-db.js";
+import { growthReport } from "./lib/analytics-growth.js";
 import { runBillingCycle } from "./lib/billing-cron.js";
 import { notifyInvoiceEvent, notifyOwnerPaymentProblem } from "./lib/billing-notices.js";
+import { sendOtpMail, sendNewsletterConfirmMail, sendReferralJoinedMail, sendAdminReviewSubmittedMail, sendAdminVerifiedUserMail, sendAdminTrialStartedMail, sendLoginAlertMail, sendAgentAccessGrantedMail, sendPublicContactMail, sendAdminOperationalErrorMail, verifyConnection, isConfigured as mailConfigured, isRecipientSuppressed } from "./lib/mailer.js";
+import { requestReset, completeReset, changePassword, forceSetPassword, createChangeChallenge, consumeChangeChallenge, passwordPolicy, setExpiryPolicy, verifyCurrentPassword, PASSWORD_MAX_AGE_DAYS, PASSWORD_HARD_MAX_AGE_DAYS, ResetError } from "./lib/password-reset.js";
 import { MIN_LENGTH, minLengthForUser } from "./lib/password-policy.js";
+import { internalMode, internalAllowedEmailDomain, isInternalEmail, internalBrandName, internalBrandResponseMiddleware, internalVeyraBlockMiddleware, internalSignupLock } from "./lib/internal-mode.js";
 import * as coolifyClient from "./lib/coolify.js";
+import { makeAccessGate, stopExpiredInternalAccounts } from "./lib/internal-accounts.js";
 import { makeBridgeItemOwners } from "./lib/bridge-item-owners.js";
 import { createEngineOwnerMiddlewares } from "./lib/engine-owner-lookup.js";
 import { createEngineTrafficMiddlewares } from "./lib/engine-traffic.js";
 import { createAdminActionToken, createEngineAdminActionMiddlewares, createResourceResolver } from "./lib/engine-admin-actions.js";
+import { listPm2Processes, pm2ErrorResponse } from "./lib/pm2-proxy.js";
 import { scheduleAccessPoller, sqlAccessStore } from "./lib/access-poller.js";
 import { internalScrubCommercialMiddleware, isInternalBlockedApiPath, signupProfileProblem, suspendedAppealProblem } from "./lib/panel-parity.js";
 import { netgsmConfigured, sendNetgsmOtp } from "./lib/netgsm.js";
@@ -196,6 +210,7 @@ import {
   prepareSetupCheckout,
   processPaddleWebhook,
 } from "./lib/paddle-billing.js";
+import { DomainRegistrationError, RegistrarError, registrarOverview, searchDomains, listDomainRegistrations, createDomainRegistration } from "./lib/domain-registrations.js";
 import {
   AccountDomainError,
   listAccountDomains,
@@ -210,14 +225,18 @@ import {
 } from "./lib/account-domains.js";
 import { applyAutoSetup, checkTarget, lookupDnsProvider, startDomainConnect } from "./lib/dns-auto-setup.js";
 import { DnsProviderError } from "./lib/dns-providers.js";
+import { CustomDomainError } from "./lib/custom-domains.js";
 import * as coolifyApi from "./lib/coolify.js";
 import { rollbackOptionsForPanel } from "./lib/rollback-target.js";
+import { makePublicExposureAdminOnly } from "./lib/internal-public-exposure.js";
 import {
   claimIdempotencyRequest,
   completeIdempotencyRequest,
   IdempotencyError,
 } from "./lib/idempotency.js";
+import { createDeployment, deployGitHubPush, deployGiteaPush, recoverMissedGitHubPushes, disableNativeManagedAutoDeploy, reauthorizeLegacyGitHubDeployments, findDeployment, updateDeployment, moveDeployment, deploy as runDeploy, queuePushBuild, markFirstBuildNotStarted, setAutoDeploy, getRuntimeDiagnosis, internalGiteaConnectorAllowed, setCustomDomain, listCustomDomainConnections, checkCustomDomainConnection, setDeploymentExposure, assertServiceOperable, getDeploymentBuildSettings, setDependencyPatch, updateDeploymentBuildSettings, prepareCustomDomainVerification, removeCustomDomain, control as controlDeployment, coalescedStatusSync, syncDeployments, removeDeployment, logs as deploymentLogs, syncAllDeployments, reconcileAllDeploymentResources, listBuilds, listRollbackOptions, rollbackBuild, listRepositoryCommits, deploymentCommitStatus, listRepositoryBranches, deployRepositoryCommit, getBuild, cancelBuild, listEnv, applyRuntimeEnvironment, setEnvBulk, setEnvVar, removeEnvVar, stopAllForService, stopAllForAccount, reconcileDeploymentDrift, DeployError } from "./lib/deployments.js";
 import { getDeploymentSecurity } from "./lib/image-scan.js";
+import { projectBackups, projectBackupTargets } from "./lib/project-backups-service.js";
 import { ProjectBackupError } from "./lib/project-backups.js";
 import { startFirstBuild } from "./lib/first-build.js";
 import { isWindowIntent } from "./lib/account-reauth-window.js";
@@ -226,6 +245,7 @@ import { sweepSuspendedAccountResources } from "./lib/suspended-resource-sweeper
 import { inspectRepository, repositoryBranches } from "./lib/repository-inspection.js";
 import { composeDeploymentsEnabled, ComposeRejectedError } from "./lib/compose-guard.js";
 import { COMPOSE_LIMITS } from "./lib/compose-validator.js";
+import { BASE_DOMAIN as coolifyBaseDomain, restartApplication as coolifyRestartApplication, isConfigured as coolifyConfigured, isGitHubConfigured as coolifyGitHubConfigured, listApplicationDeployments, triggerDeploy as triggerCoolifyDeploy, deleteProject as deleteCoolifyProject, setRiskContainmentHandler as setCoolifyRiskContainmentHandler } from "./lib/coolify.js";
 import { removeServiceProject } from "./lib/service-project-cleanup.js";
 import * as github from "./lib/github.js";
 import * as gitlab from "./lib/gitlab.js";
@@ -255,6 +275,7 @@ import {
   updateProfile,
   ProfileError,
 } from "./lib/profile.js";
+import { listTickets, findTicket, markTicketSeen, createTicket, addCustomerReply, adminListTickets, addCustomerAttachment, findCustomerAttachment, TicketError } from "./lib/tickets.js";
 import { FeedbackError, submitMcpFeedback } from "./lib/mcp-feedback.js";
 import {
   scanTicketAttachment,
@@ -269,6 +290,7 @@ import {
   TrialError,
 } from "./lib/trial.js";
 import { isPracticalEmailAddress, normalizeEmailAddress } from "./lib/email-address.js";
+import { listConnectionsForUser, issueSession as issueDatabaseSession, DatabaseConnectionError } from "./lib/database-connections.js";
 import {
   listManagedDatabases,
   managedDatabaseLogs,
@@ -2131,89 +2153,607 @@ router.get("/sessions", requireAuth, async (req, res) => {
     const sessions = await listSessions(req.user.id);
     res.json({ status: "ok", sessions });
   } catch (error) {
+    res.status(500).json({ status: "Error listing sessions", error: error.message });
   }
 });
 
+router.get("/login-events", requireAuth, async (req, res) => {
   try {
+    res.json({ status: "ok", events: await listLoginEvents(req.user.id, 25) });
   } catch (error) {
+    console.error("[auth] giriş geçmişi okunamadı", error);
+    res.status(500).json({ status: "Error", code: "LOGIN_EVENTS_UNAVAILABLE" });
   }
 });
 
+/** Bir cihazı uzaktan düşürür. */
+router.delete("/sessions/:id", requireAuth, async (req, res) => {
   try {
-  } catch (error) {
-  }
-});
-
-
-  try {
+    const revoked = await revokeSessionById(req.user.id, req.params.id);
+    if (!revoked) {
+      return res.status(404).json({ status: "Session not found", code: "SESSION_NOT_FOUND" });
     }
+    res.json({ status: "ok" });
   } catch (error) {
+    res.status(500).json({ status: "Error revoking session", error: error.message });
   }
 });
 
+/**
+ * Oturumu başlatıp yanıtı kurar. Giriş üç ayrı yerden bitebiliyor
+ * (doğrudan, 2FA sonrası, zorunlu şifre değişikliği sonrası); üçünde de
+ * aynı işi yapmak yerine tek yerde.
+ */
+async function completeLogin(req, res, account, remember) {
+  // Tek giriş noktası: /login, /login/mfa ve /login/change-password
+  // buraya düşüyor — üçü için de ayrı ayrı loglamaya gerek kalmıyor.
+  const device = deviceInfoFrom(req);
+  void logLogin(account.id, account.email, { success: true, ...device })
+    .catch((error) => console.warn(`[auth] giriş kaydı yazılamadı: ${error.message}`));
+
+  const { token, expiresInSeconds } = issueToken(account);
+  recordServerJourney(account.id, "sign_in");
+  const remembered = Boolean(remember);
+  const session = await startSession(account.id, { remembered, ...device });
+  setRefreshCookie(res, session.token, { remembered, ttlSeconds: session.ttlSeconds });
+
+  // Bildirim SMTP arızasında girişi bloke etmez. Yalnız gerçek başarılı
+  // girişte çalışır; refresh-token yenilemeleri yeni e-posta üretmez.
+  void sendLoginAlertMail({
+    to: account.email,
+    name: [account.name, account.surname].filter(Boolean).join(" ") || null,
+    signedInAt: new Date(),
+    ...device,
+    lang: req.body.lang,
+    theme: req.body.theme,
+  }).catch((error) => {
+    console.warn(`[mail] giriş uyarısı gönderilemedi: ${error.message}`);
+  });
+
+  const policy = await passwordPolicy(account.id);
+
+  return res.json({
+    status: "Login successful",
+    token,
+    expiresInSeconds,
+    remembered,
+    // Süre dolmak üzereyse panel uyarı gösterir.
+    passwordDaysLeft: policy.daysLeft,
+    user: publicUser(account),
+  });
+}
+
+// --------------------------------------------- iki adımlı doğrulama ---
+
+const mfaIpLimiter = rateLimit({ name: "mfa-ip", max: 15, windowSeconds: 900, keyFrom: clientIp });
+const mfaChallengeLimiter = rateLimit({ name: "mfa-challenge", max: 6, windowSeconds: 900, keyFrom: bodyToken("challengeToken") });
+
+/** Girişin ikinci adımı: kod doğruysa oturum burada açılıyor. */
+router.post("/login/mfa", tarpitToken("mfa", "challengeToken"), mfaIpLimiter, mfaChallengeLimiter, reqBody(["challengeToken", "code"]), async (req, res) => {
+  let mfaAccountId = "";
   try {
+    const grant = await mfa.consumeChallenge(req.body.challengeToken);
+    const { userId } = grant;
+    mfaAccountId = String(userId);
+    await mfa.verify(userId, req.body.code);
+    if (!await credentialIsCurrent(grant)) {
+      throw new mfa.MfaError("CHALLENGE_INVALID", "Doğrulama isteği geçersiz ya da süresi doldu");
+    }
+
+    // Bu adımda henüz oturum yok, dolayısıyla RLS bağlamı da yok:
+    // kullanıcıyı kimlik doğrulama yüzeyinden okuyoruz.
+    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
+
+    // Parola adımı ile kod adımı arasında hesap askıya alınmış olabilir.
+    if (account.status !== "ACTIVE") {
+      return res.status(400).json({ status: "User is not active", code: account.status });
+    }
+
+    const policy = await passwordPolicy(account.id);
+    if (policy.expired) {
+      const challenge = await createChangeChallenge(account.id, grant.credential);
+      return res.status(200).json({
+        status: "Password change required",
+        code: "PASSWORD_CHANGE_REQUIRED",
+        reason: policy.mustChange ? "ADMIN_RESET" : "EXPIRED",
+        changeToken: challenge.token,
+        expiresInSeconds: challenge.expiresInSeconds,
+      });
+    }
+
+    return completeLogin(req, res, account, req.body.remember);
   } catch (error) {
+    if (error instanceof mfa.MfaError) {
+      authFail(req, error.code === "MFA_TOO_MANY" ? "locked" : "mfa_failed", error.code, mfaAccountId);
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    console.error("[mfa] giriş doğrulaması başarısız:", error);
+    res.status(500).json({ status: "Error verifying second factor" });
   }
 });
 
+/** Hesap ayarlarındaki 2FA durumu. */
+router.get("/mfa", requireAuth, async (req, res) => {
   try {
-  } catch (error) {
-  }
-});
-
-  try {
+    res.json({ status: "ok", ...(await mfa.getState(req.user.id)) });
   } catch (error) {
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+/** Kurulum: anahtar ve QR adresi üretir. Henüz etkin değil. */
+router.post("/mfa/setup", requireAuth, requireAccountReauth, async (req, res) => {
   try {
+    const { secret, uri } = await mfa.startEnrollment(req.user.id, req.user.email);
+    res.json({ status: "ok", secret, uri });
   } catch (error) {
+    if (error instanceof mfa.MfaError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
     res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
-
-
+/** Doğru kod girilince etkinleşir; kurtarma kodları YALNIZCA burada döner. */
+router.post("/mfa/enable", requireAuth, reqBody(["code"]), async (req, res) => {
   try {
+    const { recoveryCodes } = await mfa.completeEnrollment(req.user.id, req.body.code);
+    res.json({ status: "Two-factor enabled", recoveryCodes });
   } catch (error) {
-  }
-});
-
-  try {
-  } catch (error) {
-  }
-});
-
-  try {
+    if (error instanceof mfa.MfaError) {
+      return res.status(400).json({ status: error.message, code: error.code });
     }
-  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+/** Kapatmadan önce kod isteniyor; yöneticide veritabanı zaten engelliyor. */
+router.post("/mfa/disable", requireAuth, reqBody(["code"]), async (req, res) => {
   try {
+    await mfa.verify(req.user.id, req.body.code);
+    await mfa.disable(req.user.id);
+    // MFA kapanınca parola+MFA ile üretilmiş ajan erişimi artık geçerli güvence taşımaz.
+    await revokeAllAgentCredentials(req.user.id);
+    res.json({ status: "Two-factor disabled" });
   } catch (error) {
+    if (error instanceof mfa.MfaError) {
+      return res.status(400).json({ status: error.message, code: error.code });
+    }
+    res.status(500).json({ status: "Error", error: error.message });
   }
 });
 
+// ------------------------------------------------------- şifre sıfırlama ---
 
+const resetRequestIpLimiter = rateLimit({ name: "reset-request-ip", max: 5, windowSeconds: 3600, keyFrom: clientIp });
+const resetRequestAccountLimiter = rateLimit({ name: "reset-request-account", max: 2, windowSeconds: 3600, keyFrom: ipAndEmail });
+const resetCompleteIpLimiter = rateLimit({ name: "reset-complete-ip", max: 20, windowSeconds: 3600, keyFrom: clientIp });
+const resetCompleteTokenLimiter = rateLimit({ name: "reset-complete-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("token") });
+
+/**
+ * Sıfırlama bağlantısı ister.
+ *
+ * Yanıt HER ZAMAN aynı: adres kayıtlı olsa da olmasa da "gönderildi".
+ * Aksi halde bu uç nokta, hangi e-postaların sistemde olduğunu öğrenmek
+ * için taranabilirdi.
+ */
+router.post("/forgot-password", tarpitFloor, authMailIpLimiter, authMailDailyIpLimiter, resetRequestIpLimiter, resetRequestAccountLimiter, reqBody(["email"]), async (req, res) => {
+  try {
+    await requestReset(req.body.email, { ip: clientIp(req), lang: req.body.lang, theme: req.body.theme });
+  } catch (error) {
+    // Gönderim hatası da dışarı sızmamalı; kayıtlı olmayan adresle aynı
+    // görünmeli. Ama günlüğe düşsün.
+    console.error(`[auth] sıfırlama isteği başarısız: ${error.message}`);
+  }
+
+  res.json({ status: "If the address is registered, a reset link has been sent." });
+});
+
+/** Bağlantıdaki jetonla yeni parolayı yazar. */
+router.post("/reset-password", tarpitToken("reset", "token"), resetCompleteIpLimiter, resetCompleteTokenLimiter, reqBody(["token", "password"]), async (req, res) => {
+  try {
+    await completeReset(req.body.token, req.body.password);
+    res.json({ status: "Password updated" });
+  } catch (error) {
+    if (error instanceof ResetError) {
+      if (error.code === "RESET_INVALID") authFail(req, "reset_failed", error.code);
+      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
+    }
+    console.error("[auth] şifre sıfırlanamadı:", error);
+    res.status(500).json({ status: "Error resetting password" });
+  }
+});
+
+/** Girişte zorunlu şifre değişikliği; bitince oturum açılıyor. */
+const changePasswordIpLimiter = rateLimit({ name: "login-change-ip", max: 20, windowSeconds: 3600, keyFrom: clientIp });
+const changePasswordTokenLimiter = rateLimit({ name: "login-change-token", max: 5, windowSeconds: 3600, keyFrom: bodyToken("changeToken") });
+
+router.post("/login/change-password", tarpitToken("change-password", "changeToken"), changePasswordIpLimiter, changePasswordTokenLimiter, reqBody(["changeToken", "password"]), async (req, res) => {
+  try {
+    const { userId, credential } = await consumeChangeChallenge(req.body.changeToken);
+    // Workspace: ilk girişten sonra kapatılan ya da süresi dolan hesabın elindeki değişim jetonu şifre
+    // koyup oturum alamaz; girişteki kodlarla reddedilir.
+    if (internalMode()) {
+      const blocked = await internalAccountGate.blockedReason(userId);
+      if (blocked) {
+        return res.status(403).json({ status: blocked === "ACCOUNT_EXPIRED" ? "Account has expired" : "Account is disabled", code: blocked });
+      }
+    }
+    await forceSetPassword(userId, req.body.password, credential);
+
+    const [account] = await sql`SELECT * FROM auth_find_by_id(${userId})`;
+    if (!account) return res.status(400).json({ status: "User not found", code: "USER_NOT_FOUND" });
+
+    if (account.status !== "ACTIVE") {
+      return res.status(400).json({ status: "User is not active", code: account.status });
+    }
+    return completeLogin(req, res, account, req.body.remember);
+  } catch (error) {
+    if (error instanceof ResetError) {
+      if (error.code === "CHALLENGE_INVALID") authFail(req, "reset_failed", error.code);
+      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
+    }
+    console.error("[auth] zorunlu şifre değişikliği başarısız:", error);
+    res.status(500).json({ status: "Error" });
+  }
+});
+
+/** Oturum içinden şifre değiştirme — mevcut şifre isteniyor. */
+router.post("/change-password", requireAuth, reqBody(["currentPassword", "password"]), async (req, res) => {
+  try {
+    await changePassword(req.user.id, req.body.currentPassword, req.body.password);
+    // Bu oturum da düştü; panel yeniden giriş isteyecek.
+    clearRefreshCookie(res);
+    res.json({ status: "Password changed" });
+  } catch (error) {
+    if (error instanceof ResetError) {
+      return res.status(400).json({ status: error.message, code: error.code, minLength: error.minLength });
+    }
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+// Veritabanı parolası/oturumu gibi sır erişimleri, kısa ömürlü access tokena
+// ek olarak yakın zamanda girilmiş hesap parolasını (ve açıksa MFA'yı) ister.
+const accountReauthLimiter = rateLimit({
+  // Admins frequently authorize several independent secret/environment
+  // changes in one session. Keep a finite ceiling while leaving customer
+  // brute-force limits unchanged.
+  name: "account-reauth", max: (req) => req.user?.role === "admin" ? 30 : 10, windowSeconds: 900,
+  keyFrom: (req) => `${req.user.id}:${clientIp(req)}`,
+});
+const ACCOUNT_REAUTH_PATH = /^(?:\/mfa\/setup|\/me|\/me\/access-tokens|\/assistant-tokens(?:\/[^/?#]+)?|\/oauth\/authorize\/approve|\/approvals\/[^/?#]+\/approve|\/(?:github|gitlab|gitea)|\/services\/[^/?#]+(?:\/cancel)?|\/deployments\/[^/?#]+(?:\/(?:logs|sensitive-logs|workspace|builds\/[^/?#]+|log-archive(?:\/\d{4}-\d\d-\d\d)?)|\/envs(?:\/bulk|\/[^/?#]+)?|\/backups\/(?:config\/[0-9a-f-]{36}\/restore|volumes\/restore))?|\/(?:database-connections\/[^/?#]+\/session|managed-databases\/[^/?#]+\/(?:dump|restore|connection|session|mongo-session|redis-session|compass|explorer|logs|backups\/[A-Za-z0-9_-]{8,64}\/restore)))$/;
+
+function canonicalSensitiveReadScope(method, path) {
+  if (String(method).toUpperCase() !== "GET") return null;
+  if (/^\/managed-databases\/[^/?#]+\/logs$/.test(String(path))) return String(path);
+  const match = String(path).match(/^\/deployments\/([^/?#]+)\/(?:logs|builds\/[^/?#]+|log-archive(?:\/\d{4}-\d\d-\d\d)?)$/);
+  return match ? `/deployments/${match[1]}/sensitive-logs` : null;
+}
+
+function normalizeRequestedScope(body, { adminAction = false } = {}) {
+  const method = String(body?.method || "").toUpperCase();
+  const path = String(body?.path || "");
+  const methods = adminAction
+    ? new Set(["POST", "PUT", "PATCH", "DELETE"])
+    : new Set(["GET", "POST", "PATCH", "DELETE"]);
+  const allowedPath = adminAction
+    ? path.startsWith("/admin/") && path !== "/admin/reauth"
+    : ACCOUNT_REAUTH_PATH.test(path);
+  if (!methods.has(method) || !allowedPath || path.length > 500 || /[?#\r\n]/.test(path)) {
+    throw new ResetError("REAUTH_SCOPE_INVALID", "Geçersiz işlem hedefi");
+  }
+  const sensitiveReadPath = canonicalSensitiveReadScope(method, path);
+  return { method, path: sensitiveReadPath || path, reusable: Boolean(sensitiveReadPath) };
+}
 
 router.post(
+  "/account/reauth",
+  requireAuth,
+  tarpitUser("account-reauth"),
+  accountReauthLimiter,
+  reqBody(["password", "method", "path"]),
   async (req, res) => {
     try {
+      if (!await verifyCurrentPassword(req.user.id, req.body.password)) {
+        return res.status(400).json({ status: "Wrong password", code: "WRONG_PASSWORD" });
       }
 
+      const state = await mfa.getState(req.user.id);
+      const mfaVerified = !internalMode() && state.enabled;
+      let mfaResult = null;
+      if (mfaVerified) {
+        if (!req.body.code) {
+          return res.status(400).json({ status: "Authenticator code required", code: "MFA_INVALID" });
+        }
+        mfaResult = await mfa.verify(req.user.id, req.body.code);
+      }
 
+      const scope = normalizeRequestedScope(req.body);
+      const grant = scope.reusable
+        ? await mfa.grantAccountReadReauth(req.user.id, scope.method, scope.path)
+        : await mfa.grantAccountReauth(req.user.id, scope.method, scope.path);
+      const adminUnlock = await unlockAfterAccountReauth(req.user.id, {
+        mfaVerified, requested: req.body.unlockAdmin === true,
+      }, {
+        roleOf: async (userId) => (await sql`SELECT auth_user_role(${userId})`)[0]?.auth_user_role,
+        internalMode,
+        grantUnlock: (userId) => mfa.grantUnlock(userId),
+        revokeUnlock: (userId) => mfa.revokeUnlock(userId),
+        audit: () => {
+          req.admin = { id: req.user.id };
+          return admin.logAdmin(req, "ADMIN_UNLOCK", { detail: { method: mfaResult?.method, via: "ACCOUNT_REAUTH" } });
+        },
+      });
+      const window = isWindowIntent(scope.method, scope.path)
+        ? await mfa.grantAccountWindow(req.user.id, req.authJti)
+        : null;
+      res.json({
+        status: "ok", mfaRequired: state.enabled, reusable: scope.reusable, ...grant,
+        ...(window ? { window } : {}),
+        ...(adminUnlock ? { adminUnlock } : {}),
       });
     } catch (error) {
+      if (error instanceof mfa.MfaError || error instanceof ResetError) {
         return res.status(400).json({ status: error.message, code: error.code });
       }
+      console.error("[auth] hesap yeniden doğrulaması başarısız:", error);
+      res.status(500).json({ status: "Error", code: "REAUTH_UNAVAILABLE" });
     }
   },
 );
 
-
+async function requireAccountReauth(req, res, next) {
+  // Kişisel erişim anahtarı (PAT) etkileşimsizdir: kapsamı, oturum açıkken kullanıcı
+  // tarafından bilinçli verilmiştir ve izin listesiyle sınırlıdır. Yeniden doğrulama
+  // (parola/MFA) başlığı ajanlar için üretilemez; yönetici hesapları zaten
+  // requirePrivilegedAccountUnlock ile ayrıca kilitlidir.
+  if (req.pat) return next();
+  // Tailnet oturumu: kimlik her istekte tailscaled'den doğrulanır; parola penceresi açılmaz.
+  if (isTailnetSession(req)) return next();
+  try {
+    const scope = admin.actionScope(req);
+    const sensitiveReadPath = canonicalSensitiveReadScope(scope.method, scope.path);
+    // Açık pencere içinde yalnız izinli (düşük/orta riskli) niyetler başlıksız geçer;
+    // denetim kaydı rota işleyicilerinde olduğu gibi sürer.
+    if (isWindowIntent(scope.method, scope.path) && await mfa.getAccountWindow(req.user.id, req.authJti)) {
+      return next();
     }
+    const accepted = sensitiveReadPath
+      ? await mfa.checkAccountReadReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          sensitiveReadPath,
+        )
+      : await mfa.consumeAccountReauth(
+          req.user.id,
+          req.headers["x-account-reauth"],
+          scope.method,
+          scope.path,
+        );
+    if (accepted) return next();
+    return res.status(401).json({
+      status: "Recent account verification required",
+      code: "ACCOUNT_REAUTH_REQUIRED",
+    });
+  } catch (error) {
+    console.error("[auth] hesap onayı doğrulanamadı:", error.message);
+    return res.status(503).json({ status: "Authorization unavailable", code: "AUTHORIZATION_UNAVAILABLE" });
+  }
+}
+
+// Asistan jetonu yönetimi: oturum + tek kullanımlık hesap yeniden doğrulaması.
+router.use("/assistant-tokens", makeAssistantTokenRouter({
+  store: assistantTokenStore,
+  requireAuth,
+  requireAccountReauth,
+  readLimiter: rateLimit({ name: "assistant-token-read", max: 30, windowSeconds: 600, keyFrom: (req) => req.user.id }),
+  writeLimiter: rateLimit({ name: "assistant-token-write", max: 20, windowSeconds: 3600, keyFrom: (req) => req.user.id }),
+}));
+
+// Veyra "ask" proxy'si: oturum + Origin politikası bu yolda da geçerli (genel CORS ara katmanı). Kapalıyken yalnız 503/{enabled:false}.
+router.use("/assistant", makeVeyraAskRouter({
+  config: veyraConfig,
+  requireAuth,
+  limiters: buildVeyraLimiters(rateLimit),
+  streamGate: makeStreamGate({ redis: redisClient, ttlMs: VEYRA_TIMEOUT_MS + 30_000 }),
+  tokens: makeInternalTokenProvider({ store: assistantTokenStore }),
+}));
+
+/** Şifre politikası durumu ve kullanıcı tercihi. */
+router.get("/password-policy", requireAuth, async (req, res) => {
+  try {
+    const policy = await passwordPolicy(req.user.id);
+    res.json({
+      status: "ok",
+      ...policy,
+      maxAgeDays: PASSWORD_MAX_AGE_DAYS,
+      hardMaxAgeDays: PASSWORD_HARD_MAX_AGE_DAYS,
+      permanent: internalMode(),
+      minLength: await minLengthForUser(req.user.id),
+    });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+router.post("/password-policy", requireAuth, async (req, res) => {
+  try {
+    await setExpiryPolicy(req.user.id, req.body?.enabled === true, req.body?.days);
+    res.json({ status: "ok" });
+  } catch (error) {
+    res.status(500).json({ status: "Error", error: error.message });
+  }
+});
+
+router.get("/security-notices", requireAuth, rateLimit({
+  name: "customer-security-notices", max: 30, windowSeconds: 60, keyFrom: req => req.user.id,
+}), async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const notices = await withUser(req.user.id, tx => tx`
+      SELECT d.id AS "deploymentId", d.name AS "deploymentName", n.state,
+             n.rule_code AS "ruleCode", n.notice_kind AS "kind",
+             n.detected_at AS "detectedAt", n.updated_at AS "updatedAt",
+             CASE WHEN n.advisory_reviewed_at >= n.detected_at THEN
+               jsonb_build_object('cve', n.advisory_cve, 'component', n.advisory_component,
+                                  'fixedVersion', n.advisory_fixed_version)
+             END AS advisory
+      FROM deployment_security_notices n
+      JOIN deployments d ON d.id = n.deployment_id
+      WHERE d.user_id = ${req.user.id}
+        AND (n.state <> 'RESOLVED' OR n.updated_at > now() - interval '7 days')
+      ORDER BY (n.state = 'RESOLVED'), n.updated_at DESC, d.id
+      LIMIT 20`);
+    res.json({
+      notices: notices.map((n) => n.kind === "POLICY_STOP" ? {
+        ...n,
+        message: `This project was stopped because it appears to contain ${plainRuleName(n.ruleCode)}. Your account stays active. If you think this is a mistake, open a support ticket from the panel and we will review it.`,
+        appeal: "SUPPORT_TICKET",
+      } : n),
+    });
+  } catch {
+    res.status(503).json({ code: "SECURITY_NOTICES_UNAVAILABLE" });
+  }
+});
+
+router.get("/resource-usage", requireAuth, rateLimit({name:"customer-resources",max:60,windowSeconds:60,keyFrom:req=>req.user.id}), async(req,res)=>{
+  res.set("Cache-Control","no-store");
+  try{res.json({report:await customerResourceUsage(req.user.id,String(req.query.range||"24h"))});}
+  catch(error){sendResourceMonitorFailure(res,error);}
+});
+
+/**
+ * Kaynak izleme (Sentinel örnekleri) arızası: neden API günlüğüne ve yönetici e-postasındaki nota gider (res.locals üzerinden,
+ * bkz. res.json sarmalayıcısı); müşteriye yalnız hata kodu döner. Son 6 saatte hiç örnek yoksa
+ * (NO_RECENT_DATA) ya da veritabanı okunamazsa buraya gelinir.
+ */
+function sendResourceMonitorFailure(res, error, extra = {}) {
+  const failure = resourceMonitorFailure(error);
+  if (failure.status >= 500) {
+    console.error(`[resources] izleme raporu verilemedi: ${error?.reason || error?.message}`);
+    res.locals.adminAlertNote = failure.note;
+  }
+  return res.status(failure.status).json({ ...extra, code: failure.code });
+}
+
+// Ağır raporlar: veritabanında onlarca saniye sürüyor; 5 dk önbellek + tek uçuş (src/lib/report-cache.js).
+// 5 dk'dan eski değer bir haftaya kadar (süreç belleğinden) anında döner ve arka planda yenilenir (refreshing: true).
+// Panelin sunduğu gün seçenekleri ayrıca Redis'e şifreli ve 24 saat süreli yazılır (src/lib/report-cache-store.js):
+// dağıtımdan sonraki ilk açılış da beklemez. Rapor IP/e-posta içerdiği için Redis süresi kısa tutulur.
+// ?fresh=1 elle yenileme içindir.
+const ADMIN_REPORT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+const ADMIN_REPORT_PERSIST_SECONDS = 24 * 60 * 60;
+const ADMIN_REPORT_PERSISTED_KEY = /^(audience|growth):(7|14|30|90)$/;
+const ADMIN_REPORT_WARMUP_DELAY_MS = 20_000;
+const ADMIN_REPORT_WARMUP_DAYS = 30;
+const adminReportCache = createReportCache({
+  staleMs: ADMIN_REPORT_STALE_MS,
+  persist: createReportCacheStore({
+    redis: redisClient, seal: encrypt, open: decrypt, ttlSeconds: ADMIN_REPORT_PERSIST_SECONDS,
+    allow: (key) => ADMIN_REPORT_PERSISTED_KEY.test(key),
+  }),
+});
+// Açılışta varsayılan (30 gün) raporları önceden hesaplar; dağıtımdan sonraki ilk açılış beklemesin (src/lib/report-warmup.js).
+const adminReportWarmup = createReportWarmup({
+  store: redisClient,
+  cache: adminReportCache,
+  reports: [
+    { key: `audience:${ADMIN_REPORT_WARMUP_DAYS}`, load: (adminId) => admin.audienceReport(adminId, ADMIN_REPORT_WARMUP_DAYS) },
+    { key: `growth:${ADMIN_REPORT_WARMUP_DAYS}`, load: (adminId) => growthReport(ADMIN_REPORT_WARMUP_DAYS, adminId) },
+  ],
+});
+function scheduleAdminReportWarmup() {
+  setTimeout(() => void adminReportWarmup.warm(), ADMIN_REPORT_WARMUP_DELAY_MS).unref();
+}
+
+/** Public campaign capacity; contains no customer identity. */
+router.get("/design-partner-pilot", async (_req, res) => {
+  try {
+    res.json({ status: "ok", pilot: await admin.designPartnerPilotStatus() });
+  } catch (error) {
+    res.status(500).json({ status: "Error", code: "PILOT_STATUS_FAILED" });
+  }
+});
+
+router.post("/design-partner-pilot/claim", requireAuth, reqBody(["projectName", "repoUrl"]), async (req, res) => {
+  try {
+    const purchaseProfile = await getBillingProfile(req.user.id);
+    assertPurchaseProfileComplete(purchaseProfile);
+    const result = await admin.grantDesignPartnerPilot(req.user.id, req.user.id, {
+      projectName: String(req.body.projectName || "").trim(),
+      repoUrl: String(req.body.repoUrl || "").trim(),
+      stack: req.body.stack == null ? null : String(req.body.stack).trim(),
+      targetLaunchDate: req.body.targetLaunchDate || null,
+    });
+    res.status(201).json({ status: "Design partner pilot started", ...result });
+  } catch (error) {
+    if (error instanceof ProfileError && error.code === "PURCHASE_PROFILE_INCOMPLETE") {
+      return res.status(400).json({ status: error.message, code: error.code, missingFields: error.missingFields });
+    }
+    const code = String(error.message || "PILOT_CLAIM_FAILED").split("\n", 1)[0];
+    const known = new Set(["VERIFIED_ACTIVE_CUSTOMER_REQUIRED", "GITHUB_CONNECTION_REQUIRED", "FIRST_SERVICE_REQUIRED", "PILOT_ALREADY_GRANTED", "PILOT_FULL", "INVALID_PROJECT_NAME", "INVALID_GITHUB_REPOSITORY", "INVALID_STACK", "PILOT_PLAN_UNAVAILABLE"]);
+    res.status(code === "PILOT_FULL" ? 409 : 400).json({ status: "Pilot could not be started", code: known.has(code) ? code : "PILOT_CLAIM_FAILED" });
+  }
+});
+
+// ------------------------------------------------ Örnek Workspace: yönetici geçici hesapları + pm2 ---
+
+/** Internal dışı kurulumlarda bu uçlar hiç yokmuş gibi 404 döner (yönetici denetiminden ÖNCE). */
+const internalModeOnly = (_req, res, next) => (internalMode() ? next() : res.status(404).json({ status: "Not found" }));
+
+/** Internal kipinde dış ağ erişimini değiştirebilecek TÜM kullanıcı yolları: yalnız yöneticinin /admin uçları yapar. */
+const publicExposureAdminOnly = makePublicExposureAdminOnly(internalMode);
+
+// pm2 köprüleri (birden çok makine; pm2 süreçleri + Windows servisleri). `host` yapılandırılmış köprü kimliği
+// (verilmezse ilk köprü). Yazma ve günlük okuma denetim kaydına makine, tür, ad ve eylemle yazılır.
+const bridgeItemOwners = makeBridgeItemOwners({ sql, withUser });
+
+// Kullanıcı tarafı: yalnız kendisine atanmış öğeler. Sahip olmayan için 404; eylemler hız sınırlı ve kullanıcı etkinlik kaydına yazılır.
+const hostServiceActionLimiter = rateLimit({
+  name: "host-service-action", max: (req) => req.user?.role === "admin" ? 120 : 30, windowSeconds: 600,
+  keyFrom: (req) => req.user.id,
+});
+
+router.get("/my/host-services", internalModeOnly, requireAuth, async (req, res) => {
+  try {
+    return res.json(await bridgeItemOwners.userList(req.user.id));
+  } catch (error) { return pm2ErrorResponse(res, error); }
+});
+
+router.post("/my/host-services/action", internalModeOnly, requireAuth, hostServiceActionLimiter, async (req, res) => {
+  const body = req.body ?? {};
+  req.activityAction = "HOST_SERVICE_ACTION";
+  req.activityTarget = { type: "host_service", id: [body.host, body.kind, body.name, body.action].map((part) => String(part ?? "").slice(0, 80)).join("/") };
+  try {
+    return res.json(await bridgeItemOwners.userAction(req.user.id, { host: body.host, kind: body.kind, name: body.name, action: body.action }));
+  } catch (error) { return pm2ErrorResponse(res, error); }
+});
+
+router.get("/my/host-services/logs", internalModeOnly, requireAuth, async (req, res) => {
+  try {
+    return res.json(await bridgeItemOwners.userLogs(req.user.id, { host: req.query.host, kind: req.query.kind, name: req.query.name, lines: req.query.lines }));
+  } catch (error) { return pm2ErrorResponse(res, error); }
+});
+
+/** Tüm müşterilerin hizmetleri: kim, ne zaman, hangi paketi almış. */
+// Herkese açık abonelikten çıkış: imzalı bağlantı (HMAC) olmadan işlem yapılmaz.
+// RFC 8058 tek tık için POST; e/t sorgu dizgesinde gelir.
+const newsletterUnsubscribeLimiter = rateLimit({ name: "newsletter-unsubscribe", max: 30, windowSeconds: 3600, keyFrom: clientIp });
+router.post("/newsletter/unsubscribe", newsletterUnsubscribeLimiter, async (req, res) => {
+  const email = normalizeNewsletterEmail(req.query.e ?? req.body?.email);
+  const token = String(req.query.t ?? req.body?.token ?? "");
+  if (!email || !verifyUnsubscribeToken(email, token, process.env.SESSION_SECRET)) {
+    return res.status(400).json({ status: "Invalid unsubscribe link", code: "UNSUBSCRIBE_INVALID" });
+  }
+  await newsletter.unsubscribe(email);
+  return res.json({ status: "Unsubscribed" });
+});
+
+const uuidParam = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+newsletter.setCampaignLockClient(redisClient);
 
 // ------------------------------------------------------ katalog ve hizmetler ---
 
@@ -5504,6 +6044,29 @@ router.post("/ui-feedback", requireAuth, uiFeedbackLimiter, async (req, res) => 
   }
 });
 
+// Yönetim uçları ayrı dosyada: kaynağı açık sürümde bu dosya yoktur, o yüzden yalnız varsa yüklenir.
+// Kayıt en sonda: /admin yollarını yakalayan başka rota yok, sıra davranışı değiştirmez.
+if (existsSync(new URL("./admin/routes.js", import.meta.url))) {
+  const { registerAdminRoutes } = await import("./admin/routes.js");
+  registerAdminRoutes({
+    adminReportCache,
+    adminReportWarmup,
+    assistantTokenStore,
+    bridgeItemOwners,
+    deployErrorResponse,
+    domainErrorResponse,
+    internalModeOnly,
+    errorTracking,
+    internalAccountGate,
+    managedDatabaseErrorResponse,
+    normalizeRequestedScope,
+    router,
+    sendResourceMonitorFailure,
+    tarpitUser,
+    uuidParam,
+    veyraConfig,
+  });
+}
 
 // GlitchTip: tüm rotalardan sonra, aşağıdaki hata ara katmanından önce (DSN yoksa no-op).
 attachExpressErrorHandler(app);

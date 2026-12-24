@@ -1,7 +1,9 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
 // Doğrulanmamış hesap çıkmazı: giriş, tekrar kayıt ve şifre sıfırlama taze kod göndermeli (destek geri bildirimi).
+const source = appSource;
 const block = (re, label) => { const m = source.match(re)?.[0]; assert.ok(m, `${label} bulunmalı`); return m; };
 
 // Kod süresi 5 dk'dan uzun, ama sınırlı.

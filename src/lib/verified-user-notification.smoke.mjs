@@ -1,7 +1,9 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import crypto from 'node:crypto';
+const source=appSource;
 const register=source.slice(source.indexOf('router.post("/register"'),source.indexOf('const otpVerifyIpLimiter'));
 assert.ok(register.length>0);assert.doesNotMatch(register,/sendAdminVerifiedUserMail/,'unverified signup must not notify');
 const route=source.slice(source.indexOf('router.post("/verify-otp"'),source.indexOf('\n/**\n * Kodu yeniden gönderir.'));

@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -17,4 +18,5 @@ const check=runInNewContext('('+source.match(/export (async function checkWorksp
 const grant=await authorize('actor-a',row);assert.equal(saved.options.EX,300);assert.ok(!saved.key.includes(grant.token));await check('actor-a',row,grant.token);
 for(const [actor,item] of [['actor-b',row],['actor-a',{...row,user_id:'owner-b'}],['actor-a',{...row,id:'deployment-b'}],['actor-a',{...row,coolify_app_uuid:'resource-b'}]])await assert.rejects(check(actor,item,grant.token),{code:'WORKSPACE_SESSION_EXPIRED'});
 saved=null;await assert.rejects(check('actor-a',row,grant.token),{code:'WORKSPACE_SESSION_EXPIRED'});
+const routes=appSource;assert.match(routes,/router.post\("\/deployments\/:id\/workspace",requireAuth,requirePrivilegedAccountUnlock,workspaceLimiter/);assert.match(routes,/requireAccountReauth\(req,res,async/);assert.match(routes,/checkWorkspaceTicket\(req.user.id,item,req.body\?\.workspaceToken\)/);
 console.log('PASS owner/actor/deployment/resource grant isolation, forged target stripping, traversal rejection, expiry, reauthentication and route guards');

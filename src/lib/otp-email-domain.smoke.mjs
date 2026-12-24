@@ -1,7 +1,9 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
 // Doğrulama kodu, posta alamayan bir alan adına (MX/A kaydı yok) gönderilmez.
+const source = appSource;
 const issueOtp = source.match(/const issueOtp = async \(user[\s\S]*?\n};\n/)?.[0] ?? "";
 assert.ok(issueOtp, "issueOtp bulunmalı");
 

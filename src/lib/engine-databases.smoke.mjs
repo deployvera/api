@@ -1,5 +1,6 @@
 // Motordaki yönetilen veritabanı, veritabanısız denetimler: bayrak, motor çağrıları, yedek biçimi, hata yanıtı, uç korumaları.
 // Uçtan uca akış ve sahiplik: engine-databases.integration.mjs.
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -54,6 +55,7 @@ assert.deepEqual(take().at(-1), ["PATCH", "dv-aaaaaaaaaaaa", { spec: { strategy:
 __setEngineClient(null);
 
 // Hata yanıtı: durum kodu + kod; motor iletisi gitmez.
+const index = appSource;
 class ManagedDatabaseError extends Error { constructor(code) { super("ileti"); this.code = code; } }
 const respond = runInNewContext(`(${index.match(/function managedDatabaseErrorResponse\([\s\S]*?\n\}/)[0]})`, { ManagedDatabaseError, console: { error() {} } });
 const answer = (error) => { const out = []; respond({ status(code) { out.push(code); return this; }, json(body) { out.push(body.code); } }, error); return out; };

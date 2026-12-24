@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import express from "express";
@@ -396,6 +397,7 @@ function fakeStore(records) {
 // ------------------- index.js: yeniden doğrulama kapsamı ve bağlama satırları
 {
   const { readFileSync } = await import("node:fs");
+  const source = appSource;
   const pattern = source.match(/const ACCOUNT_REAUTH_PATH = (\/.*\/);/)[1];
   const reauthPath = new RegExp(pattern.slice(1, -1));
   assert.equal(reauthPath.test("/assistant-tokens"), true, "POST/GET kapsamı");

@@ -1,4 +1,5 @@
 // Kalıcı log uçları: sahiplik, yeniden doğrulama, girdi doğrulama, sayfalama, maskeleme.
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import express from 'express';
@@ -65,6 +66,7 @@ assert.equal((await get(`/${id}/log-archive`)).status,504);
 server.close();
 
 // index.js: mevcut log ucuyla aynı ara katmanlar ve aynı yeniden doğrulama kapsamı.
+const index=appSource;
 const logsGuards=/router\.get\("\/deployments\/:id\/logs", (.*?), async/.exec(index)[1];
 assert.ok(index.includes(`guards: [${logsGuards}],`),'aynı ara katmanlar');
 const literal=(pattern)=>{const source=pattern.exec(index)[1];return new RegExp(source);};

@@ -1,4 +1,5 @@
 // Örnek Workspace: kendi kendine kayıt hiçbir koşulda açılmaz; geçici şifre ilk girişte değiştirilmeden oturum açmaz. Veritabanısız.
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
@@ -37,6 +38,7 @@ await new Promise((resolve) => server.close(resolve));
 ok("signup, OTP, resend and newsletter paths return 403 SIGNUP_DISABLED even with INTERNAL_SELF_SIGNUP=true");
 
 // 2) Kaynak: kapı sınırlayıcılardan/Turnstile'dan ve kayıt rotasından önce; kaçış bayrağı yok; başka kullanıcı oluşturan yol yok.
+const index = appSource;
 const mode = await read("./internal-mode.js");
 assert.ok(!/INTERNAL_SELF_SIGNUP|internalSelfSignupEnabled/.test(index + mode), "INTERNAL_SELF_SIGNUP kodda yok");
 const lock = index.indexOf('router.use(["/register", "/verify-otp", "/resend-otp", "/newsletter"], internalSignupLock)');

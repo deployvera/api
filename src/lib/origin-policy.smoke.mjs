@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isLocalDevelopmentOrigin, shouldRejectBrowserOrigin } from "./origin-policy.js";
@@ -30,6 +31,7 @@ assert.equal(check({ path: "/api/payments/iyzico/callback" }), false);
 assert.equal(check({ method: "GET", path: "/api/payments/iyzico/callback" }), false);
 
 // Exercise the actual middleware: a successful OPTIONS status alone does not mean the browser permits the POST.
+const source = appSource;
 const middleware = source.slice(source.indexOf('app.use((req, res, next) => {\n  const origin = req.headers.origin;'), source.indexOf('// GitHub HMAC'));
 const TAILNET_REQUEST = Symbol("tailnet");
 const tailnetConfig = { enabled: true, origin: "https://ops.example.ts.net" };

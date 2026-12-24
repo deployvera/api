@@ -1,6 +1,8 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
+const source = appSource;
 const deployments = fs.readFileSync(new URL("./deployments.js", import.meta.url), "utf8");
 const coolify = fs.readFileSync(new URL("./coolify.js", import.meta.url), "utf8");
 

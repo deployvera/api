@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { verifyTurnstile, requireTurnstile, TURNSTILE_VERIFY_URL } from "./turnstile.js";
@@ -71,6 +72,7 @@ assert.equal(ipPrefix("203.0.113.77"), "203.0.113.0/24");
 assert.equal(ipPrefix("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
 
 // Bağlantı: kayıt ve yeniden gönderim Turnstile + kısıt + bastırma kontrolünü kullanır; bastırılmış adrese OTP gitmez.
+const source = appSource;
 for (const route of ["register", "resend-otp"]) {
   const start = source.indexOf(`router.post("/${route}"`);
   const head = source.slice(start, source.indexOf("async (req, res)", start));

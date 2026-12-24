@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import { databaseLogLines, sanitizeDatabaseLogs, readManagedDatabaseLogs } from "./database-logs.js";
 assert.equal(databaseLogLines(-1), 200);
@@ -22,6 +23,7 @@ console.log("Database log ownership, limits and sensitive-content tests passed")
 // and a grant for one database must never cover a second database or a mutation.
 const { readFileSync } = await import("node:fs");
 const { runInNewContext } = await import("node:vm");
+const index = appSource;
 const scopeSource = index.slice(index.indexOf("const ACCOUNT_REAUTH_PATH"), index.indexOf("function normalizeRequestedScope"));
 const scope = runInNewContext(`${scopeSource}\n({allowed: ACCOUNT_REAUTH_PATH, canonical: canonicalSensitiveReadScope})`);
 assert.ok(scope.allowed.test("/managed-databases/one/logs"));

@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import { sanitizeBuildLog, redactRuntimeLogs, redactLogLineKeepingColors } from "./build-log-sanitizer.js";
 
@@ -34,6 +35,7 @@ assert.equal(JSON.stringify(runtimeObject).includes("hunter2"), false);
 assert.equal(runtimeObject.lines, 200);
 assert.equal(runtimeObject.containers[0].name, "web");
 assert.equal(redactRuntimeLogs(null), null);
+const src = appSource;
 assert.match(src, /logs: redactRuntimeLogs\(await deploymentLogs\(resourceUserId\(req\)/, "müşteri/jeton log rotası maskeler");
 
 for (const line of ["password=hunter2", "token = hunter2", '{"password":"hunter2"}', '{"secret": "hunter2"}', '{"x-api-key":"hunter2"}']) {

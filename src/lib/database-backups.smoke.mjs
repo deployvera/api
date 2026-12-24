@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import {
   readDatabaseBackups, enableDatabaseBackup, requestDatabaseRestore, publicExecution, ensureDatabaseBackup,
@@ -254,6 +255,7 @@ assert.equal(publicExecution({ uuid: "x", size: "abc" }).sizeBytes, null);
 {
   const { readFileSync } = await import("node:fs");
   const { runInNewContext } = await import("node:vm");
+  const source = appSource;
   const pattern = runInNewContext(`${source.match(/const ACCOUNT_REAUTH_PATH = .*;/)[0]}\nACCOUNT_REAUTH_PATH`);
   assert.ok(pattern.test("/managed-databases/9f1c2d3e-aaaa-bbbb-cccc-0123456789ab/backups/exec-00000008/restore"), "panel path is accepted");
   for (const bad of [

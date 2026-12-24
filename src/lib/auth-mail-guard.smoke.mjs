@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {runInNewContext} from 'node:vm';
@@ -13,6 +14,7 @@ offline=true;assert.equal((await guard.reserve('user@example.com')).reason,'GUAR
 calls=[];await guard.failed('user@example.com',{command:'AUTH',responseCode:535});await guard.failed('user@example.com',{command:'MAIL FROM',responseCode:550});assert.equal(calls.length,0);
 await guard.failed('user@example.com',{command:'RCPT TO',responseCode:550});assert.equal(calls[0][0],authMailSuppressionKey('user@example.com'));assert.equal(calls[0][2].EX,86400);
 // A blocked resend must not invalidate an already delivered code or reset link.
+const source=appSource;
 const issue=source.match(/const issueOtp = (async[\s\S]*?)\n};/)[1];
 let mutations=0,sends=0;
 const fn=runInNewContext(`(${issue}\n})`,{isRecipientSuppressed:async()=>false,otpDestination:()=>({channel:'EMAIL',target:'user@example.com'}),checkEmailDomain:async()=>({ok:true}),console:{warn(){}},reserveAuthMail:async()=>({allowed:false}),maskTarget:()=> 'u***@example.com',OTP_TTL_SECONDS:600,generateOtp:()=>{mutations++;},redisClient:{set:()=>{mutations++;},del:()=>{mutations++;}},sendOtpMail:()=>{sends++;}});

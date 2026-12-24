@@ -1,3 +1,4 @@
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -93,6 +94,7 @@ assert.equal(portalCalls[0].url, "https://api.paddle.com/customers/ctm_123/porta
 assert.throws(() => paddleEnvironment({}), PaddleError);
 
 // 5) Webhook rotası express.json() öncesinde express.raw() olarak bağlanmalı.
+const indexSource = appSource;
 const rawMount = indexSource.indexOf('app.use("/api/payments/paddle/webhook", express.raw(');
 const jsonMount = indexSource.indexOf("app.use(express.json(");
 assert.ok(rawMount > 0 && jsonMount > 0 && rawMount < jsonMount, "Paddle webhook raw parser must precede express.json()");

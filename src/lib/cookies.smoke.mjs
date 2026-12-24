@@ -1,4 +1,5 @@
 // Refresh çerezi: Secure bayrağı, `__Host-` ad seçimi, eski çerez geçişi ve tekrar eden çerez reddi.
+import { appSource } from "./app-source.test-helper.mjs";
 import assert from "node:assert/strict";
 
 process.env.NODE_ENV = "production";
@@ -111,6 +112,7 @@ process.env.COOKIE_SECURE = "true";
 // Yönlendirme: refresh ve OAuth dönüşleri eski çerezi bu kapıdan geçirir; ret 401 + çerez temizliği.
 {
   const { readFileSync } = await import("node:fs");
+  const index = appSource;
   assert.match(index, /cookie\.legacy && !\(await legacyCookieSessionAcceptable/);
   assert.match(index, /const cookie = await refreshTokenFromCookie\(req\);\s*if \(cookie\.rejected\) \{\s*clearRefreshCookie\(res\);\s*return res\.status\(401\)/);
   assert.ok(!/activeSessionUser\(readRefreshCookie/.test(index), "OAuth dönüşleri kapıyı atlamamalı");
