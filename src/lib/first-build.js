@@ -28,6 +28,15 @@ export async function startFirstBuild(userId, deployment, runDeploy, logger = co
   }
 }
 
+/**
+ * Neden yazılmalı mı? Karantina satırı bizden önce STOPPED yapar; yalnız QUEUED'a bakılınca
+ * nedeni hiç yazılmıyordu ve müşteri karantinanın sebebini göremiyordu.
+ */
+export function firstBuildNeedsReason(row) {
+  if (!row || row.latest_build) return false;
+  return row.status === "QUEUED" || (row.status === "STOPPED" && Boolean(row.quarantined_at) && !row.last_error);
+}
+
 /** Başlatılamayan ilk derlemenin last_error kodu (panel kuyruk/durum eşlemesi bu öneklere bakar). */
 export function firstBuildFailureCode(error) {
   const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,60}$/.test(error.code) ? error.code : null;
