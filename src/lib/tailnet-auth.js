@@ -116,6 +116,7 @@ export function tailnetTokenRejection(payload, req, now = Date.now()) {
 
 /**
  * Yönetim uçları yalnız VPN'den (kurucu kararı, 2026-12-24): tailnet girişi açıkken genel adresten gelen
+ * `/admin/*` ve `/mobile/admin/*` isteği yokmuş gibi 404 alır; geçerli yönetici jetonu, kilit ya da cihaz jetonu bunu aşamaz.
  * Tailscale'e erişilemezse kurtarma yolu: TAILNET_LOGIN_ENABLED=false ile yeniden yayın (parola + TOTP'ye döner).
  */
 export const adminTailnetOnly = (config) => (req, res, next) =>
